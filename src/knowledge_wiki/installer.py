@@ -1,0 +1,926 @@
+"""Interactive zero-dependency installer, environment doctor, and clean uninstaller."""
+
+from __future__ import annotations
+
+import importlib.metadata
+import importlib.util
+import json
+import os
+import platform
+import shutil
+import socket
+import stat
+import subprocess
+import sys
+import tomllib
+from pathlib import Path
+from typing import Any, Callable
+from urllib.parse import quote
+
+from .errors import ErrorCode, WikiError
+from .vault import check_git_author, init_vault, run_git
+
+MANAGED_SHIM_MARKER = "# managed-by: knowledge-wiki"
+MCP_SERVER_NAME = "knowledge-wiki"
+
+SKILL_MAP: tuple[tuple[str, str], ...] = (
+    ("knowledge-wiki-capture", "capture"),
+    ("knowledge-wiki-digest", "digest"),
+    ("knowledge-wiki-llm-wiki", "llm-wiki"),
+)
+
+AGENT_SKILL_ROOTS: tuple[tuple[str, str], ...] = (
+    ("Agents (shared ~/.agents/skills)", ".agents/skills"),
+    ("Codex (~/.codex/skills)", ".codex/skills"),
+    ("Claude Code (~/.claude/skills)", ".claude/skills"),
+    ("Pi (~/.pi/agent/skills)", ".pi/agent/skills"),
+)
+
+
+def package_root() -> Path:
+    """Return the root directory of the TransFolio package."""
+    return Path(__file__).resolve().parents[2]
+
+
+def _use_color() -> bool:
+    return sys.stdout.isatty() and os.environ.get("NO_COLOR") is None
+
+
+def _style(text: str, code: str) -> str:
+    if not _use_color():
+        return text
+    return f"\033[{code}m{text}\033[0m"
+
+
+def _check_tcp_port(host: str, port: int, timeout: float = 0.25) -> bool:
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+def _detect_obsidian() -> bool:
+    if platform.system() == "Darwin":
+        return Path("/Applications/Obsidian.app").exists() or shutil.which("obsidian") is not None
+    return shutil.which("obsidian") is not None
+
+
+def _obsidian_config_path(home: Path) -> Path:
+    if platform.system() == "Darwin":
+        return home / "Library" / "Application Support" / "obsidian" / "obsidian.json"
+    return home / ".config" / "obsidian" / "obsidian.json"
+
+
+def is_vault_registered_in_obsidian(vault_path: Path, *, home_dir: Path | None = None) -> bool:
+    """Return True if vault_path is already registered in Obsidian's obsidian.json."""
+    home = (home_dir or Path.home()).expanduser().resolve()
+    cfg_path = _obsidian_config_path(home)
+    if not cfg_path.is_file():
+        return False
+    try:
+        import json
+
+        data = json.loads(cfg_path.read_text(encoding="utf-8"))
+        vaults = data.get("vaults", {})
+        if not isinstance(vaults, dict):
+            return False
+        target = vault_path.expanduser().resolve()
+        for entry in vaults.values():
+            if isinstance(entry, dict) and entry.get("path"):
+                if Path(str(entry["path"])).expanduser().resolve() == target:
+                    return True
+    except (OSError, ValueError):
+        return False
+    return False
+
+
+def default_vault_path(cwd: Path | None = None) -> Path:
+    """Return the default Vault path (./vault under the current working directory)."""
+    return (cwd or Path.cwd()).expanduser().resolve() / "vault"
+
+
+def default_attachments_path(vault_path: Path) -> Path:
+    """Return a clean companion attachments directory for a given Vault path."""
+    if vault_path.name == "vault":
+        return vault_path.parent / "attachments"
+    return vault_path.parent / f"{vault_path.name}-attachments"
+
+
+def _codex_mcp_entry(home: Path) -> dict[str, Any] | None:
+    """Read-only lookup of [mcp_servers.knowledge-wiki] in <home>/.codex/config.toml."""
+    cfg_path = home / ".codex" / "config.toml"
+    if not cfg_path.is_file():
+        return None
+    try:
+        data = tomllib.loads(cfg_path.read_text(encoding="utf-8"))
+    except (OSError, tomllib.TOMLDecodeError):
+        return None
+    servers = data.get("mcp_servers")
+    if isinstance(servers, dict):
+        entry = servers.get(MCP_SERVER_NAME)
+        if isinstance(entry, dict):
+            return entry
+    return None
+
+
+def _claude_mcp_entry(home: Path) -> dict[str, Any] | None:
+    """Read-only lookup of mcpServers['knowledge-wiki'] in <home>/.claude.json."""
+    cfg_path = home / ".claude.json"
+    if not cfg_path.is_file():
+        return None
+    try:
+        data = json.loads(cfg_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    servers = data.get("mcpServers")
+    if isinstance(servers, dict):
+        entry = servers.get(MCP_SERVER_NAME)
+        if isinstance(entry, dict):
+            return entry
+    return None
+
+
+def _is_managed_mcp_entry(entry: dict[str, Any] | None) -> bool:
+    """Return True if an MCP config entry points to Knowledge Wiki's `mcp` server."""
+    if not isinstance(entry, dict):
+        return False
+    cmd = str(entry.get("command") or "")
+    args = entry.get("args")
+    args_list = [str(a) for a in args] if isinstance(args, list) else []
+    if "mcp" not in args_list:
+        return False
+    return Path(cmd).name == "wiki" or "knowledge_wiki" in " ".join(args_list)
+
+
+def _agent_cli_env(home: Path) -> dict[str, str]:
+    """Build subprocess env pinned to `home` so tests and installs stay isolated."""
+    env = dict(os.environ)
+    env["HOME"] = str(home)
+    env["CODEX_HOME"] = str(home / ".codex")
+    return env
+
+
+def _detect_mcp_clients(home: Path) -> list[dict[str, Any]]:
+    """Inspect supported Agent CLIs and whether the knowledge-wiki MCP server is registered."""
+    codex_path = shutil.which("codex")
+    claude_path = shutil.which("claude")
+    codex_entry = _codex_mcp_entry(home)
+    claude_entry = _claude_mcp_entry(home)
+    return [
+        {
+            "id": "codex",
+            "label": "Codex CLI",
+            "cli_available": codex_path is not None,
+            "cli_path": codex_path,
+            "registered": codex_entry is not None,
+            "managed": _is_managed_mcp_entry(codex_entry),
+        },
+        {
+            "id": "claude",
+            "label": "Claude Code",
+            "cli_available": claude_path is not None,
+            "cli_path": claude_path,
+            "registered": claude_entry is not None,
+            "managed": _is_managed_mcp_entry(claude_entry),
+        },
+    ]
+
+
+def register_mcp_servers(
+    client_ids: list[str],
+    *,
+    home_dir: Path | None = None,
+    wiki_bin: Path | None = None,
+    python_exe: str | None = None,
+    src_dir: Path | None = None,
+) -> dict[str, Any]:
+    """Register the local `wiki mcp` stdio server with selected Agent CLIs (Codex / Claude Code)."""
+    home = (home_dir or Path.home()).expanduser().resolve()
+    resolved_src = (src_dir or (package_root() / "src")).resolve()
+    resolved_py = python_exe or sys.executable
+    env = _agent_cli_env(home)
+
+    if wiki_bin is not None and wiki_bin.is_file():
+        mcp_cmd = [str(wiki_bin.resolve()), "mcp"]
+        extra_env_args: list[str] = []
+    else:
+        mcp_cmd = [resolved_py, "-m", "knowledge_wiki", "mcp"]
+        extra_env_args = ["--env", f"PYTHONPATH={resolved_src}"]
+
+    registered: list[str] = []
+    skipped: list[dict[str, str]] = []
+    errors: list[dict[str, str]] = []
+
+    for cid in client_ids:
+        if cid == "codex":
+            cli_path = shutil.which("codex")
+            if not cli_path:
+                skipped.append({"client": cid, "reason": "codex CLI not found in PATH."})
+                continue
+            existing = _codex_mcp_entry(home)
+            if existing is not None and not _is_managed_mcp_entry(existing):
+                skipped.append({"client": cid, "reason": f"Existing non-managed MCP server '{MCP_SERVER_NAME}' preserved."})
+                continue
+            (home / ".codex").mkdir(parents=True, exist_ok=True)
+            if existing is not None:
+                subprocess.run([cli_path, "mcp", "remove", MCP_SERVER_NAME], env=env, capture_output=True, text=True, check=False, timeout=20)
+            proc = subprocess.run(
+                [cli_path, "mcp", "add", MCP_SERVER_NAME, *extra_env_args, "--", *mcp_cmd],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=20,
+            )
+            if proc.returncode == 0:
+                registered.append(cid)
+            else:
+                errors.append({"client": cid, "error": (proc.stderr or proc.stdout).strip() or f"exit {proc.returncode}"})
+        elif cid == "claude":
+            cli_path = shutil.which("claude")
+            if not cli_path:
+                skipped.append({"client": cid, "reason": "claude CLI not found in PATH."})
+                continue
+            existing = _claude_mcp_entry(home)
+            if existing is not None and not _is_managed_mcp_entry(existing):
+                skipped.append({"client": cid, "reason": f"Existing non-managed MCP server '{MCP_SERVER_NAME}' preserved."})
+                continue
+            if existing is not None:
+                subprocess.run([cli_path, "mcp", "remove", "-s", "user", MCP_SERVER_NAME], env=env, capture_output=True, text=True, check=False, timeout=20)
+            proc = subprocess.run(
+                [cli_path, "mcp", "add", "-s", "user", MCP_SERVER_NAME, *extra_env_args, "--", *mcp_cmd],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=20,
+            )
+            if proc.returncode == 0:
+                registered.append(cid)
+            else:
+                errors.append({"client": cid, "error": (proc.stderr or proc.stdout).strip() or f"exit {proc.returncode}"})
+        else:
+            skipped.append({"client": cid, "reason": "Unsupported MCP client id."})
+
+    return {"registered": registered, "skipped": skipped, "errors": errors}
+
+
+def unregister_mcp_servers(*, home_dir: Path | None = None) -> dict[str, Any]:
+    """Remove only managed `knowledge-wiki` MCP server entries from Codex / Claude Code."""
+    home = (home_dir or Path.home()).expanduser().resolve()
+    env = _agent_cli_env(home)
+    removed: list[str] = []
+    preserved: list[str] = []
+
+    codex_entry = _codex_mcp_entry(home)
+    if codex_entry is not None:
+        if _is_managed_mcp_entry(codex_entry):
+            cli_path = shutil.which("codex")
+            if cli_path:
+                proc = subprocess.run(
+                    [cli_path, "mcp", "remove", MCP_SERVER_NAME],
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    timeout=20,
+                )
+                if proc.returncode == 0:
+                    removed.append("codex")
+        else:
+            preserved.append("codex")
+
+    claude_entry = _claude_mcp_entry(home)
+    if claude_entry is not None:
+        if _is_managed_mcp_entry(claude_entry):
+            cli_path = shutil.which("claude")
+            if cli_path:
+                proc = subprocess.run(
+                    [cli_path, "mcp", "remove", "-s", "user", MCP_SERVER_NAME],
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    timeout=20,
+                )
+                if proc.returncode == 0:
+                    removed.append("claude")
+        else:
+            preserved.append("claude")
+
+    return {"removed_mcp": removed, "preserved_mcp": preserved}
+
+
+def _resolve_self_wiki_mcp_command(
+    *,
+    home: Path,
+    vault_path: Path,
+    bin_dir: Path | None = None,
+    argv0: str | None = None,
+) -> tuple[list[str], dict[str, str]]:
+    """Resolve the cleanest self-contained command to run `wiki --vault <vault> mcp`."""
+    candidates: list[Path] = []
+    env_bin = os.environ.get("KW_WIKI_BIN", "").strip()
+    if env_bin:
+        pe = Path(env_bin).expanduser()
+        if pe.name == "wiki" and pe.is_file():
+            candidates.append(pe.resolve())
+    if argv0:
+        p0 = Path(argv0).expanduser()
+        if p0.name == "wiki" and p0.is_file():
+            candidates.append(p0.resolve())
+    target_bin = (bin_dir or (home / ".local" / "bin")).expanduser().resolve()
+    shim = target_bin / "wiki"
+    if shim.is_file() and MANAGED_SHIM_MARKER in shim.read_text(encoding="utf-8", errors="ignore"):
+        candidates.append(shim.resolve())
+
+    if candidates:
+        return [str(candidates[0]), "--vault", str(vault_path), "mcp"], {}
+
+    src_dir = (package_root() / "src").resolve()
+    return [sys.executable, "-m", "knowledge_wiki", "--vault", str(vault_path), "mcp"], {"PYTHONPATH": str(src_dir)}
+
+
+def build_agent_launch_plan(
+    *,
+    vault_path: Path,
+    tool: str = "auto",
+    cwd: Path | None = None,
+    extra_args: list[str] | None = None,
+    home_dir: Path | None = None,
+    bin_dir: Path | None = None,
+    argv0: str | None = None,
+    which_fn: Callable[[str], str | None] = shutil.which,
+) -> dict[str, Any]:
+    """Build a zero-friction launch command for Codex or Claude Code with local MCP pre-mounted."""
+    resolved_vault = vault_path.expanduser().resolve()
+    if not (resolved_vault / ".knowledge-wiki" / "config.json").is_file():
+        raise WikiError(
+            ErrorCode.INVALID_INPUT,
+            f"Vault is not initialized at {resolved_vault}.",
+            repair_hints={
+                "action": f'Run `wiki init "{resolved_vault}"` or `./install.sh` first.',
+            },
+        )
+
+    home = (home_dir or Path.home()).expanduser().resolve()
+    work_dir = (cwd or (resolved_vault.parent if resolved_vault.name == "vault" else resolved_vault)).expanduser().resolve()
+    extra = list(extra_args or [])
+
+    if tool not in ("auto", "codex", "claude"):
+        raise WikiError(
+            ErrorCode.INVALID_INPUT,
+            f"Unsupported agent tool: {tool}",
+            repair_hints={"allowed_tools": ["auto", "codex", "claude"]},
+        )
+
+    selected_tool = tool
+    selected_bin: str | None = None
+    if tool == "auto":
+        for candidate in ("codex", "claude"):
+            found = which_fn(candidate)
+            if found:
+                selected_tool = candidate
+                selected_bin = found
+                break
+        if not selected_bin:
+            raise WikiError(
+                ErrorCode.INVALID_INPUT,
+                "Neither `codex` nor `claude` CLI was found in PATH.",
+                repair_hints={"action": "Install OpenAI Codex CLI (`codex`) or Claude Code (`claude`), or use `wiki` CLI directly."},
+            )
+    else:
+        selected_bin = which_fn(tool)
+        if not selected_bin:
+            raise WikiError(
+                ErrorCode.INVALID_INPUT,
+                f"Requested agent CLI `{tool}` was not found in PATH.",
+                repair_hints={"action": f"Install `{tool}` or run with `--tool auto`."},
+            )
+
+    mcp_cmd, mcp_env = _resolve_self_wiki_mcp_command(
+        home=home,
+        vault_path=resolved_vault,
+        bin_dir=bin_dir,
+        argv0=argv0,
+    )
+
+    if selected_tool == "codex":
+        argv = [
+            selected_bin,
+            "-C",
+            str(work_dir),
+            "-c",
+            f"mcp_servers.{MCP_SERVER_NAME}.command={json.dumps(mcp_cmd[0])}",
+            "-c",
+            f"mcp_servers.{MCP_SERVER_NAME}.args={json.dumps(mcp_cmd[1:])}",
+        ]
+        for k, v in mcp_env.items():
+            argv.extend(["-c", f"mcp_servers.{MCP_SERVER_NAME}.env.{k}={json.dumps(v)}"])
+        argv.extend(extra)
+    else:
+        server_spec: dict[str, Any] = {"command": mcp_cmd[0], "args": mcp_cmd[1:]}
+        if mcp_env:
+            server_spec["env"] = mcp_env
+        mcp_json = json.dumps({"mcpServers": {MCP_SERVER_NAME: server_spec}}, ensure_ascii=False)
+        argv = [selected_bin, "--mcp-config", mcp_json, *extra]
+
+    return {
+        "tool": selected_tool,
+        "executable": selected_bin,
+        "cwd": str(work_dir),
+        "vault_path": str(resolved_vault),
+        "mcp_command": mcp_cmd,
+        "mcp_env": mcp_env,
+        "env_overrides": {"KW_VAULT": str(resolved_vault)},
+        "argv": argv,
+    }
+
+
+def launch_agent(
+    *,
+    vault_path: Path,
+    tool: str = "auto",
+    cwd: Path | None = None,
+    extra_args: list[str] | None = None,
+    home_dir: Path | None = None,
+    bin_dir: Path | None = None,
+    argv0: str | None = None,
+) -> int:
+    """Launch Codex or Claude Code interactively with local Knowledge Wiki MCP pre-mounted."""
+    plan = build_agent_launch_plan(
+        vault_path=vault_path,
+        tool=tool,
+        cwd=cwd,
+        extra_args=extra_args,
+        home_dir=home_dir,
+        bin_dir=bin_dir,
+        argv0=argv0,
+    )
+    env = dict(os.environ)
+    env.update(plan["env_overrides"])
+    proc = subprocess.run(plan["argv"], cwd=plan["cwd"], env=env, check=False)
+    return int(proc.returncode)
+
+
+def run_doctor(*, home_dir: Path | None = None, bin_dir: Path | None = None) -> dict[str, Any]:
+    """Inspect local prerequisites without mutating any files."""
+    home = (home_dir or Path.home()).expanduser().resolve()
+    target_bin = (bin_dir or (home / ".local" / "bin")).expanduser().resolve()
+    git_path = shutil.which("git")
+    git_author_ok = False
+    git_author_name = ""
+    git_author_email = ""
+    if git_path:
+        name_proc = subprocess.run(["git", "config", "user.name"], capture_output=True, text=True, check=False)
+        email_proc = subprocess.run(["git", "config", "user.email"], capture_output=True, text=True, check=False)
+        git_author_name = name_proc.stdout.strip()
+        git_author_email = email_proc.stdout.strip()
+        git_author_ok = bool(git_author_name and git_author_email)
+
+    path_entries = [Path(p).expanduser().resolve() for p in os.environ.get("PATH", "").split(os.pathsep) if p]
+    bin_in_path = target_bin in path_entries
+    shim_path = target_bin / "wiki"
+    shim_installed = shim_path.is_file() and MANAGED_SHIM_MARKER in shim_path.read_text(encoding="utf-8", errors="ignore")
+
+    detected_agents: list[dict[str, Any]] = []
+    for label, rel in AGENT_SKILL_ROOTS:
+        root = home / rel
+        installed_skills = []
+        for link_name, _ in SKILL_MAP:
+            link_path = root / link_name
+            if link_path.is_symlink():
+                installed_skills.append(link_name)
+        detected_agents.append(
+            {
+                "label": label,
+                "path": str(root),
+                "exists": root.is_dir(),
+                "installed_skills": installed_skills,
+            }
+        )
+
+    return {
+        "python_version": platform.python_version(),
+        "python_ok": sys.version_info >= (3, 11),
+        "python_executable": sys.executable,
+        "package_root": str(package_root()),
+        "git_available": git_path is not None,
+        "git_path": git_path,
+        "git_author_configured": git_author_ok,
+        "git_author": {"name": git_author_name, "email": git_author_email},
+        "obsidian_detected": _detect_obsidian(),
+        "bin_dir": str(target_bin),
+        "bin_dir_in_path": bin_in_path,
+        "wiki_command_installed": shim_installed,
+        "wiki_command_path": str(shim_path) if shim_installed else shutil.which("wiki"),
+        "local_qwen_asr_online": _check_tcp_port("127.0.0.1", 8000),
+        "managed_dependencies": {
+            pkg: (
+                importlib.metadata.version(dist)
+                if importlib.util.find_spec(pkg) is not None
+                else None
+            )
+            for pkg, dist in (("pypdf", "pypdf"), ("trafilatura", "trafilatura"), ("yt_dlp", "yt-dlp"))
+        },
+        "project_venv_python": str(package_root() / ".venv" / "bin" / "python")
+        if (package_root() / ".venv" / "bin" / "python").is_file()
+        else None,
+        "agent_skill_dirs": detected_agents,
+        "mcp_clients": _detect_mcp_clients(home),
+    }
+
+
+def _render_shim(python_exe: str, src_dir: Path) -> str:
+    return (
+        "#!/bin/sh\n"
+        f"{MANAGED_SHIM_MARKER}\n"
+        'export KW_WIKI_BIN="$0"\n'
+        f'export PYTHONPATH="{src_dir}${{PYTHONPATH:+:$PYTHONPATH}}"\n'
+        f'exec "{python_exe}" -m knowledge_wiki "$@"\n'
+    )
+
+
+def _default_python_executable() -> str:
+    venv_py = package_root() / ".venv" / "bin" / "python"
+    if venv_py.is_file():
+        return str(venv_py.resolve())
+    return sys.executable
+
+
+def install_wiki_shim(
+    *,
+    bin_dir: Path,
+    python_exe: str | None = None,
+    src_dir: Path | None = None,
+) -> dict[str, Any]:
+    """Install a self-contained executable `wiki` launcher into bin_dir."""
+    target_dir = bin_dir.expanduser().resolve()
+    target_dir.mkdir(parents=True, exist_ok=True)
+    shim_path = target_dir / "wiki"
+    resolved_src = (src_dir or (package_root() / "src")).resolve()
+    resolved_py = python_exe or _default_python_executable()
+
+    if shim_path.exists() or shim_path.is_symlink():
+        if shim_path.is_symlink() or not shim_path.is_file():
+            raise WikiError(
+                ErrorCode.INVALID_INPUT,
+                f"Existing non-managed command found at {shim_path}; refusing to overwrite.",
+                repair_hints={"path": str(shim_path)},
+            )
+        existing_text = shim_path.read_text(encoding="utf-8", errors="ignore")
+        if MANAGED_SHIM_MARKER not in existing_text:
+            raise WikiError(
+                ErrorCode.INVALID_INPUT,
+                f"Existing non-managed `wiki` command found at {shim_path}; refusing to overwrite.",
+                repair_hints={"path": str(shim_path)},
+            )
+
+    shim_path.write_text(_render_shim(resolved_py, resolved_src), encoding="utf-8")
+    current_mode = shim_path.stat().st_mode
+    shim_path.chmod(current_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    return {
+        "installed": True,
+        "path": str(shim_path),
+        "python_executable": resolved_py,
+        "src_dir": str(resolved_src),
+    }
+
+
+def install_skills_to_dirs(
+    skill_roots: list[Path],
+    *,
+    skills_src_root: Path | None = None,
+) -> dict[str, Any]:
+    """Symlink prefixed Knowledge Wiki skills into chosen Agent skill directories without clobbering."""
+    src_root = (skills_src_root or (package_root() / "skills")).resolve()
+    linked: list[str] = []
+    skipped: list[dict[str, str]] = []
+
+    for root in skill_roots:
+        resolved_root = root.expanduser().resolve()
+        resolved_root.mkdir(parents=True, exist_ok=True)
+        for link_name, subdir in SKILL_MAP:
+            target = src_root / subdir
+            if not target.is_dir():
+                continue
+            dest = resolved_root / link_name
+            if dest.is_symlink():
+                if dest.resolve() == target:
+                    linked.append(str(dest))
+                    continue
+                # Only update symlinks pointing inside our own skills root.
+                if str(dest.resolve()).startswith(str(src_root)):
+                    dest.unlink()
+                    dest.symlink_to(target)
+                    linked.append(str(dest))
+                else:
+                    skipped.append({"path": str(dest), "reason": "Existing symlink points elsewhere; preserved."})
+            elif dest.exists():
+                skipped.append({"path": str(dest), "reason": "Existing non-symlink directory/file; preserved."})
+            else:
+                dest.symlink_to(target)
+                linked.append(str(dest))
+
+    return {"linked": linked, "skipped": skipped}
+
+
+def uninstall_knowledge_wiki(
+    *,
+    home_dir: Path | None = None,
+    bin_dir: Path | None = None,
+    skills_src_root: Path | None = None,
+) -> dict[str, Any]:
+    """Remove only managed `wiki` shim and skill symlinks; never touch any Vault."""
+    home = (home_dir or Path.home()).expanduser().resolve()
+    target_bin = (bin_dir or (home / ".local" / "bin")).expanduser().resolve()
+    src_root = (skills_src_root or (package_root() / "skills")).resolve()
+
+    removed_shim: str | None = None
+    preserved_shim: str | None = None
+    shim_path = target_bin / "wiki"
+    if shim_path.is_file() and not shim_path.is_symlink():
+        text = shim_path.read_text(encoding="utf-8", errors="ignore")
+        if MANAGED_SHIM_MARKER in text:
+            shim_path.unlink()
+            removed_shim = str(shim_path)
+        else:
+            preserved_shim = str(shim_path)
+
+    removed_skills: list[str] = []
+    preserved_skills: list[str] = []
+    for _, rel in AGENT_SKILL_ROOTS:
+        root = home / rel
+        if not root.is_dir():
+            continue
+        for link_name, _ in SKILL_MAP:
+            dest = root / link_name
+            if dest.is_symlink():
+                try:
+                    resolved = dest.resolve()
+                except OSError:
+                    resolved = Path()
+                if resolved == src_root or src_root in resolved.parents:
+                    dest.unlink()
+                    removed_skills.append(str(dest))
+                else:
+                    preserved_skills.append(str(dest))
+            elif dest.exists():
+                preserved_skills.append(str(dest))
+
+    mcp_cleanup = unregister_mcp_servers(home_dir=home)
+
+    return {
+        "removed_shim": removed_shim,
+        "preserved_shim": preserved_shim,
+        "removed_skills": removed_skills,
+        "preserved_skills": preserved_skills,
+        "removed_mcp": mcp_cleanup["removed_mcp"],
+        "preserved_mcp": mcp_cleanup["preserved_mcp"],
+        "note": "User Vaults, notes, and attachments are never modified or deleted by uninstall.",
+    }
+
+
+def _prompt(
+    message: str,
+    *,
+    default: str | None = None,
+    input_fn: Callable[[str], str] = input,
+    assume_yes: bool = False,
+) -> str:
+    if assume_yes:
+        return default or ""
+    suffix = f" [{default}]" if default is not None else ""
+    try:
+        answer = input_fn(f"{message}{suffix}: ").strip()
+    except EOFError:
+        return default or ""
+    return answer if answer else (default or "")
+
+
+def _confirm(
+    message: str,
+    *,
+    default: bool = True,
+    input_fn: Callable[[str], str] = input,
+    assume_yes: bool = False,
+) -> bool:
+    if assume_yes:
+        return default
+    hint = "Y/n" if default else "y/N"
+    try:
+        answer = input_fn(f"{message} [{hint}]: ").strip().lower()
+    except EOFError:
+        return default
+    if not answer:
+        return default
+    return answer in ("y", "yes", "1", "true")
+
+
+def _parse_agent_selection(raw: str, count: int) -> list[int]:
+    cleaned = raw.strip().lower()
+    if cleaned in ("none", "skip", "0", "-"):
+        return []
+    if cleaned in ("all", "*"):
+        return list(range(count))
+    chosen: list[int] = []
+    for part in cleaned.replace(" ", ",").split(","):
+        if not part:
+            continue
+        if part.isdigit():
+            idx = int(part) - 1
+            if 0 <= idx < count and idx not in chosen:
+                chosen.append(idx)
+    return chosen
+
+
+def run_interactive_setup(
+    *,
+    home_dir: Path | None = None,
+    cwd: Path | None = None,
+    bin_dir: Path | None = None,
+    vault_path: Path | None = None,
+    attachments_dir: Path | None = None,
+    assume_yes: bool = False,
+    open_obsidian: bool | None = None,
+    configure_mcp: bool | None = None,
+    input_fn: Callable[[str], str] = input,
+    print_fn: Callable[[str], None] = print,
+) -> dict[str, Any]:
+    """Run the guided interactive installation and Vault setup wizard."""
+    home = (home_dir or Path.home()).expanduser().resolve()
+    work_dir = (cwd or Path.cwd()).expanduser().resolve()
+    target_bin = (bin_dir or (home / ".local" / "bin")).expanduser().resolve()
+
+    print_fn(_style("\n=== Knowledge Wiki 交互式安装向导 ===", "1;36"))
+    doctor = run_doctor(home_dir=home, bin_dir=target_bin)
+
+    # Step 1: Doctor summary
+    print_fn(_style("\n[1/4] 环境体检", "1;33"))
+    py_mark = _style("OK", "32") if doctor["python_ok"] else _style("FAIL", "31")
+    git_mark = _style("OK", "32") if doctor["git_available"] else _style("FAIL", "31")
+    obs_mark = _style("已检测到", "32") if doctor["obsidian_detected"] else _style("未检测到（可稍后安装）", "33")
+    asr_mark = _style("在线 (127.0.0.1:8000)", "32") if doctor["local_qwen_asr_online"] else _style("未启动（首期可用字幕或手动导入）", "90")
+    print_fn(f"  - Python:   {doctor['python_version']} [{py_mark}]")
+    print_fn(f"  - Git:      {doctor['git_path'] or '未找到'} [{git_mark}]")
+    print_fn(f"  - Obsidian: {obs_mark}")
+    print_fn(f"  - 本地 ASR: {asr_mark}")
+    if not doctor["python_ok"] or not doctor["git_available"]:
+        raise WikiError(
+            ErrorCode.INVALID_INPUT,
+            "Prerequisites missing: Python 3.11+ and git are required.",
+            repair_hints={"doctor": doctor},
+        )
+
+    # Step 2: Install `wiki` command
+    print_fn(_style("\n[2/4] 安装全局 `wiki` 命令", "1;33"))
+    shim_result: dict[str, Any] = {"installed": False, "path": str(target_bin / "wiki")}
+    if _confirm(f"是否将 `wiki` 命令安装到 {target_bin / 'wiki'}？（零依赖可编辑启动器）", default=True, input_fn=input_fn, assume_yes=assume_yes):
+        shim_result = install_wiki_shim(bin_dir=target_bin)
+        print_fn(f"  {_style('✓', '32')} 已安装: {shim_result['path']}")
+        if not doctor["bin_dir_in_path"]:
+            print_fn(f"  {_style('!', '33')} 提示: {target_bin} 当前不在 PATH 中，可在 ~/.zshrc 加入:")
+            print_fn(f'      export PATH="{target_bin}:$PATH"')
+    else:
+        print_fn("  - 已跳过全局命令安装（可继续使用 `python3 -m knowledge_wiki`）")
+
+    # Step 3: Install Agent Skills & Local MCP Server
+    print_fn(_style("\n[3/4] 接入 Coding Agent（Skills + 本地 MCP 采集服务）", "1;33"))
+    agent_dirs = doctor["agent_skill_dirs"]
+    default_indices = [str(i + 1) for i, item in enumerate(agent_dirs) if item["exists"]]
+    for i, item in enumerate(agent_dirs, start=1):
+        status = _style("已存在", "32") if item["exists"] else _style("不存在", "90")
+        print_fn(f"  {i}. {item['label']}  [{status}]")
+    default_sel = ",".join(default_indices) if default_indices else "none"
+    raw_sel = _prompt(
+        "选择要接入的 Agent 编号（逗号分隔 / all / none）",
+        default=default_sel,
+        input_fn=input_fn,
+        assume_yes=assume_yes,
+    )
+    selected_indices = _parse_agent_selection(raw_sel, len(agent_dirs))
+    skill_result: dict[str, Any] = {"linked": [], "skipped": []}
+    if selected_indices:
+        chosen_paths = [Path(agent_dirs[i]["path"]) for i in selected_indices]
+        skill_result = install_skills_to_dirs(chosen_paths)
+        print_fn(f"  {_style('✓', '32')} 已软链 {len(skill_result['linked'])} 个 Skill 入口（knowledge-wiki-capture / digest / llm-wiki）")
+        for skipped in skill_result["skipped"]:
+            print_fn(f"  {_style('!', '33')} 已跳过冲突项: {skipped['path']} ({skipped['reason']})")
+    else:
+        print_fn("  - 已跳过全局 Skill 软链接")
+
+    available_mcp = [c for c in doctor["mcp_clients"] if c["cli_available"]]
+    mcp_result: dict[str, Any] = {"registered": [], "skipped": [], "errors": []}
+    if available_mcp:
+        names_str = ", ".join(c["label"] for c in available_mcp)
+        want_mcp = (
+            configure_mcp
+            if configure_mcp is not None
+            else _confirm(
+                f"是否为 {names_str} 注册本地 MCP 服务 `{MCP_SERVER_NAME}`？（推荐：让 Agent 在默认沙盒内也能直接联网采集论文/播客）",
+                default=True,
+                input_fn=input_fn,
+                assume_yes=assume_yes,
+            )
+        )
+        if want_mcp:
+            wiki_bin = Path(shim_result["path"]) if shim_result.get("installed") else None
+            mcp_result = register_mcp_servers(
+                [c["id"] for c in available_mcp],
+                home_dir=home,
+                wiki_bin=wiki_bin,
+            )
+            if mcp_result["registered"]:
+                print_fn(f"  {_style('✓', '32')} 已注册 MCP 服务 `{MCP_SERVER_NAME}` 到: {', '.join(mcp_result['registered'])}")
+            for skipped in mcp_result["skipped"]:
+                print_fn(f"  {_style('!', '33')} 已跳过 MCP ({skipped['client']}): {skipped['reason']}")
+            for err in mcp_result["errors"]:
+                print_fn(f"  {_style('!', '31')} MCP 注册失败 ({err['client']}): {err['error']}")
+        else:
+            print_fn("  - 已跳过 MCP 服务注册（后续可手动执行 `codex mcp add knowledge-wiki -- wiki mcp`）")
+
+    # Step 4: Initialize Vault
+    print_fn(_style("\n[4/4] 初始化个人研究 Vault", "1;33"))
+    default_vault = str(vault_path or default_vault_path(work_dir))
+    vault_result: dict[str, Any] | None = None
+    should_init = vault_path is not None or _confirm(
+        "是否现在初始化（或检查）一个专用 Knowledge Wiki Vault？",
+        default=True,
+        input_fn=input_fn,
+        assume_yes=assume_yes,
+    )
+    if should_init:
+        chosen_vault_str = _prompt("Vault 目录路径（不存在时自动新建）", default=default_vault, input_fn=input_fn, assume_yes=assume_yes)
+        chosen_vault = Path(chosen_vault_str).expanduser().resolve()
+        default_attach = str(attachments_dir or default_attachments_path(chosen_vault))
+        chosen_attach_str = _prompt("外置附件目录（存放原始 PDF/音频）", default=default_attach, input_fn=input_fn, assume_yes=assume_yes)
+        chosen_attach = Path(chosen_attach_str).expanduser().resolve()
+
+        if (chosen_vault / ".knowledge-wiki" / "config.json").is_file():
+            print_fn(f"  {_style('✓', '32')} 检测到已有 Vault，保留不覆盖: {chosen_vault}")
+            vault_result = {"vault_path": str(chosen_vault), "already_initialized": True}
+        else:
+            # Ensure Git author is configured (locally in the new vault if missing globally).
+            if not doctor["git_author_configured"]:
+                print_fn("  未检测到全局 Git 作者信息，请为本 Vault 设置提交作者：")
+                author_name = _prompt("Git 用户名", default="Researcher", input_fn=input_fn, assume_yes=assume_yes)
+                author_email = _prompt("Git 邮箱", default="researcher@local.invalid", input_fn=input_fn, assume_yes=assume_yes)
+                chosen_vault.mkdir(parents=True, exist_ok=True)
+                if not (chosen_vault / ".git").exists():
+                    run_git(chosen_vault, ["init", "-b", "main"])
+                run_git(chosen_vault, ["config", "user.name", author_name])
+                run_git(chosen_vault, ["config", "user.email", author_email])
+            else:
+                # Double-check author works cleanly
+                if (chosen_vault / ".git").exists():
+                    check_git_author(chosen_vault)
+
+            vault_result = init_vault(chosen_vault, attachments_dir=chosen_attach)
+            print_fn(f"  {_style('✓', '32')} Vault 初始化完成: {vault_result['vault_path']}")
+            print_fn(f"    附件目录: {vault_result['attachments_dir']}")
+
+        # Open in Obsidian safely: `obsidian://open?path=` only works for vaults already
+        # registered in obsidian.json; for a brand-new Vault, guide the 1-time registration.
+        opened_obsidian = False
+        registered_in_obsidian = is_vault_registered_in_obsidian(chosen_vault, home_dir=home)
+        if doctor["obsidian_detected"] and platform.system() == "Darwin":
+            if registered_in_obsidian:
+                want_open = (
+                    open_obsidian
+                    if open_obsidian is not None
+                    else (False if assume_yes else _confirm("是否立即在 Obsidian 中打开该 Vault？", default=False, input_fn=input_fn))
+                )
+                if want_open:
+                    uri = f"obsidian://open?path={quote(str(chosen_vault))}"
+                    subprocess.run(["open", uri], check=False)
+                    opened_obsidian = True
+            else:
+                print_fn(f"  {_style('i', '36')} 首次在 Obsidian 打开新 Vault 需要登记一次（避免触发 Vault not found）：")
+                print_fn("    1. 打开 Obsidian → 左下角「切换仓库」→「打开文件夹作为仓库」")
+                print_fn(f"    2. 在文件选择框按 Cmd+Shift+G，粘贴路径：{chosen_vault}")
+                print_fn("    （登记一次后，后续可直接用 obsidian://open 打开）")
+        if vault_result is not None:
+            vault_result["opened_obsidian"] = opened_obsidian
+            vault_result["registered_in_obsidian"] = registered_in_obsidian
+
+    # Summary & quick-start tips
+    print_fn(_style("\n=== 安装完成 ===", "1;32"))
+    vault_display = vault_result["vault_path"] if vault_result else str(default_vault_path(work_dir))
+    print_fn("你可以直接在终端设置默认 Vault（可选）：")
+    print_fn(f'  export KW_VAULT="{vault_display}"')
+    print_fn("\n立即可用的命令示例：")
+    print_fn(f'  wiki --vault "{vault_display}" capture https://arxiv.org/abs/2505.17612')
+    print_fn(f'  wiki --vault "{vault_display}" topics')
+    print_fn("\n在 Codex / Claude Code / Pi 中直接说：")
+    print_fn(f'  「请使用 knowledge-wiki 技能（Vault: {vault_display}），帮我采集并整理 https://arxiv.org/abs/2505.17612」')
+    print_fn("\n随时可无损卸载（绝不删 Vault）：")
+    print_fn(f'  "{package_root() / "install.sh"}" --uninstall\n')
+
+    return {
+        "doctor": doctor,
+        "shim": shim_result,
+        "skills": skill_result,
+        "mcp": mcp_result,
+        "vault": vault_result,
+    }

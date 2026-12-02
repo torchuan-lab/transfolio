@@ -1,0 +1,445 @@
+"""Pluggable feed scheduling backends with platform-neutral audit metadata."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import plistlib
+import platform
+import re
+import subprocess
+import sys
+from dataclasses import asdict, dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Protocol
+
+from .errors import ErrorCode, WikiError
+from .feed_sync import read_sync_status, parse_time_window
+from .vault import Vault, atomic_write_json
+
+
+@dataclass(frozen=True)
+class ScheduleSpec:
+    vault_path: Path
+    job_id: str
+    every_seconds: int | None
+    daily_time: tuple[int, int] | None
+    max_items: int
+    max_asr_minutes: int
+    asr_name: str
+    python_executable: str
+    src_dir: str
+    log_path: Path
+    window: str | None = None
+    include_backfill: bool = False
+    ac_only: bool = False
+    prevent_sleep: bool = False
+    with_digest: bool = False
+    max_digests: int | None = None
+    digest_backend: str | None = None
+
+    def command_argv(self) -> list[str]:
+        argv = [
+            self.python_executable,
+            "-m",
+            "knowledge_wiki.cli",
+            "--vault",
+            str(self.vault_path),
+            "feed",
+            "sync",
+            "--max-items",
+            str(self.max_items),
+            "--max-asr-minutes",
+            str(self.max_asr_minutes),
+            "--asr",
+            self.asr_name,
+        ]
+        for flag, value in (
+            ("--window", self.window),
+            ("--max-digests", self.max_digests),
+            ("--digest-backend", self.digest_backend),
+        ):
+            if value is not None:
+                argv.extend([flag, str(value)])
+        for enabled, flag in (
+            (self.include_backfill, "--include-backfill"),
+            (self.ac_only, "--ac-only"),
+            (self.prevent_sleep, "--prevent-sleep"),
+            (self.with_digest, "--with-digest"),
+        ):
+            if enabled:
+                argv.append(flag)
+        return argv
+
+
+def parse_every_interval(expr: str) -> int:
+    match = re.fullmatch(r"\s*(\d+)\s*([mhd])\s*", expr, re.I)
+    if not match:
+        raise WikiError(ErrorCode.INVALID_INPUT, f"Invalid interval: {expr}")
+    seconds = (
+        int(match.group(1)) * {"m": 60, "h": 3600, "d": 86400}[match.group(2).lower()]
+    )
+    if seconds < 300:
+        raise WikiError(
+            ErrorCode.INVALID_INPUT,
+            "Feed schedule interval must be at least 300 seconds",
+        )
+    return seconds
+
+
+def parse_daily_time(expr: str) -> tuple[int, int]:
+    match = (
+        re.fullmatch(r"(\d{2}):(\d{2})", expr.strip())
+        if isinstance(expr, str)
+        else None
+    )
+    if not match or int(match.group(1)) > 23 or int(match.group(2)) > 59:
+        raise WikiError(ErrorCode.INVALID_INPUT, f"Invalid daily time: {expr}")
+    return int(match.group(1)), int(match.group(2))
+
+
+class FeedSchedulerAdapter(Protocol):
+    backend_name: str
+    platform_name: str
+
+    def install(
+        self,
+        vault: Vault,
+        spec: ScheduleSpec,
+        *,
+        load: bool = True,
+        artifact_dir: Path | None = None,
+    ): ...
+    def status(self, vault: Vault, *, artifact_dir: Path | None = None): ...
+    def uninstall(
+        self, vault: Vault, *, unload: bool = True, artifact_dir: Path | None = None
+    ): ...
+
+
+def _metadata_path(vault: Vault) -> Path:
+    return vault.root / ".knowledge-wiki" / "schedule.json"
+
+
+def _jsonable_spec(spec: ScheduleSpec) -> dict:
+    value = asdict(spec)
+    value["vault_path"] = str(spec.vault_path)
+    value["log_path"] = str(spec.log_path)
+    value["daily_time"] = list(spec.daily_time) if spec.daily_time else None
+    return value
+
+
+class MacOSLaunchdScheduler:
+    backend_name = "macos-launchd"
+    platform_name = "Darwin"
+
+    def _label(self, vault):
+        return (
+            "com.knowledge-wiki.feed-sync."
+            + hashlib.sha256(str(vault.root.resolve()).encode()).hexdigest()[:8]
+        )
+
+    def _path(self, vault, artifact_dir):
+        return (artifact_dir or Path.home() / "Library" / "LaunchAgents") / (
+            self._label(vault) + ".plist"
+        )
+
+    def install(
+        self,
+        vault: Vault,
+        spec: ScheduleSpec,
+        *,
+        load: bool = True,
+        artifact_dir: Path | None = None,
+    ):
+        path = self._path(vault, artifact_dir)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        item = {
+            "Label": self._label(vault),
+            "ProgramArguments": spec.command_argv(),
+            "WorkingDirectory": str(vault.root),
+            "EnvironmentVariables": {"PYTHONPATH": spec.src_dir, "PYTHONUTF8": "1"},
+            "StandardOutPath": str(spec.log_path),
+            "StandardErrorPath": str(spec.log_path),
+            "RunAtLoad": False,
+        }
+        if spec.every_seconds is not None:
+            item["StartInterval"] = spec.every_seconds
+        else:
+            item["StartCalendarInterval"] = {
+                "Hour": spec.daily_time[0],
+                "Minute": spec.daily_time[1],
+            }
+        temp = path.with_suffix(path.suffix + ".tmp")
+        temp.write_bytes(plistlib.dumps(item, fmt=plistlib.FMT_XML))
+        os.replace(temp, path)
+        if load and platform.system() == "Darwin":
+            uid = str(os.getuid())
+            subprocess.run(
+                ["launchctl", "bootout", f"gui/{uid}", str(path)],
+                check=False,
+                capture_output=True,
+            )
+            result = subprocess.run(
+                ["launchctl", "bootstrap", f"gui/{uid}", str(path)],
+                capture_output=True,
+                text=True,
+            )
+            if result.returncode:
+                subprocess.run(["launchctl", "load", "-w", str(path)], check=False)
+        atomic_write_json(
+            _metadata_path(vault),
+            {
+                "backend": self.backend_name,
+                "platform": self.platform_name,
+                "job_id": spec.job_id,
+                "artifact_path": str(path),
+                "spec": _jsonable_spec(spec),
+                "installed_at": datetime.now(timezone.utc).isoformat(),
+            },
+        )
+        status = self.status(vault, artifact_dir=artifact_dir)
+        if spec.window:
+            status["wake_hint"] = (
+                "For lid-closed MacBook scheduling, optionally configure sudo pmset repeat wakeorpoweron ...; this scheduler never runs pmset."
+            )
+        return status
+
+    def status(self, vault: Vault, *, artifact_dir: Path | None = None):
+        path = self._path(vault, artifact_dir)
+        metadata = {}
+        try:
+            metadata = json.loads(_metadata_path(vault).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            pass
+        running = None
+        if platform.system() == "Darwin" and artifact_dir is None:
+            try:
+                running = (
+                    subprocess.run(
+                        ["launchctl", "list", self._label(vault)],
+                        capture_output=True,
+                        text=True,
+                    ).returncode
+                    == 0
+                )
+            except OSError:
+                pass
+        return {
+            "supported": True,
+            "backend": self.backend_name,
+            "platform": self.platform_name,
+            "installed": path.is_file(),
+            "artifact_path": str(path),
+            "metadata": metadata,
+            "running": running,
+            "sync_status": read_sync_status(vault),
+        }
+
+    def uninstall(
+        self, vault: Vault, *, unload: bool = True, artifact_dir: Path | None = None
+    ):
+        path = self._path(vault, artifact_dir)
+        if unload and platform.system() == "Darwin" and path.exists():
+            subprocess.run(
+                ["launchctl", "bootout", f"gui/{os.getuid()}", str(path)],
+                capture_output=True,
+                check=False,
+            )
+            subprocess.run(
+                ["launchctl", "unload", str(path)], capture_output=True, check=False
+            )
+        if path.exists():
+            path.unlink()
+        _metadata_path(vault).unlink(missing_ok=True)
+        return {
+            "backend": self.backend_name,
+            "installed": False,
+            "artifact_path": str(path),
+        }
+
+
+class _UnsupportedScheduler:
+    def __init__(self, platform_name):
+        self.platform_name = platform_name
+        self.backend_name = (
+            "linux-systemd" if platform_name == "Linux" else "windows-task-scheduler"
+        )
+
+    def _hint(self, spec):
+        cmd = " ".join(subprocess.list2cmdline([x]) for x in spec.command_argv())
+        if self.platform_name == "Linux":
+            service = f"{spec.job_id}.service"
+            timer = f"{spec.job_id}.timer"
+            if spec.daily_time:
+                hour, minute = spec.daily_time
+                trigger = f"OnCalendar=*-*-* {hour:02d}:{minute:02d}:00"
+            else:
+                trigger = f"OnUnitActiveSec={spec.every_seconds or 21600}s"
+            return (
+                f"~/.config/systemd/user/{service}:\n"
+                f"[Service]\nType=oneshot\nWorkingDirectory={spec.vault_path}\nExecStart={cmd}\n\n"
+                f"~/.config/systemd/user/{timer}:\n"
+                f"[Timer]\n{trigger}\nPersistent=true\n\n"
+                "[Install]\nWantedBy=timers.target\n\n"
+                f"systemctl --user daemon-reload && systemctl --user enable --now {timer}"
+            )
+        if spec.daily_time:
+            hour, minute = spec.daily_time
+            schedule = f"/SC DAILY /ST {hour:02d}:{minute:02d}"
+        else:
+            schedule = f"/SC MINUTE /MO {max(5, (spec.every_seconds or 21600) // 60)}"
+        return f'schtasks /Create /F {schedule} /TN "{spec.job_id}" /TR "{cmd}"'
+
+    def install(self, vault, spec, *, load=True, artifact_dir=None):
+        raise WikiError(
+            ErrorCode.ADAPTER_UNSUPPORTED,
+            f"Scheduler backend {self.backend_name} is not implemented.",
+            stage="feed_schedule",
+            repair_hints={
+                "manual_hint": self._hint(spec),
+                "backend": self.backend_name,
+            },
+        )
+
+    def status(self, vault, *, artifact_dir=None):
+        return {
+            "supported": False,
+            "backend": self.backend_name,
+            "platform": self.platform_name,
+            "installed": False,
+            "sync_status": read_sync_status(vault),
+            "manual_hint": "Use feed sync directly until this scheduler adapter is implemented.",
+        }
+
+    def uninstall(self, vault, *, unload=True, artifact_dir=None):
+        raise WikiError(
+            ErrorCode.ADAPTER_UNSUPPORTED,
+            f"Scheduler backend {self.backend_name} is not implemented.",
+            stage="feed_schedule",
+            repair_hints={
+                "manual_hint": "No managed task was created by this adapter."
+            },
+        )
+
+
+class LinuxSystemdScheduler(_UnsupportedScheduler):
+    def __init__(self):
+        super().__init__("Linux")
+
+
+class WindowsTaskScheduler(_UnsupportedScheduler):
+    def __init__(self):
+        super().__init__("Windows")
+
+
+def resolve_scheduler(system: str | None = None) -> FeedSchedulerAdapter:
+    selected = system or platform.system()
+    if selected == "Darwin":
+        return MacOSLaunchdScheduler()
+    if selected == "Linux":
+        return LinuxSystemdScheduler()
+    if selected == "Windows":
+        return WindowsTaskScheduler()
+    return _UnsupportedScheduler(selected)
+
+
+def _spec(
+    vault,
+    *,
+    every=None,
+    at=None,
+    max_items=3,
+    max_asr_minutes=180,
+    asr_name="auto",
+    python_executable=None,
+    src_dir=None,
+    log_path=None,
+    window=None,
+    include_backfill=False,
+    ac_only=False,
+    prevent_sleep=False,
+    with_digest=False,
+    max_digests=None,
+    digest_backend=None,
+):
+    if bool(every) == bool(at):
+        raise WikiError(ErrorCode.INVALID_INPUT, "Specify exactly one of every or at")
+    seconds = parse_every_interval(every) if every else None
+    daily = parse_daily_time(at) if at else None
+    if window is not None:
+        parse_time_window(window)
+    path = vault.root.resolve()
+    vault_hash8 = hashlib.sha256(str(path).encode()).hexdigest()[:8]
+    return ScheduleSpec(
+        path,
+        f"knowledge-wiki-feed-sync-{vault_hash8}",
+        seconds,
+        daily,
+        max_items,
+        max_asr_minutes,
+        asr_name,
+        python_executable or sys.executable,
+        src_dir or str(Path(__file__).resolve().parents[1]),
+        log_path or vault.root / ".knowledge-wiki" / "sync.log",
+        window,
+        include_backfill,
+        ac_only,
+        prevent_sleep,
+        with_digest,
+        max_digests,
+        digest_backend,
+    )
+
+
+def install_feed_schedule(
+    vault: Vault,
+    *,
+    every=None,
+    at=None,
+    max_items=3,
+    max_asr_minutes=180,
+    asr_name="auto",
+    load=True,
+    artifact_dir=None,
+    window=None,
+    include_backfill=False,
+    ac_only=False,
+    prevent_sleep=False,
+    with_digest=False,
+    max_digests=None,
+    digest_backend=None,
+):
+    return resolve_scheduler().install(
+        vault,
+        _spec(
+            vault,
+            every=every,
+            at=at,
+            max_items=max_items,
+            max_asr_minutes=max_asr_minutes,
+            asr_name=asr_name,
+            window=window,
+            include_backfill=include_backfill,
+            ac_only=ac_only,
+            prevent_sleep=prevent_sleep,
+            with_digest=with_digest,
+            max_digests=max_digests,
+            digest_backend=digest_backend,
+        ),
+        load=load,
+        artifact_dir=artifact_dir,
+    )
+
+
+def feed_schedule_status(vault: Vault, *, log_lines=10, artifact_dir=None):
+    status = resolve_scheduler().status(vault, artifact_dir=artifact_dir)
+    status["sync_status"] = read_sync_status(vault, log_lines=log_lines)
+    return status
+
+
+def uninstall_feed_schedule(vault: Vault, *, unload=True, artifact_dir=None):
+    return resolve_scheduler().uninstall(
+        vault, unload=unload, artifact_dir=artifact_dir
+    )

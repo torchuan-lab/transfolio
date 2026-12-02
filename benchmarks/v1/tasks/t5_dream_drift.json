@@ -1,0 +1,64 @@
+{
+  "task_id": "t5_dream_drift",
+  "contract_version": "1.0",
+  "description": "Classify the affected citation in each case using the named status strings.",
+  "fixtures": [
+    "fixtures/paper_quantization_v1.md",
+    "fixtures/podcast_quantization_v1.vtt",
+    "fixtures/paper_quantization_v2_shifted.md",
+    "fixtures/paper_quantization_v3_missing_quote.md"
+  ],
+  "artifacts": {
+    "classifications": "drift_classifications_v1.json"
+  },
+  "hard_gates": {
+    "dream_classification_f1": 1.0,
+    "old_draft_blocked": true,
+    "diagnostics_match": true
+  },
+  "baseline": {
+    "topic_id": "local-quantization",
+    "title": "本地推理量化",
+    "artifacts": {
+      "candidate": "candidate_ingest_v1.md",
+      "summary": "summary_ingest_v1.md"
+    }
+  },
+  "cases": {
+    "shifted": {
+      "action": "update",
+      "fixture": "fixtures/paper_quantization_v2_shifted.md",
+      "source_id": "quantization-paper",
+      "citation_id": "S1",
+      "status": "ANCHOR_SHIFTED",
+      "old_lines": [
+        9,
+        9
+      ],
+      "new_lines": [
+        12,
+        12
+      ]
+    },
+    "missing_quote": {
+      "action": "update",
+      "fixture": "fixtures/paper_quantization_v3_missing_quote.md",
+      "source_id": "quantization-paper",
+      "citation_id": "S1",
+      "status": "QUOTE_MISSING",
+      "old_draft_error": "QUOTE_NOT_FOUND"
+    },
+    "removed": {
+      "action": "remove",
+      "source_id": "quantization-paper",
+      "citation_id": "S1",
+      "status": "SOURCE_REMOVED"
+    },
+    "unavailable": {
+      "action": "delete_evidence",
+      "source_id": "quantization-podcast",
+      "citation_id": "S2",
+      "status": "SOURCE_UNAVAILABLE"
+    }
+  }
+}

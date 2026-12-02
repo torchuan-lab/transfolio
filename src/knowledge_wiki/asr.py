@@ -1,0 +1,571 @@
+"""Pluggable ASR adapter contract and deterministic subtitle/transcript parsers."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable, Protocol
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
+
+from .errors import ErrorCode, WikiError
+
+TRANSCRIPT_SCHEMA_VERSION = "1.0"
+
+
+def format_timestamp(seconds: float) -> str:
+    """Format non-negative seconds as HH:MM:SS."""
+    total = max(0, int(round(seconds)))
+    hours, rem = divmod(total, 3600)
+    minutes, secs = divmod(rem, 60)
+    return f"{hours:02d}:{minutes:02d}:{secs:02d}"
+
+
+def parse_timestamp(raw: str) -> float:
+    """Parse VTT/SRT timestamp string (HH:MM:SS.mmm or MM:SS.mmm) into seconds."""
+    cleaned = raw.strip().replace(",", ".")
+    parts = cleaned.split(":")
+    if len(parts) == 3:
+        return int(parts[0]) * 3600 + int(parts[1]) * 60 + float(parts[2])
+    if len(parts) == 2:
+        return int(parts[0]) * 60 + float(parts[1])
+    raise ValueError(f"Unsupported timestamp format: {raw}")
+
+
+@dataclass(frozen=True)
+class TranscriptSegment:
+    """Normalized timestamped speech segment."""
+
+    id: int
+    start: float
+    end: float
+    text: str
+    speaker: str | None = None
+    confidence: float | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "id": self.id,
+            "start": round(self.start, 3),
+            "end": round(self.end, 3),
+            "text": self.text,
+        }
+        if self.speaker:
+            payload["speaker"] = self.speaker
+        if self.confidence is not None:
+            payload["confidence"] = round(self.confidence, 4)
+        return payload
+
+
+@dataclass(frozen=True)
+class TranscriptDocument:
+    """Canonical transcript payload shared across all ASR and subtitle backends."""
+
+    backend: str
+    model: str
+    language: str
+    segments: list[TranscriptSegment]
+    duration_seconds: float | None = None
+    warnings: list[str] = field(default_factory=list)
+
+    @property
+    def coverage_end_seconds(self) -> float:
+        if not self.segments:
+            return 0.0
+        return max(seg.end for seg in self.segments)
+
+    def computed_warnings(self) -> list[str]:
+        warnings = list(self.warnings)
+        if not self.segments:
+            warnings.append("Transcript contains zero segments.")
+        elif self.duration_seconds and self.duration_seconds > 0:
+            ratio = self.coverage_end_seconds / self.duration_seconds
+            if ratio < 0.95:
+                warnings.append(
+                    f"Transcript coverage ends early ({self.coverage_end_seconds:.1f}s / {self.duration_seconds:.1f}s, {ratio:.1%})."
+                )
+        return warnings
+
+    def to_dict(self) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "schema_version": TRANSCRIPT_SCHEMA_VERSION,
+            "backend": self.backend,
+            "model": self.model,
+            "language": self.language,
+            "segment_count": len(self.segments),
+            "coverage_end_seconds": round(self.coverage_end_seconds, 3),
+            "segments": [seg.to_dict() for seg in self.segments],
+            "warnings": self.computed_warnings(),
+        }
+        if self.duration_seconds is not None:
+            payload["duration_seconds"] = round(self.duration_seconds, 3)
+        return payload
+
+
+def render_transcript_evidence_md(
+    *,
+    title: str,
+    source_id: str,
+    canonical_url: str,
+    transcript: TranscriptDocument,
+    extra_meta: dict[str, Any] | None = None,
+) -> str:
+    """Render a deterministic, line- and timestamp-addressable evidence.md from a transcript."""
+    meta_lines = [
+        "---",
+        f"source_id: {source_id}",
+        "kind: transcript",
+        f"title: {json.dumps(title, ensure_ascii=False)}",
+        f"canonical_url: {json.dumps(canonical_url, ensure_ascii=False)}",
+        f"language: {json.dumps(transcript.language, ensure_ascii=False)}",
+        f"asr_backend: {json.dumps(transcript.backend, ensure_ascii=False)}",
+        f"asr_model: {json.dumps(transcript.model, ensure_ascii=False)}",
+    ]
+    if extra_meta:
+        for key in sorted(extra_meta):
+            val = extra_meta[key]
+            if val is not None and val != "":
+                meta_lines.append(f"{key}: {json.dumps(val, ensure_ascii=False)}")
+    meta_lines.append("---")
+
+    body_lines = [
+        "",
+        f"# {title}",
+        "",
+        "## Transcript",
+        "",
+    ]
+    for seg in transcript.segments:
+        start_ts = format_timestamp(seg.start)
+        end_ts = format_timestamp(seg.end)
+        speaker_part = f" [{seg.speaker}]" if seg.speaker else ""
+        text_line = " ".join(seg.text.split())
+        body_lines.append(f"[SEG-{seg.id:04d}] [{start_ts} - {end_ts}]{speaker_part} {text_line}")
+    body_lines.append("")
+    return "\n".join(meta_lines + body_lines)
+
+
+_CUE_TIME_RE = re.compile(
+    r"(?P<start>(?:\d{1,2}:)?\d{2}:\d{2}[.,]\d{1,3})\s*-->\s*(?P<end>(?:\d{1,2}:)?\d{2}:\d{2}[.,]\d{1,3})"
+)
+_TAG_RE = re.compile(r"<[^>]+>")
+
+
+def parse_vtt_or_srt(
+    content: str,
+    *,
+    backend: str = "subtitles",
+    language: str = "unknown",
+    duration_seconds: float | None = None,
+) -> TranscriptDocument:
+    """Parse WebVTT or SRT subtitle text into normalized TranscriptDocument."""
+    segments: list[TranscriptSegment] = []
+    lines = content.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    idx = 0
+    seg_id = 1
+    while idx < len(lines):
+        line = lines[idx].strip()
+        match = _CUE_TIME_RE.search(line)
+        if not match:
+            idx += 1
+            continue
+        start = parse_timestamp(match.group("start"))
+        end = parse_timestamp(match.group("end"))
+        idx += 1
+        cue_lines: list[str] = []
+        while idx < len(lines) and lines[idx].strip() != "":
+            cleaned = _TAG_RE.sub("", lines[idx]).strip()
+            if cleaned:
+                cue_lines.append(cleaned)
+            idx += 1
+        text = " ".join(cue_lines).strip()
+        if text:
+            speaker: str | None = None
+            speaker_match = re.match(r"^\[?(S\d{1,2}|Speaker\s+\d+)\]?:\s*(.+)$", text)
+            if speaker_match:
+                speaker = speaker_match.group(1)
+                text = speaker_match.group(2).strip()
+            segments.append(TranscriptSegment(id=seg_id, start=start, end=end, text=text, speaker=speaker))
+            seg_id += 1
+        idx += 1
+    return TranscriptDocument(
+        backend=backend,
+        model="captions",
+        language=language,
+        segments=segments,
+        duration_seconds=duration_seconds,
+    )
+
+
+def parse_json3(
+    content: str,
+    *,
+    language: str = "unknown",
+    duration_seconds: float | None = None,
+) -> TranscriptDocument:
+    """Parse YouTube JSON3 captions into normalized TranscriptDocument."""
+    data = json.loads(content)
+    events = data.get("events", [])
+    segments: list[TranscriptSegment] = []
+    seg_id = 1
+    for event in events:
+        segs = event.get("segs")
+        if not segs:
+            continue
+        text = "".join(item.get("utf8", "") for item in segs).replace("\n", " ").strip()
+        if not text:
+            continue
+        start_ms = float(event.get("tStartMs", 0))
+        dur_ms = float(event.get("dDurationMs", 0))
+        start = start_ms / 1000.0
+        end = (start_ms + dur_ms) / 1000.0 if dur_ms > 0 else start
+        segments.append(TranscriptSegment(id=seg_id, start=start, end=end, text=text))
+        seg_id += 1
+    return TranscriptDocument(
+        backend="subtitles-json3",
+        model="captions",
+        language=language,
+        segments=segments,
+        duration_seconds=duration_seconds,
+    )
+
+
+def parse_transcript_json(content: str) -> TranscriptDocument:
+    """Parse canonical transcript.json or generic segment list JSON."""
+    data = json.loads(content)
+    raw_segments = data.get("segments", []) if isinstance(data, dict) else data
+    segments: list[TranscriptSegment] = []
+    for pos, item in enumerate(raw_segments, start=1):
+        text = str(item.get("text", "")).strip()
+        if not text:
+            continue
+        segments.append(
+            TranscriptSegment(
+                id=int(item.get("id", pos)),
+                start=float(item.get("start", 0.0)),
+                end=float(item.get("end", item.get("start", 0.0))),
+                text=text,
+                speaker=item.get("speaker"),
+                confidence=item.get("confidence"),
+            )
+        )
+    if isinstance(data, dict):
+        return TranscriptDocument(
+            backend=str(data.get("backend", "imported-json")),
+            model=str(data.get("model", "unknown")),
+            language=str(data.get("language", "unknown")),
+            segments=segments,
+            duration_seconds=data.get("duration_seconds"),
+            warnings=list(data.get("warnings", [])),
+        )
+    return TranscriptDocument(
+        backend="imported-json",
+        model="unknown",
+        language="unknown",
+        segments=segments,
+    )
+
+
+class ASRAdapter(Protocol):
+    """Unified interface for local ASR engines (Qwen3-ASR, SenseVoice-Small, Whisper, MTD)."""
+
+    name: str
+
+    def transcribe(
+        self,
+        audio_path: Path,
+        *,
+        language: str = "auto",
+        duration_seconds: float | None = None,
+    ) -> TranscriptDocument:
+        """Transcribe local audio into canonical TranscriptDocument."""
+
+
+DEFAULT_ASR_ENDPOINT = "http://127.0.0.1:8000/v1/audio/transcriptions"
+DEFAULT_QWEN_ASR_MODEL = "mlx-community/Qwen3-ASR-1.7B-8bit"
+DEFAULT_WHISPER_ASR_MODEL = "mlx-community/whisper-large-v3-turbo"
+
+
+def read_vault_asr_config(vault: Any) -> dict[str, Any] | None:
+    """Read optional `asr` configuration from the Vault's `.knowledge-wiki/config.json` (read-only)."""
+    cfg_path = getattr(vault, "config_path", None)
+    if not isinstance(cfg_path, Path) or not cfg_path.is_file():
+        return None
+    try:
+        data = json.loads(cfg_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    asr_cfg = data.get("asr") if isinstance(data, dict) else None
+    if isinstance(asr_cfg, dict) and asr_cfg.get("endpoint"):
+        return asr_cfg
+    return None
+
+
+def write_vault_asr_config(vault: Any, asr_cfg: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Persist or clear the Vault's `asr` configuration atomically under write_lock."""
+    from .vault import atomic_write_json
+
+    with vault.write_lock():
+        data = json.loads(vault.config_path.read_text(encoding="utf-8"))
+        if asr_cfg is None:
+            data.pop("asr", None)
+        else:
+            data["asr"] = asr_cfg
+        atomic_write_json(vault.config_path, data)
+    return asr_cfg
+
+
+class OpenAIHttpASRAdapter:
+    """HTTP client adapter for any OpenAI-compatible `/v1/audio/transcriptions` endpoint.
+
+    Works with Knowledge Wiki's managed local ASR server (`wiki asr start` running
+    Qwen3-ASR via mlx-audio or Whisper via mlx-whisper / faster-whisper), any self-hosted
+    local server (vLLM, whisper.cpp, SenseVoice), or any cloud OpenAI-compatible endpoint.
+    """
+
+    def __init__(
+        self,
+        *,
+        name: str = "openai-compatible",
+        endpoint: str = DEFAULT_ASR_ENDPOINT,
+        model: str = DEFAULT_QWEN_ASR_MODEL,
+        api_key_env: str | None = None,
+        timeout_seconds: int = 1800,
+        auto_start_hook: Callable[[], None] | None = None,
+    ) -> None:
+        self.name = name
+        self.endpoint = endpoint
+        self.model = model
+        self.api_key_env = api_key_env
+        self.timeout_seconds = timeout_seconds
+        self._auto_start_hook = auto_start_hook
+
+    def _post_audio(self, body: bytes, boundary: str) -> str:
+        headers: dict[str, str] = {"Content-Type": f"multipart/form-data; boundary={boundary}"}
+        if self.api_key_env:
+            token = os.environ.get(self.api_key_env, "").strip()
+            if not token:
+                raise WikiError(
+                    ErrorCode.ASR_UNAVAILABLE,
+                    f"ASR API key environment variable `{self.api_key_env}` is not set.",
+                    stage="asr",
+                    repair_hints={
+                        "api_key_env": self.api_key_env,
+                        "action": f'Export `{self.api_key_env}` in your shell or switch to local ASR via `wiki asr setup`.',
+                    },
+                )
+            headers["Authorization"] = f"Bearer {token}"
+
+        req = Request(self.endpoint, data=body, headers=headers, method="POST")
+        with urlopen(req, timeout=self.timeout_seconds) as resp:  # noqa: S310 - user-configured ASR endpoint
+            return resp.read().decode("utf-8", errors="replace")
+
+    def transcribe(
+        self,
+        audio_path: Path,
+        *,
+        language: str = "auto",
+        duration_seconds: float | None = None,
+    ) -> TranscriptDocument:
+        if not audio_path.is_file():
+            raise WikiError(
+                ErrorCode.ASR_FAILED,
+                f"Audio file not found for ASR: {audio_path}",
+                stage="asr",
+                repair_hints={"audio_path": str(audio_path)},
+            )
+        boundary = "----KnowledgeWikiASRBoundary7MA4YWxkTrZu0gW"
+        parts: list[bytes] = []
+
+        def add_field(field_name: str, value: str) -> None:
+            parts.append(
+                f"--{boundary}\r\nContent-Disposition: form-data; name=\"{field_name}\"\r\n\r\n{value}\r\n".encode(
+                    "utf-8"
+                )
+            )
+
+        add_field("model", self.model)
+        add_field("response_format", "verbose_json")
+        if language and language != "auto":
+            add_field("language", language)
+
+        audio_bytes = audio_path.read_bytes()
+        parts.append(
+            (
+                f"--{boundary}\r\n"
+                f'Content-Disposition: form-data; name="file"; filename="{audio_path.name}"\r\n'
+                f"Content-Type: application/octet-stream\r\n\r\n"
+            ).encode("utf-8")
+            + audio_bytes
+            + b"\r\n"
+        )
+        parts.append(f"--{boundary}--\r\n".encode("utf-8"))
+        body = b"".join(parts)
+
+        raw = ""
+        try:
+            raw = self._post_audio(body, boundary)
+        except HTTPError as exc:
+            err_body = ""
+            try:
+                err_body = exc.read().decode("utf-8", errors="replace")[:400]
+            except OSError:
+                pass
+            raise WikiError(
+                ErrorCode.ASR_FAILED,
+                f"ASR endpoint ({self.endpoint}) returned HTTP {exc.code}: {err_body or exc.reason}",
+                stage="asr",
+                repair_hints={"endpoint": self.endpoint, "model": self.model, "audio_path": str(audio_path)},
+            ) from exc
+        except (URLError, TimeoutError, OSError) as exc:
+            if self._auto_start_hook is not None:
+                try:
+                    self._auto_start_hook()
+                    raw = self._post_audio(body, boundary)
+                except Exception as retry_exc:
+                    raise WikiError(
+                        ErrorCode.ASR_UNAVAILABLE,
+                        f"Local ASR endpoint unavailable even after auto-start ({self.endpoint}): {retry_exc}",
+                        stage="asr",
+                        repair_hints={
+                            "endpoint": self.endpoint,
+                            "audio_path": str(audio_path),
+                            "action": "Check `wiki asr status` or run `wiki asr start`, or import a transcript via `wiki import`.",
+                        },
+                    ) from retry_exc
+            else:
+                raise WikiError(
+                    ErrorCode.ASR_UNAVAILABLE,
+                    f"ASR endpoint unavailable ({self.endpoint}): {exc}",
+                    stage="asr",
+                    repair_hints={
+                        "endpoint": self.endpoint,
+                        "audio_path": str(audio_path),
+                        "action": (
+                            "Start managed local ASR via `wiki asr start` (or install once with `wiki asr setup`), "
+                            "configure an external endpoint via `wiki asr configure --endpoint <url> --model <name>`, "
+                            "or import an existing transcript via `wiki import`."
+                        ),
+                    },
+                ) from exc
+
+        try:
+            payload = json.loads(raw)
+        except ValueError as exc:
+            raise WikiError(
+                ErrorCode.ASR_FAILED,
+                f"ASR endpoint returned non-JSON response: {raw[:200]}",
+                stage="asr",
+            ) from exc
+
+        raw_segments = payload.get("segments") or []
+        segments: list[TranscriptSegment] = []
+        if raw_segments:
+            for idx, seg in enumerate(raw_segments, start=1):
+                text = str(seg.get("text", "")).strip()
+                if text:
+                    segments.append(
+                        TranscriptSegment(
+                            id=idx,
+                            start=float(seg.get("start", 0.0)),
+                            end=float(seg.get("end", seg.get("start", 0.0))),
+                            text=text,
+                            speaker=seg.get("speaker"),
+                        )
+                    )
+        elif payload.get("text"):
+            segments.append(
+                TranscriptSegment(
+                    id=1,
+                    start=0.0,
+                    end=float(duration_seconds or payload.get("duration") or 0.0),
+                    text=str(payload["text"]).strip(),
+                )
+            )
+        return TranscriptDocument(
+            backend=self.name,
+            model=self.model,
+            language=str(payload.get("language") or language),
+            segments=segments,
+            duration_seconds=duration_seconds or payload.get("duration"),
+        )
+
+
+class QwenHttpASRAdapter(OpenAIHttpASRAdapter):
+    """Backward-compatible alias for Qwen3-ASR over OpenAI-compatible HTTP."""
+
+    def __init__(
+        self,
+        *,
+        endpoint: str = DEFAULT_ASR_ENDPOINT,
+        model: str = "Qwen3-ASR-1.7B",
+        api_key_env: str | None = None,
+        timeout_seconds: int = 1800,
+        auto_start_hook: Callable[[], None] | None = None,
+    ) -> None:
+        super().__init__(
+            name="qwen3-asr",
+            endpoint=endpoint,
+            model=model,
+            api_key_env=api_key_env,
+            timeout_seconds=timeout_seconds,
+            auto_start_hook=auto_start_hook,
+        )
+
+
+def resolve_asr_adapter(
+    backend: str | None,
+    *,
+    endpoint: str | None = None,
+    model: str | None = None,
+    api_key_env: str | None = None,
+    vault: Any = None,
+) -> ASRAdapter | None:
+    """Resolve an ASR backend name (or Vault default config when `auto`/None) into an ASRAdapter."""
+    if backend == "none":
+        return None
+
+    vault_cfg = read_vault_asr_config(vault) if vault is not None else None
+
+    if not backend or backend == "auto":
+        if vault_cfg is None:
+            return None
+        resolved_engine = str(vault_cfg.get("engine") or vault_cfg.get("backend") or "openai-compatible")
+        resolved_endpoint = endpoint or str(vault_cfg.get("endpoint") or DEFAULT_ASR_ENDPOINT)
+        resolved_model = model or str(vault_cfg.get("model") or DEFAULT_QWEN_ASR_MODEL)
+        resolved_key_env = api_key_env or vault_cfg.get("api_key_env")
+        auto_start = bool(vault_cfg.get("auto_start", False))
+        hook = None
+        if auto_start and ("127.0.0.1" in resolved_endpoint or "localhost" in resolved_endpoint):
+            from .asr_manager import ensure_managed_asr_running
+
+            hook = lambda: ensure_managed_asr_running(vault=vault)
+        return OpenAIHttpASRAdapter(
+            name=resolved_engine,
+            endpoint=resolved_endpoint,
+            model=resolved_model,
+            api_key_env=resolved_key_env,
+            auto_start_hook=hook,
+        )
+
+    if backend in ("qwen3-asr", "qwen-http", "whisper", "openai-compatible"):
+        default_model = DEFAULT_WHISPER_ASR_MODEL if backend == "whisper" else DEFAULT_QWEN_ASR_MODEL
+        cfg_endpoint = str(vault_cfg.get("endpoint")) if vault_cfg and vault_cfg.get("endpoint") else DEFAULT_ASR_ENDPOINT
+        cfg_model = str(vault_cfg.get("model")) if vault_cfg and vault_cfg.get("model") else default_model
+        cfg_key_env = vault_cfg.get("api_key_env") if vault_cfg else None
+        return OpenAIHttpASRAdapter(
+            name="qwen3-asr" if backend == "qwen-http" else backend,
+            endpoint=endpoint or cfg_endpoint,
+            model=model or cfg_model,
+            api_key_env=api_key_env or cfg_key_env,
+        )
+
+    raise WikiError(
+        ErrorCode.INVALID_INPUT,
+        f"Unsupported ASR backend: {backend}",
+        stage="asr",
+        repair_hints={"supported_backends": ["auto", "none", "qwen3-asr", "whisper", "openai-compatible"]},
+    )

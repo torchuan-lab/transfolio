@@ -1,0 +1,16 @@
+{
+  "task_id": "t2_digest",
+  "contract_version": "1.0",
+  "description": "Write a chronological Chinese manuscript with a clickable source link and full segment coverage.",
+  "fixtures": [
+    "fixtures/podcast_quantization_v1.vtt"
+  ],
+  "artifacts": {
+    "digest": "digest_podcast_v1.md"
+  },
+  "hard_gates": {
+    "segment_coverage_rate": 1.0,
+    "broken_links": 0,
+    "valid": true
+  }
+}

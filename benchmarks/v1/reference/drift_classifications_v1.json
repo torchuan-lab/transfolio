@@ -1,0 +1,6 @@
+{
+  "shifted": "ANCHOR_SHIFTED",
+  "missing_quote": "QUOTE_MISSING",
+  "removed": "SOURCE_REMOVED",
+  "unavailable": "SOURCE_UNAVAILABLE"
+}

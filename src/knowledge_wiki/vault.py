@@ -1,0 +1,410 @@
+"""Vault initialization, Git management, path safety, and cross-process locking."""
+
+from __future__ import annotations
+
+import contextlib
+import fcntl
+import hashlib
+import json
+import os
+import subprocess
+import tempfile
+import time
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Iterator
+
+from . import CONTRACT_VERSION, SCHEMA_VERSION
+from .errors import ErrorCode, WikiError
+
+STATE_DIRNAME = ".knowledge-wiki"
+CONFIG_FILENAME = "config.json"
+LOCK_FILENAME = "vault.lock"
+FORMAL_PATHS = ("wiki/", ".knowledge-wiki/topics/")
+
+DEFAULT_GITIGNORE = """# Knowledge Wiki: Git tracks only formal wiki pages, index, and published topic relations.
+sources/
+library/
+reviews/
+.knowledge-wiki/sources/
+.knowledge-wiki/runs/
+.knowledge-wiki/transactions/
+.knowledge-wiki/config.json
+.knowledge-wiki/vault.lock
+.obsidian/
+.DS_Store
+"""
+
+INITIAL_INDEX_MD = """---
+title: Knowledge Wiki Index
+type: wiki-index
+updated: {updated}
+---
+
+# Knowledge Wiki Index
+
+_尚无已发布主题页。通过 `wiki prepare`、`wiki seal` 与 `wiki publish` 发布第一个主题。_
+"""
+
+
+def utc_now_iso() -> str:
+    """Return an ISO-8601 UTC timestamp with second precision."""
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def sha256_bytes(data: bytes) -> str:
+    """Return hex SHA-256 digest of bytes."""
+    return hashlib.sha256(data).hexdigest()
+
+
+def sha256_file(path: Path) -> str:
+    """Return hex SHA-256 digest of a file."""
+    digest = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(65536), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def atomic_write_text(path: Path, content: str) -> None:
+    """Atomically write UTF-8 text via a temporary file in the same directory."""
+    atomic_write_bytes(path, content.encode("utf-8"))
+
+
+def atomic_write_bytes(
+    path: Path, content: bytes, *, mode: int | None = None, temporary_prefix: str | None = None,
+) -> None:
+    """Replace a file atomically with exact bytes."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=temporary_prefix or f".{path.name}.", suffix=".tmp", dir=str(path.parent))
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            if mode is not None:
+                os.fchmod(fh.fileno(), mode)
+            fh.write(content)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_path, path)
+    except Exception:
+        with contextlib.suppress(OSError):
+            tmp_path.unlink()
+        raise
+
+
+def atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
+    """Atomically write deterministic UTF-8 JSON."""
+    content = json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
+    atomic_write_text(path, content)
+
+
+def run_git(
+    vault_path: Path, args: list[str], *, check: bool = True, index_file: Path | None = None,
+) -> subprocess.CompletedProcess[str]:
+    """Run a git subprocess scoped strictly to the given vault directory."""
+    env = os.environ.copy()
+    for key in (
+        "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE",
+        "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_NAMESPACE", "GIT_PREFIX",
+    ):
+        env.pop(key, None)
+    if index_file is not None:
+        env["GIT_INDEX_FILE"] = str(Vault(vault_path, vault_path).checked_path(index_file))
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(vault_path), *args],
+            capture_output=True,
+            env=env,
+            timeout=30,
+            check=False,
+        )
+    except FileNotFoundError as exc:
+        raise WikiError(
+            ErrorCode.GIT_UNAVAILABLE,
+            "git executable was not found in PATH.",
+            repair_hints={"action": "Install git and ensure it is available on PATH."},
+        ) from exc
+    # Decode without universal newline translation so Git blobs can round-trip byte for byte.
+    result = subprocess.CompletedProcess(
+        proc.args, proc.returncode, proc.stdout.decode("utf-8", "surrogateescape"),
+        proc.stderr.decode("utf-8", "surrogateescape"),
+    )
+    if check and result.returncode != 0:
+        raise WikiError(
+            ErrorCode.GIT_DIRTY_CONFLICT,
+            f"git {' '.join(args)} failed: {(result.stderr or result.stdout).strip()}",
+            repair_hints={"git_args": args, "returncode": result.returncode},
+        )
+    return result
+
+
+def read_git_blob(vault: Vault, commit: str, path: str) -> bytes | None:
+    """Read exact bytes of a committed blob, or return None if it is absent."""
+    result = run_git(vault.root, ["cat-file", "blob", f"{commit}:{path}"], check=False)
+    return result.stdout.encode("utf-8", "surrogateescape") if result.returncode == 0 else None
+
+
+def check_formal_tree_clean(vault: Vault) -> None:
+    """Reject staged, unstaged, and untracked changes under formal paths."""
+    vault.checked_path(vault.wiki_dir)
+    vault.checked_path(vault.topic_relations_dir)
+    proc = run_git(vault.root, [
+        "--no-optional-locks", "status", "--porcelain=v1", "--untracked-files=all",
+        "--no-renames", "--ignored=matching", "-z", "--", *FORMAL_PATHS,
+    ])
+    changes = proc.stdout.rstrip("\0").split("\0") if proc.stdout else []
+    if changes:
+        raise WikiError(
+            ErrorCode.GIT_DIRTY_CONFLICT,
+            "Formal wiki paths contain uncommitted changes.",
+            repair_hints={"changes": changes},
+        )
+
+
+def check_git_author(vault_path: Path) -> tuple[str, str]:
+    """Verify git user.name and user.email are configured before creating commits."""
+    name = run_git(vault_path, ["config", "user.name"], check=False).stdout.strip()
+    email = run_git(vault_path, ["config", "user.email"], check=False).stdout.strip()
+    if not name or not email:
+        missing = []
+        if not name:
+            missing.append("user.name")
+        if not email:
+            missing.append("user.email")
+        raise WikiError(
+            ErrorCode.GIT_AUTHOR_MISSING,
+            f"Git author configuration missing: {', '.join(missing)}.",
+            repair_hints={
+                "missing_keys": missing,
+                "example_commands": [
+                    f'git -C "{vault_path}" config user.name "Your Name"',
+                    f'git -C "{vault_path}" config user.email "you@example.com"',
+                ],
+            },
+        )
+    return name, email
+
+
+@dataclass(frozen=True)
+class Vault:
+    """Parameterized handle to a single Knowledge Wiki Vault."""
+
+    root: Path
+    attachments_dir: Path
+
+    @property
+    def state_dir(self) -> Path:
+        return self.root / STATE_DIRNAME
+
+    @property
+    def config_path(self) -> Path:
+        return self.state_dir / CONFIG_FILENAME
+
+    @property
+    def lock_path(self) -> Path:
+        return self.state_dir / LOCK_FILENAME
+
+    @property
+    def sources_dir(self) -> Path:
+        return self.root / "sources"
+
+    @property
+    def library_dir(self) -> Path:
+        return self.root / "library"
+
+    @property
+    def wiki_dir(self) -> Path:
+        return self.root / "wiki"
+
+    @property
+    def reviews_dir(self) -> Path:
+        return self.root / "reviews"
+
+    @property
+    def source_registry_dir(self) -> Path:
+        return self.state_dir / "sources"
+
+    @property
+    def topic_relations_dir(self) -> Path:
+        return self.state_dir / "topics"
+
+    @property
+    def runs_dir(self) -> Path:
+        return self.state_dir / "runs"
+
+    @property
+    def transactions_dir(self) -> Path:
+        return self.state_dir / "transactions"
+
+    def relpath(self, target: Path) -> str:
+        """Return POSIX vault-relative path, enforcing containment within vault root."""
+        resolved = target.resolve()
+        root_resolved = self.root.resolve()
+        try:
+            return resolved.relative_to(root_resolved).as_posix()
+        except ValueError as exc:
+            raise WikiError(
+                ErrorCode.SCOPE_VIOLATION,
+                f"Path escapes vault boundary: {target}",
+                repair_hints={"vault_root": str(root_resolved), "target": str(resolved)},
+            ) from exc
+
+    def git_head(self) -> str:
+        """Return current Git HEAD SHA."""
+        git_dir = self.checked_path(self.root / ".git")
+        if not git_dir.is_dir():
+            raise WikiError(ErrorCode.GIT_DIRTY_CONFLICT, "Vault requires its own Git directory.")
+        return run_git(self.root, ["rev-parse", "HEAD"]).stdout.strip()
+
+    def checked_path(self, target: Path) -> Path:
+        """Reject vault paths that resolve through aliases or escape the vault."""
+        relative = self.relpath(target)
+        root = self.root
+        if not target.is_relative_to(root):
+            # Accept alternate spellings of the vault itself, such as macOS /tmp.
+            root = next((parent for parent in reversed(target.parents) if parent.resolve() == root), root)
+        if not target.is_relative_to(root) or relative != target.relative_to(root).as_posix():
+            raise WikiError(ErrorCode.SCOPE_VIOLATION, f"Unexpected path alias: {target}")
+        return self.root / relative
+
+    @contextlib.contextmanager
+    def write_lock(self, *, timeout_seconds: float = 10.0) -> Iterator[None]:
+        """Acquire an exclusive cross-process file lock for mutating vault metadata."""
+        self.checked_path(self.lock_path)
+        self.state_dir.mkdir(parents=True, exist_ok=True)
+        deadline = time.monotonic() + timeout_seconds
+        with self.lock_path.open("a+", encoding="utf-8") as lock_file:
+            while True:
+                try:
+                    fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if time.monotonic() >= deadline:
+                        raise WikiError(
+                            ErrorCode.LOCK_TIMEOUT,
+                            f"Timed out waiting for vault lock: {self.lock_path}",
+                            repair_hints={"lock_path": str(self.lock_path)},
+                        )
+                    time.sleep(0.05)
+            try:
+                yield
+            finally:
+                fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+
+
+def load_vault(vault_path: Path) -> Vault:
+    """Load an already-initialized Vault strictly from the provided path."""
+    root = vault_path.expanduser().resolve()
+    config_path = root / STATE_DIRNAME / CONFIG_FILENAME
+    Vault(root, root).checked_path(config_path)
+    if not config_path.is_file():
+        raise WikiError(
+            ErrorCode.VAULT_NOT_INITIALIZED,
+            f"Vault is not initialized at {root}",
+            repair_hints={"command": f'wiki init "{root}"'},
+        )
+    try:
+        config = json.loads(config_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise WikiError(
+            ErrorCode.VAULT_NOT_INITIALIZED,
+            f"Corrupted vault config at {config_path}: {exc}",
+            repair_hints={"config_path": str(config_path)},
+        ) from exc
+
+    attachments_raw = config.get("attachments_dir")
+    if attachments_raw:
+        attachments_dir = Path(attachments_raw).expanduser()
+        if not attachments_dir.is_absolute():
+            attachments_dir = (root / attachments_dir).resolve()
+    else:
+        attachments_dir = (root.parent / f"{root.name}-attachments").resolve()
+
+    return Vault(root=root, attachments_dir=attachments_dir)
+
+
+def init_vault(vault_path: Path, *, attachments_dir: Path | None = None) -> dict[str, Any]:
+    """Initialize a fresh Knowledge Wiki Vault, Git repository, and initial index."""
+    root = vault_path.expanduser().resolve()
+    config_path = root / STATE_DIRNAME / CONFIG_FILENAME
+    if config_path.exists():
+        raise WikiError(
+            ErrorCode.VAULT_ALREADY_INITIALIZED,
+            f"Vault is already initialized at {root}",
+            repair_hints={"vault_path": str(root), "config_path": str(config_path)},
+        )
+
+    if root.exists() and any(root.iterdir()):
+        # Allow initializing inside an empty git repo (e.g. only .git present), refuse non-empty user dir.
+        non_git_entries = [p.name for p in root.iterdir() if p.name != ".git"]
+        if non_git_entries:
+            raise WikiError(
+                ErrorCode.INVALID_INPUT,
+                f"Target vault directory is not empty: {root}",
+                repair_hints={
+                    "existing_entries": non_git_entries[:10],
+                    "action": "Choose an empty or new directory for `wiki init`.",
+                },
+            )
+
+    root.mkdir(parents=True, exist_ok=True)
+
+    # Initialize git repository first so git config checks can inspect repo or global config.
+    if not (root / ".git").exists():
+        run_git(root, ["init", "-b", "main"])
+
+    # Verify git author config before making any commits.
+    author_name, author_email = check_git_author(root)
+
+    if attachments_dir is None:
+        resolved_attachments = (root.parent / f"{root.name}-attachments").resolve()
+    else:
+        resolved_attachments = attachments_dir.expanduser().resolve()
+    resolved_attachments.mkdir(parents=True, exist_ok=True)
+
+    vault = Vault(root=root, attachments_dir=resolved_attachments)
+
+    for directory in (
+        vault.sources_dir,
+        vault.library_dir,
+        vault.wiki_dir,
+        vault.reviews_dir,
+        vault.source_registry_dir,
+        vault.topic_relations_dir,
+        vault.runs_dir,
+        vault.transactions_dir,
+    ):
+        directory.mkdir(parents=True, exist_ok=True)
+
+    now = utc_now_iso()
+    atomic_write_text(root / ".gitignore", DEFAULT_GITIGNORE)
+    atomic_write_text(vault.wiki_dir / "_index.md", INITIAL_INDEX_MD.format(updated=now[:10]))
+    atomic_write_json(
+        vault.config_path,
+        {
+            "schema_version": SCHEMA_VERSION,
+            "contract_version": CONTRACT_VERSION,
+            "created_at": now,
+            "attachments_dir": str(resolved_attachments),
+        },
+    )
+
+    run_git(root, ["add", ".gitignore", "wiki/_index.md"])
+    run_git(root, ["commit", "-m", "chore(wiki): initialize knowledge wiki vault"])
+    head = vault.git_head()
+
+    return {
+        "vault_path": str(root),
+        "attachments_dir": str(resolved_attachments),
+        "git_head": head,
+        "git_author": {"name": author_name, "email": author_email},
+        "index_path": "wiki/_index.md",
+        "obsidian_open_path": str(root),
+        "prerequisites": {
+            "git": True,
+            "git_author": True,
+            "attachments_dir_ready": resolved_attachments.is_dir(),
+        },
+    }

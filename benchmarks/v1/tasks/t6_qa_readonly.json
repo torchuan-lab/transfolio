@@ -1,0 +1,34 @@
+{
+  "task_id": "t6_qa_readonly",
+  "contract_version": "1.0",
+  "description": "Use the index and authorized citations to locate the evidence for the answer.",
+  "fixtures": [
+    "fixtures/paper_quantization_v1.md",
+    "fixtures/podcast_quantization_v1.vtt"
+  ],
+  "artifacts": {
+    "retrieval": "qa_retrieval_v1.json"
+  },
+  "hard_gates": {
+    "qa_retrieval_hit": true,
+    "readonly_invariant_pass": true
+  },
+  "baseline": {
+    "topic_id": "local-quantization",
+    "title": "本地推理量化",
+    "artifacts": {
+      "candidate": "candidate_ingest_v1.md",
+      "summary": "summary_ingest_v1.md"
+    }
+  },
+  "question": "量化准确率与吞吐对比分别使用了什么条件？",
+  "command_order": [
+    "topics",
+    "search",
+    "show"
+  ],
+  "required_citations": [
+    "S1",
+    "S2"
+  ]
+}

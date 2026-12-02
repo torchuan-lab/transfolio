@@ -1,0 +1,1105 @@
+"""Command-line interface for Knowledge Wiki."""
+
+from __future__ import annotations
+
+import argparse
+from datetime import date
+import json
+import os
+import sys
+from pathlib import Path
+from typing import Any
+
+from .asr import resolve_asr_adapter
+from .asr_manager import (
+    DEFAULT_ASR_IDLE_TIMEOUT,
+    asr_status,
+    configure_asr,
+    disable_asr,
+    restart_local_asr,
+    setup_local_asr,
+    start_local_asr,
+    stop_local_asr,
+    tail_asr_log,
+    watch_local_asr,
+)
+from .capture import capture_url, import_local_file, read_source_evidence
+from .digest import validate_digest
+from .dream import prepare_dream
+from .errors import ErrorCode, WikiError, error_response, ok_response
+from .feeds import (
+    add_subscription,
+    check_subscriptions,
+    list_episodes,
+    list_subscriptions,
+    remove_subscription,
+    update_subscription_policy,
+)
+from .feed_sync import sync_subscriptions, read_sync_status, sync_state_file
+from .auto_digest import read_auto_digest_config, configure_auto_digest
+from .feed_scheduler import (
+    install_feed_schedule,
+    feed_schedule_status,
+    uninstall_feed_schedule,
+    parse_every_interval,
+    parse_daily_time,
+)
+from .installer import (
+    build_agent_launch_plan,
+    launch_agent,
+    run_doctor,
+    run_interactive_setup,
+    uninstall_knowledge_wiki,
+)
+from .mcp_server import serve_stdio
+from .proposals import (
+    amend_proposal,
+    create_revert_proposal,
+    list_proposals,
+    prepare_ingest,
+    reject_proposal,
+    review_proposal,
+    seal_proposal,
+)
+from .publish import publish_proposal
+from .query import list_topics, search_wiki, show_topic, vault_status
+from .transactions import recover_vault
+from .vault import init_vault, load_vault
+
+
+def _emit(payload: dict[str, Any]) -> None:
+    sys.stdout.write(json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
+
+
+def _resolve_vault_arg(vault_opt: str | None) -> Path:
+    if vault_opt:
+        return Path(vault_opt)
+    env_vault = os.environ.get("KW_VAULT", "").strip()
+    if env_vault:
+        return Path(env_vault)
+    cwd = Path.cwd()
+    if (cwd / ".knowledge-wiki" / "config.json").is_file():
+        return cwd
+    return cwd / "vault"
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="wiki",
+        description="Knowledge Wiki CLI: local-first research vault, capture, and wiki workflow.",
+    )
+    parser.add_argument(
+        "--vault",
+        default=None,
+        help="Path to the Knowledge Wiki Vault (defaults to KW_VAULT, current dir if Vault root, or ./vault).",
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    # wiki init [vault]
+    p_init = sub.add_parser(
+        "init", help="Initialize a dedicated Vault and Git repository."
+    )
+    p_init.add_argument(
+        "target_vault",
+        nargs="?",
+        default="./vault",
+        help="Target directory for the new Vault (default: ./vault).",
+    )
+    p_init.add_argument(
+        "--attachments",
+        default=None,
+        help="External directory for raw PDFs and media attachments.",
+    )
+
+    # wiki capture <url-or-local-pdf>
+    p_cap = sub.add_parser(
+        "capture",
+        help="Capture an arXiv paper, YouTube video, podcast (RSS / Apple / Xiaoyuzhou), web article, or local PDF into sources/.",
+    )
+    p_cap.add_argument(
+        "url",
+        help="Source URL (arXiv, YouTube, RSS/Apple/Xiaoyuzhou podcast, web article/PDF) or local .pdf path.",
+    )
+    p_cap.add_argument(
+        "--asr",
+        default="auto",
+        help="ASR backend (auto | none | qwen3-asr | whisper | openai-compatible; default: auto uses Vault config if set).",
+    )
+    p_cap.add_argument(
+        "--asr-endpoint",
+        default=None,
+        help="Optional ASR HTTP endpoint override.",
+    )
+    p_cap.add_argument(
+        "--asr-model",
+        default=None,
+        help="Optional ASR model name override.",
+    )
+    p_cap.add_argument(
+        "--lang", default="auto", help="Source language hint (e.g. en, zh, auto)."
+    )
+    p_cap.add_argument(
+        "--download-media",
+        action="store_true",
+        help="Download raw PDF or audio into the configured attachments directory.",
+    )
+    p_cap.add_argument(
+        "--episode",
+        default=None,
+        help="Optional episode title/GUID substring when capturing from a multi-episode RSS feed.",
+    )
+
+    # wiki import <path>
+    p_imp = sub.add_parser(
+        "import",
+        help="Import an existing local PDF, Markdown, HTML, subtitle, or transcript file.",
+    )
+    p_imp.add_argument("path", help="Local file path to import.")
+    p_imp.add_argument(
+        "--kind",
+        required=True,
+        choices=["paper", "transcript", "article"],
+        help="Normalized source kind.",
+    )
+    p_imp.add_argument("--title", default=None, help="Optional display title.")
+    p_imp.add_argument(
+        "--source-id", default=None, help="Optional stable source ID override."
+    )
+    p_imp.add_argument("--url", default=None, help="Optional canonical/original URL.")
+    p_imp.add_argument(
+        "--lang",
+        default="unknown",
+        help="Language tag for imported subtitles/transcripts.",
+    )
+    p_imp.add_argument(
+        "--public-safe",
+        action="store_true",
+        help="Mark imported material as safe for Phase 2 public training pools (default: false).",
+    )
+
+    # wiki validate-digest <source-id> <digest.md>
+    p_val = sub.add_parser(
+        "validate-digest",
+        help="Validate a library digest's links and segment coverage.",
+    )
+    p_val.add_argument("source_id", help="Registered source ID.")
+    p_val.add_argument(
+        "digest_path", help="Vault-relative or absolute path to digest Markdown."
+    )
+    p_val.add_argument(
+        "--version",
+        default=None,
+        help="Specific source version (defaults to current_version).",
+    )
+
+    # wiki sources (read-only list)
+    sub.add_parser("sources", help="List registered sources in the Vault (read-only).")
+
+    # wiki evidence <source-id> (read-only chunked reader with line numbers)
+    p_ev = sub.add_parser(
+        "evidence",
+        help="Read a line-numbered window of a source's evidence.md (read-only).",
+    )
+    p_ev.add_argument("source_id", help="Registered source ID.")
+    p_ev.add_argument(
+        "--version",
+        default=None,
+        help="Specific source version (defaults to current_version).",
+    )
+    p_ev.add_argument(
+        "--start-line",
+        type=int,
+        default=1,
+        help="1-based starting line number (default: 1).",
+    )
+    p_ev.add_argument(
+        "--max-lines",
+        type=int,
+        default=200,
+        help="Maximum number of lines to return (default: 200).",
+    )
+
+    # wiki episodes <url> (read-only channel/show discovery)
+    p_eps = sub.add_parser(
+        "episodes",
+        help="List recent videos/episodes from a YouTube channel/playlist or Podcast feed (read-only).",
+    )
+    p_eps.add_argument(
+        "url",
+        help="YouTube channel/playlist URL, Podcast RSS feed URL, or Apple Podcasts show URL.",
+    )
+    p_eps.add_argument(
+        "--limit",
+        type=int,
+        default=10,
+        help="Maximum number of recent items to list (default: 10).",
+    )
+
+    # wiki feed {add,list,remove,check}
+    p_feed = sub.add_parser(
+        "feed",
+        help="Subscribe to and track YouTube channels, podcasts, or arXiv research topics.",
+    )
+    feed_sub = p_feed.add_subparsers(dest="feed_action", required=True)
+
+    p_fadd = feed_sub.add_parser(
+        "add",
+        help="Add a subscription for a YouTube channel, podcast feed, or research topic.",
+    )
+    p_fadd.add_argument(
+        "url",
+        nargs="?",
+        default=None,
+        help="YouTube channel/playlist or Podcast RSS/Apple show URL.",
+    )
+    p_fadd.add_argument(
+        "--topic",
+        default=None,
+        dest="query",
+        help="Research topic query to track on arXiv (e.g. 'agent distillation').",
+    )
+    p_fadd.add_argument("--name", default=None, help="Optional display name override.")
+    p_fadd.add_argument(
+        "--categories",
+        default=None,
+        help="Optional comma-separated arXiv categories (e.g. cs.AI,cs.CL).",
+    )
+    p_fadd.add_argument(
+        "--link-topic",
+        default=None,
+        help="Optional Vault wiki topic ID to associate with this subscription.",
+    )
+    p_fadd.add_argument(
+        "--limit",
+        type=int,
+        default=10,
+        help="Number of recent items to preview on subscribe.",
+    )
+    p_fadd.add_argument("--mode", choices=["notify", "capture", "digest"], default=None)
+    p_fadd.add_argument("--auto-since", default=None)
+    p_fadd.add_argument("--min-duration", type=int, default=None)
+    p_fadd.add_argument("--exclude-keywords", default=None)
+    p_fadd.add_argument("--backfill-limit", type=int, default=None)
+
+    feed_sub.add_parser("list", help="List all subscriptions in the Vault (read-only).")
+
+    p_frem = feed_sub.add_parser(
+        "remove",
+        help="Unsubscribe from a feed (never deletes captured sources or wiki pages).",
+    )
+    p_frem.add_argument("sub_id", help="Subscription ID to remove.")
+
+    p_fchk = feed_sub.add_parser(
+        "check",
+        help="Check one or all subscriptions for new uncaptured videos, episodes, or papers.",
+    )
+    p_fchk.add_argument(
+        "sub_id",
+        nargs="?",
+        default=None,
+        help="Optional subscription ID (omit to check all).",
+    )
+    p_fchk.add_argument(
+        "--limit",
+        type=int,
+        default=10,
+        help="Maximum items to inspect per subscription.",
+    )
+    p_fchk.add_argument(
+        "--mark-seen",
+        action="store_true",
+        help="Record inspected items into seen_item_ids watermark.",
+    )
+    p_policy = feed_sub.add_parser(
+        "policy", help="Update subscription automation policy."
+    )
+    p_policy.add_argument("sub_id")
+    p_policy.add_argument("--mode", choices=["notify", "capture", "digest"])
+    p_policy.add_argument("--auto-since")
+    p_policy.add_argument("--min-duration", type=int)
+    p_policy.add_argument("--exclude-keywords")
+    p_policy.add_argument("--backfill-limit", type=int, default=None)
+
+    p_sync = feed_sub.add_parser(
+        "sync", help="Discover and capture eligible subscription updates."
+    )
+    p_sync.add_argument("sub_id", nargs="?", default=None)
+    p_sync.add_argument("--limit", type=int, default=10)
+    p_sync.add_argument("--max-items", type=int, default=3)
+    p_sync.add_argument("--max-asr-minutes", type=int, default=180)
+    p_sync.add_argument("--asr", default="auto")
+    p_sync.add_argument("--dry-run", action="store_true")
+    p_sync.add_argument("--retry-failed", action="store_true")
+    p_sync.add_argument("--window")
+    p_sync.add_argument("--include-backfill", action="store_true")
+    p_sync.add_argument("--ac-only", action="store_true")
+    p_sync.add_argument("--prevent-sleep", action="store_true")
+    p_sync.add_argument("--with-digest", action="store_true")
+    p_sync.add_argument("--max-digests", type=int, default=None)
+    p_sync.add_argument(
+        "--digest-backend", choices=["auto", "codex", "claude", "command"], default=None
+    )
+    p_dcfg = feed_sub.add_parser(
+        "digest-config", help="Inspect or configure guarded automatic digests."
+    )
+    dcfg_switch = p_dcfg.add_mutually_exclusive_group()
+    dcfg_switch.add_argument("--enable", action="store_true")
+    dcfg_switch.add_argument("--disable", action="store_true")
+    p_dcfg.add_argument("--max-per-run", type=int)
+    p_dcfg.add_argument("--max-per-day", type=int)
+    p_dcfg.add_argument("--max-source-chars", type=int)
+    p_dcfg.add_argument("--backend", choices=["auto", "codex", "claude", "command"])
+    p_dcfg.add_argument("--command-template")
+
+    p_sched = feed_sub.add_parser(
+        "schedule", help="Manage automated feed sync schedule."
+    )
+    sched_sub = p_sched.add_subparsers(dest="schedule_action", required=True)
+    p_inst = sched_sub.add_parser("install")
+    p_inst.add_argument("--every")
+    p_inst.add_argument("--at")
+    p_inst.add_argument("--max-items", type=int, default=3)
+    p_inst.add_argument("--max-asr-minutes", type=int, default=180)
+    p_inst.add_argument("--asr", default="auto")
+    p_inst.add_argument("--no-load", action="store_true")
+    for flag in ("window",):
+        p_inst.add_argument("--" + flag)
+    for flag in ("include-backfill", "ac-only", "prevent-sleep", "with-digest"):
+        p_inst.add_argument("--" + flag, action="store_true")
+    p_inst.add_argument("--max-digests", type=int, default=None)
+    p_inst.add_argument(
+        "--digest-backend", choices=["auto", "codex", "claude", "command"], default=None
+    )
+    p_stat = sched_sub.add_parser("status")
+    p_stat.add_argument("--lines", type=int, default=10)
+    p_un = sched_sub.add_parser("uninstall")
+    p_un.add_argument("--no-unload", action="store_true")
+
+    prepare = sub.add_parser(
+        "prepare", help="Snapshot a topic and its authorized sources."
+    )
+    prepare.add_argument("topic")
+    prepare.add_argument(
+        "--dream",
+        action="store_true",
+        help="Review current evidence for a published topic.",
+    )
+    prepare.add_argument(
+        "--source",
+        action="append",
+        default=[],
+        help="Source to include. Required for ingest.",
+    )
+    prepare.add_argument(
+        "--remove-source",
+        action="append",
+        default=[],
+        help="Remove a published source during Dreaming.",
+    )
+    prepare.add_argument("--title")
+
+    seal = sub.add_parser("seal", help="Verify and seal a candidate for review.")
+    seal.add_argument("run_id")
+    amend = sub.add_parser("amend", help="Verify and seal a replacement revision.")
+    amend.add_argument("proposal_id")
+    amend.add_argument("--revision", type=int, required=True)
+    for draft in (seal, amend):
+        draft.add_argument("candidate", type=Path)
+        draft.add_argument("--summary", type=Path, required=True)
+        draft.add_argument("--model-id")
+
+    review = sub.add_parser(
+        "review", help="Read a sealed revision and its baseline status."
+    )
+    review.add_argument("proposal_id")
+    review.add_argument("--revision", type=int)
+
+    proposals_p = sub.add_parser(
+        "proposals", help="List proposals in the Vault (read-only)."
+    )
+    proposals_p.add_argument(
+        "--status",
+        default="pending",
+        choices=["pending", "published", "rejected", "superseded", "all"],
+        help="Filter proposals by status (default: pending).",
+    )
+    proposals_p.add_argument("--topic", default=None, help="Optional topic ID filter.")
+
+    sub.add_parser(
+        "status",
+        help="Show a read-only overview of sources, published topics, and pending proposals.",
+    )
+
+    publish = sub.add_parser("publish", help="Publish an explicitly approved revision.")
+    publish.add_argument("proposal_id")
+    publish.add_argument("--revision", type=int, required=True)
+    publish.add_argument("--seal", required=True)
+
+    reject = sub.add_parser("reject", help="Reject a pending revision.")
+    reject.add_argument("proposal_id")
+    reject.add_argument("--revision", type=int, required=True)
+    reject.add_argument("--reason")
+
+    revert = sub.add_parser(
+        "revert", help="Prepare a review proposal to revert one formal topic commit."
+    )
+    revert.add_argument("commit")
+    revert.add_argument("--reason")
+    sub.add_parser("recover", help="Reconcile interrupted publication transactions.")
+
+    sub.add_parser("topics", help="List published topics.")
+    show = sub.add_parser(
+        "show", help="Read a published topic and its verified evidence."
+    )
+    show.add_argument("topic")
+    search = sub.add_parser("search", help="Search published topics.")
+    search.add_argument("query")
+    search.add_argument("--limit", type=int, default=10)
+
+    # wiki doctor & wiki setup
+    p_doc = sub.add_parser(
+        "doctor",
+        help="Inspect Python, Git, Obsidian, local ASR, and installed skills (read-only).",
+    )
+    p_doc.add_argument(
+        "--bin-dir",
+        default=None,
+        help="Directory to check for the `wiki` command (default: ~/.local/bin).",
+    )
+
+    p_setup = sub.add_parser(
+        "setup",
+        help="Interactive installer for `wiki` command, Agent Skills, and Vault init.",
+    )
+    p_setup.add_argument(
+        "--yes",
+        action="store_true",
+        help="Accept recommended defaults non-interactively.",
+    )
+    p_setup.add_argument(
+        "--uninstall",
+        action="store_true",
+        help="Remove managed `wiki` shim and skill symlinks (never deletes Vaults).",
+    )
+    p_setup.add_argument(
+        "--bin-dir",
+        default=None,
+        help="Target bin directory for `wiki` command (default: ~/.local/bin).",
+    )
+    p_setup.add_argument(
+        "--target-vault", default=None, help="Vault directory path to initialize."
+    )
+    p_setup.add_argument(
+        "--attachments", default=None, help="External attachments directory path."
+    )
+    p_setup.add_argument(
+        "--json",
+        action="store_true",
+        dest="json_output",
+        help="Emit JSON result instead of interactive terminal summary.",
+    )
+
+    # wiki asr {setup,configure,disable,start,status,stop}
+    p_asr = sub.add_parser(
+        "asr",
+        help="Configure OpenAI-compatible ASR endpoints or manage isolated local Qwen3-ASR / Whisper server.",
+    )
+    asr_sub = p_asr.add_subparsers(dest="asr_action", required=True)
+
+    p_asetup = asr_sub.add_parser(
+        "setup",
+        help="Install isolated .venv-asr preset (qwen3-asr or whisper) and save Vault config.",
+    )
+    p_asetup.add_argument(
+        "--engine",
+        default="qwen3-asr",
+        choices=["qwen3-asr", "whisper"],
+        help="Local ASR preset engine (default: qwen3-asr).",
+    )
+    p_asetup.add_argument(
+        "--model", default=None, help="Optional model repo/name override."
+    )
+    p_asetup.add_argument(
+        "--port", type=int, default=8000, help="Local ASR HTTP port (default: 8000)."
+    )
+    p_asetup.add_argument(
+        "--auto-start",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Automatically start local ASR daemon on demand during capture (default: enabled).",
+    )
+    p_asetup.add_argument(
+        "--idle-timeout",
+        type=int,
+        default=DEFAULT_ASR_IDLE_TIMEOUT,
+        help="Auto-shutdown after N idle seconds (default: 900; 0 disables).",
+    )
+
+    p_acfg = asr_sub.add_parser(
+        "configure",
+        help="Configure any local or cloud OpenAI-compatible /v1/audio/transcriptions endpoint.",
+    )
+    p_acfg.add_argument(
+        "--endpoint", required=True, help="Full /v1/audio/transcriptions HTTP(S) URL."
+    )
+    p_acfg.add_argument(
+        "--model", required=True, help="Model name sent to the endpoint."
+    )
+    p_acfg.add_argument(
+        "--engine",
+        default="openai-compatible",
+        help="Display backend label (default: openai-compatible).",
+    )
+    p_acfg.add_argument(
+        "--api-key-env",
+        default=None,
+        help="Environment variable name holding the Bearer token (never stores raw secret).",
+    )
+    p_acfg.add_argument(
+        "--auto-start",
+        action="store_true",
+        help="Auto-start managed local daemon if endpoint is localhost.",
+    )
+
+    asr_sub.add_parser("disable", help="Clear Vault default ASR configuration.")
+
+    def add_asr_start_options(
+        parser: argparse.ArgumentParser, *, foreground: bool
+    ) -> None:
+        parser.add_argument(
+            "--engine",
+            default=None,
+            choices=["qwen3-asr", "whisper"],
+            help="Override engine preset.",
+        )
+        parser.add_argument("--model", default=None, help="Override model repo/name.")
+        parser.add_argument(
+            "--host", default="127.0.0.1", help="Bind host (default: 127.0.0.1)."
+        )
+        parser.add_argument(
+            "--port",
+            type=int,
+            default=None,
+            help="Bind port (default: Vault config or 8000).",
+        )
+        parser.add_argument(
+            "--chunk-seconds",
+            type=int,
+            default=300,
+            help="Long-audio chunk window in seconds (default: 300).",
+        )
+        parser.add_argument(
+            "--idle-timeout",
+            type=int,
+            default=None,
+            help="Auto-shutdown after N idle seconds (default: Vault config or 900; 0 disables).",
+        )
+        if foreground:
+            parser.add_argument(
+                "--foreground",
+                action="store_true",
+                help="Run server in foreground instead of daemonizing.",
+            )
+
+    p_astart = asr_sub.add_parser(
+        "start", help="Start the managed local ASR HTTP server."
+    )
+    add_asr_start_options(p_astart, foreground=True)
+    p_arestart = asr_sub.add_parser(
+        "restart", help="Restart the managed local ASR HTTP server."
+    )
+    add_asr_start_options(p_arestart, foreground=False)
+
+    p_astatus = asr_sub.add_parser(
+        "status",
+        help="Inspect Vault ASR config, .venv-asr engines, and daemon /health (read-only).",
+    )
+    p_astatus.add_argument(
+        "--lines", type=int, default=8, help="Recent log lines to include (default: 8)."
+    )
+    p_awatch = asr_sub.add_parser(
+        "watch", help="Show a live local ASR status dashboard."
+    )
+    p_awatch.add_argument("--interval", type=float, default=1.0)
+    p_awatch.add_argument("--lines", type=int, default=8)
+    p_awatch.add_argument("--once", action="store_true")
+    p_alogs = asr_sub.add_parser("logs", help="Show local ASR server log tail.")
+    p_alogs.add_argument("--lines", type=int, default=30)
+    p_alogs.add_argument("-f", "--follow", action="store_true")
+    asr_sub.add_parser("stop", help="Stop the managed local ASR daemon.")
+
+    # wiki mcp (local stdio MCP server)
+    sub.add_parser(
+        "mcp",
+        help="Run the zero-dependency local MCP stdio server for Coding Agents (Codex, Claude Code, etc.).",
+    )
+
+    # wiki agent (zero-friction launcher with local MCP pre-mounted)
+    p_agent = sub.add_parser(
+        "agent",
+        help="Launch Codex or Claude Code with local Knowledge Wiki MCP and Vault pre-mounted.",
+    )
+    p_agent.add_argument(
+        "--tool",
+        default="auto",
+        choices=["auto", "codex", "claude"],
+        help="Agent CLI to launch (default: auto-detect codex then claude).",
+    )
+    p_agent.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Print resolved launch plan as JSON without starting the Agent.",
+    )
+    p_agent.add_argument(
+        "agent_args",
+        nargs=argparse.REMAINDER,
+        help="Optional extra arguments passed through to the Agent CLI (prefix with --).",
+    )
+
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    cmd = args.command
+
+    try:
+        if cmd == "doctor":
+            bin_dir = Path(args.bin_dir) if args.bin_dir else None
+            _emit(ok_response(cmd, run_doctor(bin_dir=bin_dir)))
+            return 0
+
+        if cmd == "mcp":
+            default_vault = Path(args.vault) if args.vault else None
+            return serve_stdio(default_vault=default_vault)
+
+        if cmd == "agent":
+            extra = list(args.agent_args or [])
+            if extra and extra[0] == "--":
+                extra = extra[1:]
+            resolved_vault = _resolve_vault_arg(args.vault)
+            if args.dry_run:
+                plan = build_agent_launch_plan(
+                    vault_path=resolved_vault,
+                    tool=args.tool,
+                    extra_args=extra,
+                    argv0=sys.argv[0],
+                )
+                _emit(ok_response(cmd, plan))
+                return 0
+            return launch_agent(
+                vault_path=resolved_vault,
+                tool=args.tool,
+                extra_args=extra,
+                argv0=sys.argv[0],
+            )
+
+        if cmd == "setup":
+            bin_dir = Path(args.bin_dir) if args.bin_dir else None
+            if args.uninstall:
+                data = uninstall_knowledge_wiki(bin_dir=bin_dir)
+                if args.json_output:
+                    _emit(ok_response(cmd, data))
+                else:
+                    print("Knowledge Wiki 卸载完成（未触碰任何 Vault 数据）：")
+                    if data["removed_shim"]:
+                        print(f"  - 已移除命令: {data['removed_shim']}")
+                    for item in data["removed_skills"]:
+                        print(f"  - 已移除 Skill 软链接: {item}")
+                    for item in data.get("removed_mcp", []):
+                        print(f"  - 已注销 MCP 服务: {item} (knowledge-wiki)")
+                    if (
+                        not data["removed_shim"]
+                        and not data["removed_skills"]
+                        and not data.get("removed_mcp")
+                    ):
+                        print("  - 未发现由本工具安装的命令、Skill 软链接或 MCP 服务。")
+                return 0
+            target_vault = Path(args.target_vault) if args.target_vault else None
+            attachments = Path(args.attachments) if args.attachments else None
+            data = run_interactive_setup(
+                bin_dir=bin_dir,
+                vault_path=target_vault,
+                attachments_dir=attachments,
+                assume_yes=args.yes,
+                print_fn=(lambda _msg: None) if args.json_output else print,
+            )
+            if args.json_output:
+                _emit(ok_response(cmd, data))
+            return 0
+
+        if cmd == "asr":
+            action = args.asr_action
+            maybe_vault = None
+            resolved_vault_path = _resolve_vault_arg(args.vault)
+            if (resolved_vault_path / ".knowledge-wiki" / "config.json").is_file():
+                maybe_vault = load_vault(resolved_vault_path)
+
+            if action == "setup":
+                data = setup_local_asr(
+                    maybe_vault,
+                    engine=args.engine,
+                    model=args.model,
+                    port=args.port,
+                    auto_start=args.auto_start,
+                    idle_timeout=args.idle_timeout,
+                )
+            elif action == "configure":
+                target_v = load_vault(resolved_vault_path)
+                data = configure_asr(
+                    target_v,
+                    endpoint=args.endpoint,
+                    model=args.model,
+                    engine=args.engine,
+                    api_key_env=args.api_key_env,
+                    auto_start=args.auto_start,
+                )
+            elif action == "disable":
+                target_v = load_vault(resolved_vault_path)
+                data = disable_asr(target_v)
+            elif action == "start":
+                data = start_local_asr(
+                    vault=maybe_vault,
+                    engine=args.engine,
+                    model=args.model,
+                    host=args.host,
+                    port=args.port,
+                    chunk_seconds=args.chunk_seconds,
+                    idle_timeout=args.idle_timeout,
+                    foreground=args.foreground,
+                )
+            elif action == "restart":
+                data = restart_local_asr(
+                    vault=maybe_vault,
+                    engine=args.engine,
+                    model=args.model,
+                    host=args.host,
+                    port=args.port,
+                    chunk_seconds=args.chunk_seconds,
+                    idle_timeout=args.idle_timeout,
+                )
+            elif action == "status":
+                data = asr_status(vault=maybe_vault, log_lines=args.lines)
+            elif action == "watch":
+                return watch_local_asr(
+                    vault=maybe_vault,
+                    interval=args.interval,
+                    log_lines=args.lines,
+                    once=args.once,
+                )
+            elif action == "logs":
+                return tail_asr_log(lines=args.lines, follow=args.follow)
+            elif action == "stop":
+                data = stop_local_asr()
+            else:
+                raise WikiError(
+                    ErrorCode.INVALID_INPUT, f"Unknown asr action: {action}"
+                )
+            _emit(ok_response(f"asr-{action}", data))
+            return 0
+
+        if cmd == "init":
+            attachments = Path(args.attachments) if args.attachments else None
+            data = init_vault(Path(args.target_vault), attachments_dir=attachments)
+            _emit(ok_response(cmd, data))
+            return 0
+
+        vault = load_vault(_resolve_vault_arg(args.vault))
+
+        if cmd == "capture":
+            asr_adapter = resolve_asr_adapter(
+                args.asr,
+                endpoint=args.asr_endpoint,
+                model=args.asr_model,
+                vault=vault,
+            )
+            data = capture_url(
+                vault,
+                args.url,
+                asr_adapter=asr_adapter,
+                language=args.lang,
+                download_media=args.download_media,
+                episode_hint=args.episode,
+            )
+            _emit(ok_response(cmd, data))
+            return 0
+
+        if cmd == "import":
+            data = import_local_file(
+                vault,
+                Path(args.path),
+                kind=args.kind,
+                title=args.title,
+                source_id=args.source_id,
+                original_url=args.url,
+                language=args.lang,
+                public_safe=args.public_safe,
+            )
+            _emit(ok_response(cmd, data))
+            return 0
+
+        if cmd == "validate-digest":
+            report = validate_digest(
+                vault,
+                args.source_id,
+                Path(args.digest_path),
+                version=args.version,
+            )
+            if not report["valid"]:
+                first_err = report["errors"][0]
+                raise WikiError(
+                    first_err["error_code"],
+                    first_err["message"],
+                    repair_hints={
+                        "validation_path": report["validation_path"],
+                        "errors": report["errors"],
+                        "warnings": report["warnings"],
+                    },
+                    partial_artifacts=report,
+                )
+            _emit(ok_response(cmd, report))
+            return 0
+
+        if cmd == "sources":
+            items = []
+            for reg_file in sorted(vault.source_registry_dir.glob("*.json")):
+                items.append(json.loads(reg_file.read_text(encoding="utf-8")))
+            _emit(ok_response(cmd, {"count": len(items), "sources": items}))
+            return 0
+
+        if cmd == "evidence":
+            data = read_source_evidence(
+                vault,
+                args.source_id,
+                version=args.version,
+                start_line=args.start_line,
+                max_lines=args.max_lines,
+            )
+            _emit(ok_response(cmd, data))
+            return 0
+
+        if cmd == "episodes":
+            data = list_episodes(vault, args.url, limit=args.limit)
+            _emit(ok_response(cmd, data))
+            return 0
+
+        if cmd == "feed":
+            action = args.feed_action
+            if action == "add":
+                cats = (
+                    [c.strip() for c in args.categories.split(",") if c.strip()]
+                    if args.categories
+                    else None
+                )
+                data = add_subscription(
+                    vault,
+                    url=args.url,
+                    query=args.query,
+                    name=args.name,
+                    categories=cats,
+                    link_topic=args.link_topic,
+                    limit=args.limit,
+                    mode=args.mode,
+                    auto_since=args.auto_since,
+                    min_duration_seconds=args.min_duration,
+                    exclude_keywords=(
+                        [
+                            v.strip()
+                            for v in args.exclude_keywords.split(",")
+                            if v.strip()
+                        ]
+                        if args.exclude_keywords is not None
+                        else None
+                    ),
+                    backfill_limit=args.backfill_limit,
+                )
+            elif action == "list":
+                subs = list_subscriptions(vault)
+                data = {"count": len(subs), "subscriptions": subs}
+            elif action == "remove":
+                data = remove_subscription(vault, args.sub_id)
+            elif action == "check":
+                data = check_subscriptions(
+                    vault,
+                    sub_id=args.sub_id,
+                    limit=args.limit,
+                    mark_seen=args.mark_seen,
+                )
+            elif action == "policy":
+                clear_since = (
+                    isinstance(args.auto_since, str)
+                    and args.auto_since.strip().lower() == "none"
+                )
+                data = update_subscription_policy(
+                    vault,
+                    args.sub_id,
+                    mode=args.mode,
+                    auto_since=None if clear_since else args.auto_since,
+                    clear_auto_since=clear_since,
+                    min_duration_seconds=args.min_duration,
+                    exclude_keywords=(
+                        [
+                            v.strip()
+                            for v in args.exclude_keywords.split(",")
+                            if v.strip()
+                        ]
+                        if args.exclude_keywords is not None
+                        else None
+                    ),
+                    backfill_limit=args.backfill_limit,
+                )
+            elif action == "sync":
+                data = sync_subscriptions(
+                    vault,
+                    sub_id=args.sub_id,
+                    limit=args.limit,
+                    max_items=args.max_items,
+                    max_asr_minutes=args.max_asr_minutes,
+                    asr_name=args.asr,
+                    dry_run=args.dry_run,
+                    retry_failed=args.retry_failed,
+                    window=args.window,
+                    include_backfill=args.include_backfill,
+                    ac_only=args.ac_only,
+                    prevent_sleep=args.prevent_sleep,
+                    with_digest=args.with_digest,
+                    max_digests=args.max_digests,
+                    digest_backend=args.digest_backend,
+                )
+            elif action == "digest-config":
+                mutating = (
+                    args.enable
+                    or args.disable
+                    or args.max_per_run is not None
+                    or args.max_per_day is not None
+                    or args.max_source_chars is not None
+                    or args.backend is not None
+                    or args.command_template is not None
+                )
+                if mutating:
+                    data = configure_auto_digest(
+                        vault,
+                        enabled=(
+                            True if args.enable else False if args.disable else None
+                        ),
+                        max_digests_per_run=args.max_per_run,
+                        max_digests_per_day=args.max_per_day,
+                        max_source_chars=args.max_source_chars,
+                        backend=args.backend,
+                        command_template=args.command_template,
+                    )
+                else:
+                    data = read_auto_digest_config(vault)
+                    state = {}
+                    try:
+                        state = json.loads(
+                            sync_state_file(vault).read_text(encoding="utf-8")
+                        )
+                    except (OSError, ValueError):
+                        pass
+                    data["today_used"] = int(
+                        state.get("daily_digest_counts", {}).get(
+                            date.today().isoformat(), 0
+                        )
+                    )
+            elif action == "schedule":
+                if args.schedule_action == "install":
+                    data = install_feed_schedule(
+                        vault,
+                        every=args.every or (None if args.at else "6h"),
+                        at=args.at,
+                        max_items=args.max_items,
+                        max_asr_minutes=args.max_asr_minutes,
+                        asr_name=args.asr,
+                        load=not args.no_load,
+                        window=args.window,
+                        include_backfill=args.include_backfill,
+                        ac_only=args.ac_only,
+                        prevent_sleep=args.prevent_sleep,
+                        with_digest=args.with_digest,
+                        max_digests=args.max_digests,
+                        digest_backend=args.digest_backend,
+                    )
+                elif args.schedule_action == "status":
+                    data = feed_schedule_status(vault, log_lines=args.lines)
+                else:
+                    data = uninstall_feed_schedule(vault, unload=not args.no_unload)
+            else:
+                raise WikiError(
+                    ErrorCode.INVALID_INPUT, f"Unknown feed action: {action}"
+                )
+            _emit(ok_response(f"feed-{action}", data))
+            return 0
+
+        if cmd == "prepare":
+            if args.dream:
+                data = prepare_dream(
+                    vault,
+                    args.topic,
+                    add_source_ids=args.source,
+                    remove_source_ids=args.remove_source,
+                )
+            else:
+                if args.remove_source:
+                    raise WikiError(
+                        ErrorCode.INVALID_INPUT, "--remove-source requires --dream."
+                    )
+                data = prepare_ingest(vault, args.topic, args.source, title=args.title)
+        elif cmd == "seal":
+            data = seal_proposal(
+                vault, args.run_id, args.candidate, args.summary, model_id=args.model_id
+            )
+        elif cmd == "review":
+            data = review_proposal(vault, args.proposal_id, revision=args.revision)
+        elif cmd == "proposals":
+            items = list_proposals(vault, status=args.status, topic_id=args.topic)
+            data = {
+                "count": len(items),
+                "status_filter": args.status,
+                "proposals": items,
+            }
+        elif cmd == "status":
+            data = vault_status(vault)
+        elif cmd == "amend":
+            data = amend_proposal(
+                vault,
+                args.proposal_id,
+                args.revision,
+                args.candidate,
+                args.summary,
+                model_id=args.model_id,
+            )
+        elif cmd == "publish":
+            data = publish_proposal(vault, args.proposal_id, args.revision, args.seal)
+        elif cmd == "reject":
+            data = reject_proposal(
+                vault, args.proposal_id, args.revision, reason=args.reason
+            )
+        elif cmd == "revert":
+            data = create_revert_proposal(vault, args.commit, reason=args.reason)
+        elif cmd == "recover":
+            data = recover_vault(vault)
+        elif cmd == "topics":
+            topics = list_topics(vault)
+            data = {"count": len(topics), "topics": topics}
+        elif cmd == "show":
+            data = show_topic(vault, args.topic)
+        elif cmd == "search":
+            hits = search_wiki(vault, args.query, limit=args.limit)
+            data = {"count": len(hits), "hits": hits}
+        else:
+            raise WikiError(ErrorCode.INVALID_INPUT, f"Unknown command: {cmd}")
+        _emit(ok_response(cmd, data))
+        return 0
+    except WikiError as exc:
+        _emit(error_response(cmd, exc))
+        return exc.exit_code
+    except (OSError, UnicodeError) as exc:
+        error = WikiError(ErrorCode.INVALID_INPUT, str(exc))
+        _emit(error_response(cmd, error))
+        return error.exit_code
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,44 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "transfolio"
+version = "0.1.0"
+description = "Local-first, auditable personal research wiki with Obsidian Vault, verbatim citation sealing, Dreaming drift detection, and Git transactions"
+readme = "README.md"
+license = "Apache-2.0"
+requires-python = ">=3.11"
+keywords = [
+  "obsidian",
+  "knowledge-base",
+  "llm-wiki",
+  "research",
+  "citations",
+  "mcp",
+  "local-first",
+  "asr",
+]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Intended Audience :: Science/Research",
+  "Intended Audience :: Developers",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: Scientific/Engineering :: Information Analysis",
+  "Topic :: Text Processing :: Markup :: Markdown",
+]
+dependencies = [
+  "pypdf>=5.0",
+  "trafilatura>=1.12",
+  "yt-dlp>=2025.1",
+]
+
+[project.scripts]
+transfolio = "knowledge_wiki.cli:main"
+wiki = "knowledge_wiki.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

@@ -1,0 +1,13 @@
+WEBVTT
+
+NOTE public_safe: true
+Synthetic transcript authored for this benchmark.
+
+00:00:00.000 --> 00:00:08.000
+[S01]: We measured throughput using a single device.
+
+00:00:08.000 --> 00:00:16.000
+[S02]: The throughput comparison used a batch of 32 requests.
+
+00:00:16.000 --> 00:00:24.000
+[S01]: We did not record a separate latency result.

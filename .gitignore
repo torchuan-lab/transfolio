@@ -1,0 +1,11 @@
+.venv/
+.venv-asr/
+.asr-runtime/
+.pytest_cache/
+.DS_Store
+build/
+dist/
+*.egg-info/
+__pycache__/
+*.pyc
+*.pyo

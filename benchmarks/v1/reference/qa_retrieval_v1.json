@@ -1,0 +1,13 @@
+{
+  "commands": [
+    "topics",
+    "search",
+    "show"
+  ],
+  "query": "量化 吞吐",
+  "topic_id": "local-quantization",
+  "citation_ids": [
+    "S1",
+    "S2"
+  ]
+}

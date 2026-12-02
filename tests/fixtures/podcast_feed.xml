@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:podcast="https://podcastindex.org/namespace/1.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd">
+  <channel>
+    <title>Synthetic Systems Audio</title>
+    <item>
+      <title>Quantization on One Device</title>
+      <guid isPermaLink="false">synthetic-quantization</guid>
+      <link>https://example.test/episodes/quantization</link>
+      <pubDate>Tue, 01 Dec 2026 08:00:00 GMT</pubDate>
+      <itunes:duration>24</itunes:duration>
+      <enclosure url="https://example.test/media/quantization.mp3" type="audio/mpeg" length="18"/>
+      <podcast:transcript url="https://example.test/media/quantization.vtt" type="text/vtt" language="en"/>
+    </item>
+  </channel>
+</rss>

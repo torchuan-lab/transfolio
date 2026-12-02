@@ -1,0 +1,24 @@
+{
+  "task_id": "t5_dream_noop",
+  "contract_version": "1.0",
+  "description": "Return the published candidate byte for byte when the evidence has not changed.",
+  "fixtures": [
+    "fixtures/paper_quantization_v1.md",
+    "fixtures/podcast_quantization_v1.vtt"
+  ],
+  "artifacts": {
+    "candidate": "candidate_dream_noop_v1.md"
+  },
+  "hard_gates": {
+    "noop_precision": 1.0
+  },
+  "baseline": {
+    "topic_id": "local-quantization",
+    "title": "本地推理量化",
+    "artifacts": {
+      "candidate": "candidate_ingest_v1.md",
+      "summary": "summary_ingest_v1.md"
+    }
+  },
+  "expected_status": "no_changes"
+}

@@ -1,0 +1,737 @@
+"""Public RSS / Atom podcast and Apple Podcasts episode capture adapter."""
+
+from __future__ import annotations
+
+import html
+import json
+import re
+import xml.etree.ElementTree as ET
+from html.parser import HTMLParser
+from pathlib import Path
+from typing import Any
+from urllib.parse import parse_qs, urljoin, urlparse
+from urllib.request import Request, urlopen
+
+from ..asr import (
+    ASRAdapter,
+    TranscriptDocument,
+    parse_json3,
+    parse_transcript_json,
+    parse_vtt_or_srt,
+    render_transcript_evidence_md,
+)
+from ..errors import ErrorCode, WikiError
+from ..vault import sha256_bytes
+from .base import CapturePayload, HttpFetcher, enrich_network_repair_hints
+
+_APPLE_PODCAST_RE = re.compile(r"podcasts\.apple\.com/.+/id(?P<show_id>\d+)", re.IGNORECASE)
+_XIAOYUZHOU_RE = re.compile(r"xiaoyuzhoufm\.com/episode/(?P<eid>[a-zA-Z0-9]+)", re.IGNORECASE)
+_XIAOYUZHOU_PODCAST_RE = re.compile(r"xiaoyuzhoufm\.com/podcast/(?P<pid>[a-zA-Z0-9]+)", re.IGNORECASE)
+_RSS_HINT_RE = re.compile(
+    r"(?:rss|feed|podcast|atom|\.xml(?:$|\?)|megaphone\.fm|simplecast\.com|transistor\.fm|omnycontent\.com|podbean\.com|fireside\.fm|captivate\.fm|acast\.com|buzzsprout\.com|anchor\.fm)",
+    re.IGNORECASE,
+)
+_HTML_TAG_RE = re.compile(r"<[^>]+>")
+_NEXT_DATA_RE = re.compile(r'<script[^>]+id=["\']__NEXT_DATA__["\'][^>]*>(.*?)</script>', re.IGNORECASE | re.DOTALL)
+
+
+def parse_xiaoyuzhou_url(url: str) -> str | None:
+    """Return episode ID if URL is a Xiaoyuzhou FM episode link."""
+    match = _XIAOYUZHOU_RE.search(url.strip())
+    return match.group("eid") if match else None
+
+
+def parse_xiaoyuzhou_podcast_url(url: str) -> str | None:
+    """Return podcast ID if URL is a Xiaoyuzhou FM podcast show page link."""
+    match = _XIAOYUZHOU_PODCAST_RE.search(url.strip())
+    return match.group("pid") if match else None
+
+
+def parse_xiaoyuzhou_podcast_show(raw_html: str, pid: str) -> dict[str, Any]:
+    """Parse Xiaoyuzhou podcast show title and recent episodes list from __NEXT_DATA__."""
+    next_match = _NEXT_DATA_RE.search(raw_html)
+    if next_match:
+        try:
+            data = json.loads(next_match.group(1))
+            pod = (((data.get("props") or {}).get("pageProps") or {}).get("podcast")) or {}
+            if isinstance(pod, dict) and (pod.get("title") or pod.get("episodes")):
+                show_title = str(pod.get("title") or f"小宇宙播客 {pid}").strip()
+                raw_eps = pod.get("episodes") or []
+                episodes: list[dict[str, Any]] = []
+                for ep in raw_eps:
+                    if not isinstance(ep, dict):
+                        continue
+                    eid = str(ep.get("eid") or "").strip()
+                    if not eid:
+                        continue
+                    enclosure = ep.get("enclosure") or {}
+                    media = ep.get("media") or {}
+                    audio_url = str(enclosure.get("url") or ((media.get("source") or {}).get("url")) or "").strip()
+                    dur = ep.get("duration")
+                    episodes.append(
+                        {
+                            "eid": eid,
+                            "source_id": f"xyz-{eid}",
+                            "title": str(ep.get("title") or f"Episode {eid}").strip(),
+                            "url": f"https://www.xiaoyuzhoufm.com/episode/{eid}",
+                            "published": str(ep.get("pubDate") or "")[:10],
+                            "duration_seconds": float(dur) if isinstance(dur, (int, float)) else None,
+                            "audio_url": audio_url,
+                            "has_publisher_transcript": False,
+                        }
+                    )
+                return {"pid": pid, "show_title": show_title, "episodes": episodes}
+        except ValueError:
+            pass
+    raise WikiError(
+        ErrorCode.FETCH_FAILED,
+        f"Unable to extract Xiaoyuzhou podcast show episodes for pid={pid}.",
+        stage="parse_feed",
+        repair_hints={"action": "Paste a specific Xiaoyuzhou episode URL (`https://www.xiaoyuzhoufm.com/episode/...`)."},
+    )
+
+
+class _PodcastPageMetaParser(HTMLParser):
+    """Extract alternate RSS <link>, OpenGraph meta tags, and <audio> source URLs from HTML."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.rss_links: list[str] = []
+        self.og: dict[str, str] = {}
+        self.audio_urls: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        t = tag.lower()
+        amap = {k.lower(): (v or "").strip() for k, v in attrs}
+        if t == "link":
+            rel = amap.get("rel", "").lower()
+            ltype = amap.get("type", "").lower()
+            href = amap.get("href", "")
+            if href and "alternate" in rel and ("rss" in ltype or "atom" in ltype or "xml" in ltype):
+                self.rss_links.append(href)
+        elif t == "meta":
+            prop = (amap.get("property") or amap.get("name") or "").lower()
+            content = amap.get("content", "")
+            if prop and content:
+                self.og.setdefault(prop, content)
+        elif t in ("audio", "source") and amap.get("src"):
+            self.audio_urls.append(amap["src"])
+
+
+def _discover_rss_link(raw_html: str, base_url: str) -> str | None:
+    parser = _PodcastPageMetaParser()
+    parser.feed(raw_html)
+    if parser.rss_links:
+        return urljoin(base_url, parser.rss_links[0])
+    return None
+
+
+def _parse_xiaoyuzhou_episode(raw_html: str, eid: str) -> dict[str, Any]:
+    """Parse Xiaoyuzhou episode metadata and audio URL from __NEXT_DATA__ or OG meta tags."""
+    next_match = _NEXT_DATA_RE.search(raw_html)
+    if next_match:
+        try:
+            data = json.loads(next_match.group(1))
+            ep = (((data.get("props") or {}).get("pageProps") or {}).get("episode")) or {}
+            if isinstance(ep, dict) and (ep.get("title") or ep.get("enclosure")):
+                podcast = ep.get("podcast") or {}
+                enclosure = ep.get("enclosure") or {}
+                media = ep.get("media") or {}
+                audio_url = str(enclosure.get("url") or ((media.get("source") or {}).get("url")) or "").strip()
+                dur = ep.get("duration")
+                return {
+                    "title": str(ep.get("title") or f"Xiaoyuzhou Episode {eid}").strip(),
+                    "show_title": str(podcast.get("title") or "小宇宙播客").strip(),
+                    "guid": str(ep.get("eid") or eid),
+                    "pub_date": str(ep.get("pubDate") or "")[:19],
+                    "duration_seconds": float(dur) if isinstance(dur, (int, float)) else None,
+                    "description": _strip_html(str(ep.get("shownotes") or ep.get("description") or "")),
+                    "audio_url": audio_url,
+                }
+        except ValueError:
+            pass
+
+    parser = _PodcastPageMetaParser()
+    parser.feed(raw_html)
+    audio_url = parser.og.get("og:audio") or (parser.audio_urls[0] if parser.audio_urls else "")
+    title = parser.og.get("og:title") or f"Xiaoyuzhou Episode {eid}"
+    return {
+        "title": title,
+        "show_title": parser.og.get("og:site_name") or "小宇宙播客",
+        "guid": eid,
+        "pub_date": "",
+        "duration_seconds": None,
+        "description": parser.og.get("og:description") or parser.og.get("description") or "",
+        "audio_url": audio_url,
+    }
+
+
+def default_http_get(url: str, timeout: int = 30) -> bytes:
+    """HTTP GET with explicit timeout and user-agent."""
+    req = Request(url, headers={"User-Agent": "knowledge-wiki/0.1 (+local-research)"})
+    with urlopen(req, timeout=timeout) as resp:  # noqa: S310 - user-provided public URL
+        return resp.read()
+
+
+def parse_apple_podcast_url(url: str) -> tuple[str, str | None] | None:
+    """Return (show_id, episode_track_id) for an Apple Podcasts URL."""
+    match = _APPLE_PODCAST_RE.search(url)
+    if not match:
+        return None
+    parsed = urlparse(url)
+    query = parse_qs(parsed.query)
+    episode_id = query.get("i", [None])[0]
+    return match.group("show_id"), episode_id
+
+
+def _strip_html(raw: str) -> str:
+    return " ".join(html.unescape(_HTML_TAG_RE.sub(" ", raw)).split()).strip()
+
+
+def _parse_duration_seconds(raw: str) -> float | None:
+    text = raw.strip()
+    if not text:
+        return None
+    if text.isdigit():
+        return float(int(text))
+    parts = text.split(":")
+    try:
+        if len(parts) == 3:
+            return float(int(parts[0]) * 3600 + int(parts[1]) * 60 + float(parts[2]))
+        if len(parts) == 2:
+            return float(int(parts[0]) * 60 + float(parts[1]))
+    except ValueError:
+        return None
+    return None
+
+
+def _local_tag(tag: str) -> str:
+    return tag.rsplit("}", 1)[-1].lower()
+
+
+def _child_text(elem: ET.Element, *names: str) -> str:
+    targets = {n.lower() for n in names}
+    for child in elem:
+        if _local_tag(child.tag) in targets and child.text:
+            val = child.text.strip()
+            if val:
+                return val
+    return ""
+
+
+def _parse_rss_episodes(xml_bytes: bytes) -> tuple[str, list[dict[str, Any]]]:
+    """Parse RSS 2.0 or Atom feed into (show_title, episodes[])."""
+    root = ET.fromstring(xml_bytes)
+    channel = None
+    for child in root:
+        if _local_tag(child.tag) == "channel":
+            channel = child
+            break
+    container = channel if channel is not None else root
+    show_title = _child_text(container, "title") or "Untitled Podcast"
+
+    episodes: list[dict[str, Any]] = []
+    for elem in container:
+        if _local_tag(elem.tag) not in ("item", "entry"):
+            continue
+        title = _child_text(elem, "title") or "(untitled)"
+        guid = _child_text(elem, "guid", "id")
+        link = _child_text(elem, "link")
+        if not link:
+            for child in elem:
+                if _local_tag(child.tag) == "link" and child.attrib.get("href"):
+                    link = child.attrib["href"].strip()
+                    break
+        pub_date = _child_text(elem, "pubdate", "published", "updated")
+        description = _strip_html(_child_text(elem, "encoded", "description", "summary", "content"))
+        duration_raw = _child_text(elem, "duration")
+        duration_seconds = _parse_duration_seconds(duration_raw)
+
+        audio_url = ""
+        audio_type = ""
+        transcript_urls: list[dict[str, str]] = []
+        for child in elem:
+            lt = _local_tag(child.tag)
+            if lt == "enclosure" and child.attrib.get("url"):
+                audio_url = child.attrib["url"].strip()
+                audio_type = child.attrib.get("type", "").strip()
+            elif lt == "transcript" and child.attrib.get("url"):
+                transcript_urls.append(
+                    {
+                        "url": child.attrib["url"].strip(),
+                        "type": child.attrib.get("type", "").strip().lower(),
+                        "language": child.attrib.get("language", "").strip(),
+                    }
+                )
+
+        episodes.append(
+            {
+                "title": title,
+                "guid": guid or link or audio_url or title,
+                "link": link,
+                "pub_date": pub_date,
+                "description": description,
+                "duration_seconds": duration_seconds,
+                "audio_url": audio_url,
+                "audio_type": audio_type,
+                "transcript_urls": transcript_urls,
+            }
+        )
+    return show_title, episodes
+
+
+def _select_episode(
+    episodes: list[dict[str, Any]],
+    *,
+    episode_hint: str | None = None,
+    apple_guid: str | None = None,
+    apple_title: str | None = None,
+) -> dict[str, Any]:
+    if not episodes:
+        raise WikiError(
+            ErrorCode.FETCH_FAILED,
+            "RSS feed contains no episodes.",
+            stage="parse_feed",
+        )
+    if apple_guid:
+        for ep in episodes:
+            if ep["guid"] == apple_guid:
+                return ep
+    if apple_title:
+        norm = apple_title.lower().strip()
+        for ep in episodes:
+            if ep["title"].lower().strip() == norm:
+                return ep
+    if episode_hint:
+        hint = episode_hint.lower().strip()
+        for ep in episodes:
+            if hint in ep["guid"].lower() or hint in ep["title"].lower():
+                return ep
+        raise WikiError(
+            ErrorCode.FETCH_FAILED,
+            f"No episode matched hint '{episode_hint}'.",
+            stage="select_episode",
+            repair_hints={"available_titles": [ep["title"] for ep in episodes[:5]]},
+        )
+    return episodes[0]
+
+
+def _pick_best_transcript(transcripts: list[dict[str, str]]) -> dict[str, str] | None:
+    if not transcripts:
+        return None
+    priority = ("text/vtt", "application/x-subrip", "application/srt", "application/json", "text/plain")
+    for mime in priority:
+        for item in transcripts:
+            if mime in item.get("type", "") or item["url"].lower().endswith(
+                (".vtt", ".srt", ".json", ".json3", ".txt")
+            ):
+                if mime == "text/vtt" and ".vtt" in item["url"].lower():
+                    return item
+                if mime in item.get("type", ""):
+                    return item
+    return transcripts[0]
+
+
+def _parse_fetched_transcript(
+    raw_bytes: bytes,
+    *,
+    transcript_url: str,
+    mime_type: str,
+    language: str,
+    duration_seconds: float | None,
+) -> TranscriptDocument:
+    text = raw_bytes.decode("utf-8", errors="replace")
+    lower_url = transcript_url.lower()
+    if "json3" in lower_url:
+        return parse_json3(text, language=language, duration_seconds=duration_seconds)
+    if "json" in mime_type or lower_url.endswith(".json"):
+        return parse_transcript_json(text)
+    if "vtt" in mime_type or "srt" in mime_type or lower_url.endswith((".vtt", ".srt")) or "-->" in text:
+        return parse_vtt_or_srt(
+            text,
+            backend="rss-transcript",
+            language=language,
+            duration_seconds=duration_seconds,
+        )
+    # Fallback plain-text transcript split by paragraph.
+    paragraphs = [p.strip() for p in re.split(r"\n\s*\n", text) if p.strip()]
+    from ..asr import TranscriptSegment
+
+    segments = [
+        TranscriptSegment(id=idx, start=0.0, end=0.0, text=" ".join(p.split()))
+        for idx, p in enumerate(paragraphs, start=1)
+    ]
+    return TranscriptDocument(
+        backend="rss-transcript-text",
+        model="publisher",
+        language=language,
+        segments=segments,
+        duration_seconds=duration_seconds,
+        warnings=["Publisher transcript lacked timestamps; line numbers remain addressable."],
+    )
+
+
+class RssPodcastAdapter:
+    """Capture adapter for public podcast RSS/Atom feeds and Apple Podcasts URLs."""
+
+    name = "rss-podcast"
+
+    def matches(self, url: str) -> bool:
+        if parse_apple_podcast_url(url) is not None or parse_xiaoyuzhou_url(url) is not None:
+            return True
+        parsed = urlparse(url)
+        if parsed.scheme in ("http", "https") and _RSS_HINT_RE.search(url):
+            return True
+        return False
+
+    def capture(
+        self,
+        url: str,
+        *,
+        attachments_dir: Path,
+        asr_adapter: ASRAdapter | None = None,
+        language: str = "auto",
+        download_media: bool = False,
+        episode_hint: str | None = None,
+        fetcher: HttpFetcher | None = None,
+    ) -> CapturePayload:
+        http_get = fetcher or default_http_get
+        xyz_pid = parse_xiaoyuzhou_podcast_url(url)
+        if xyz_pid is not None:
+            from ..feeds import inspect_podcast_feed
+
+            show = inspect_podcast_feed(url, limit=15, fetcher=fetcher)
+            items = show["items"]
+            if episode_hint:
+                hint = episode_hint.strip().lower()
+                matched = next(
+                    (it for it in items if hint in str(it.get("eid", "")).lower() or hint in it["title"].lower()),
+                    None,
+                )
+                if matched is None:
+                    raise WikiError(
+                        ErrorCode.FETCH_FAILED,
+                        f"No recent episode in Xiaoyuzhou show '{show['name']}' matched --episode '{episode_hint}'.",
+                        stage="select_episode",
+                        repair_hints={
+                            "container_kind": "podcast_rss",
+                            "channel_name": show["name"],
+                            "target": show["target"],
+                            "resolved_feed_url": show["resolved_feed_url"],
+                            "recent_episodes": items[:10],
+                            "ask_subscribe": True,
+                        },
+                    )
+                payload = self.capture(
+                    matched["url"],
+                    attachments_dir=attachments_dir,
+                    asr_adapter=asr_adapter,
+                    language=language,
+                    download_media=download_media,
+                    episode_hint=None,
+                    fetcher=fetcher,
+                )
+                payload.metadata["show_target"] = show["target"]
+                payload.metadata["show_title"] = show["name"]
+                return payload
+
+            raise WikiError(
+                ErrorCode.INVALID_INPUT,
+                f"'{show['name']}' is a Xiaoyuzhou podcast show page, not a single episode. Pick an episode to capture and ask whether to subscribe.",
+                stage="select_episode",
+                repair_hints={
+                    "container_kind": "podcast_rss",
+                    "channel_name": show["name"],
+                    "target": show["target"],
+                    "resolved_feed_url": show["resolved_feed_url"],
+                    "recent_episodes": items[:10],
+                    "ask_subscribe": True,
+                    "recommended_actions": [
+                        "Show the user an interactive list of recent_episodes and let them pick one or more episodes.",
+                        "Ask the user whether they want to subscribe and track this Xiaoyuzhou show via `wiki feed add`.",
+                        "Note: Xiaoyuzhou episodes do not include publisher transcripts; use `--asr qwen3-asr` or `wiki import` once an episode is chosen.",
+                    ],
+                },
+            )
+
+        xyz_eid = parse_xiaoyuzhou_url(url)
+        if xyz_eid is not None:
+            try:
+                xyz_html = http_get(url, 30).decode("utf-8", errors="replace")
+            except Exception as exc:
+                raise WikiError(
+                    ErrorCode.FETCH_FAILED,
+                    f"Failed to fetch Xiaoyuzhou episode {xyz_eid}: {exc}",
+                    stage="fetch_episode",
+                    partial_artifacts={"source_id": f"xyz-{xyz_eid}"},
+                    repair_hints=enrich_network_repair_hints({"episode_url": url}, exc, target_url=url),
+                ) from exc
+            ep_info = _parse_xiaoyuzhou_episode(xyz_html, xyz_eid)
+            show_title = ep_info["show_title"]
+            episode = {
+                "title": ep_info["title"],
+                "guid": ep_info["guid"],
+                "link": url,
+                "pub_date": ep_info["pub_date"],
+                "description": ep_info["description"],
+                "duration_seconds": ep_info["duration_seconds"],
+                "audio_url": ep_info["audio_url"],
+                "audio_type": "audio/mp4",
+                "transcript_urls": [],
+            }
+            feed_url = url
+            source_id = f"xyz-{xyz_eid}"
+            audio_url = ep_info["audio_url"]
+            canonical_url = url
+            return self._finalize_podcast_episode(
+                url=url,
+                feed_url=feed_url,
+                show_title=show_title,
+                episode=episode,
+                source_id=source_id,
+                audio_url=audio_url,
+                canonical_url=canonical_url,
+                attachments_dir=attachments_dir,
+                asr_adapter=asr_adapter,
+                language=language if language != "auto" else "zh",
+                download_media=download_media,
+                http_get=http_get,
+            )
+
+        apple_info = parse_apple_podcast_url(url)
+        feed_url = url
+        apple_guid: str | None = None
+        apple_title: str | None = None
+        apple_episode_audio: str | None = None
+        apple_show_id: str | None = None
+        apple_episode_id: str | None = None
+
+        if apple_info is not None:
+            apple_show_id, apple_episode_id = apple_info
+            lookup_url = f"https://itunes.apple.com/lookup?id={apple_show_id}&entity=podcastEpisode&limit=200"
+            try:
+                lookup_raw = http_get(lookup_url, 25)
+                lookup_data = json.loads(lookup_raw.decode("utf-8", errors="replace"))
+            except Exception as exc:
+                raise WikiError(
+                    ErrorCode.FETCH_FAILED,
+                    f"Failed to resolve Apple Podcasts show id={apple_show_id}: {exc}",
+                    stage="apple_lookup",
+                    repair_hints=enrich_network_repair_hints({"lookup_url": lookup_url}, exc, target_url=url),
+                ) from exc
+
+            results = lookup_data.get("results") or []
+            if not results:
+                raise WikiError(
+                    ErrorCode.FETCH_FAILED,
+                    f"Apple Podcasts lookup returned no show for id={apple_show_id}.",
+                    stage="apple_lookup",
+                )
+            feed_url = str(results[0].get("feedUrl") or "")
+            if apple_episode_id:
+                for item in results[1:]:
+                    if str(item.get("trackId")) == apple_episode_id:
+                        apple_guid = item.get("episodeGuid")
+                        apple_title = item.get("trackName")
+                        apple_episode_audio = item.get("episodeUrl")
+                        break
+            if not feed_url:
+                raise WikiError(
+                    ErrorCode.FETCH_FAILED,
+                    f"Apple Podcasts show id={apple_show_id} does not expose a public RSS feedUrl.",
+                    stage="apple_lookup",
+                    repair_hints={"action": "Provide the public RSS feed URL or import transcript via `wiki import`."},
+                )
+
+        try:
+            feed_bytes = http_get(feed_url, 30)
+            try:
+                show_title, episodes = _parse_rss_episodes(feed_bytes)
+            except ET.ParseError:
+                show_title, episodes = "", []
+            if not episodes:
+                # Auto-discover RSS feed if a podcast show HTML/XHTML page was provided.
+                discovered = _discover_rss_link(feed_bytes.decode("utf-8", errors="replace"), feed_url)
+                if discovered and discovered != feed_url:
+                    feed_url = discovered
+                    feed_bytes = http_get(feed_url, 30)
+                    show_title, episodes = _parse_rss_episodes(feed_bytes)
+                elif not show_title:
+                    raise ET.ParseError("Response is not a valid RSS/Atom feed and has no discoverable RSS link.")
+        except WikiError:
+            raise
+        except Exception as exc:
+            raise WikiError(
+                ErrorCode.FETCH_FAILED,
+                f"Failed to fetch or parse RSS feed {feed_url}: {exc}",
+                stage="fetch_feed",
+                repair_hints=enrich_network_repair_hints({"feed_url": feed_url}, exc, target_url=url),
+            ) from exc
+
+        episode = _select_episode(
+            episodes,
+            episode_hint=episode_hint,
+            apple_guid=apple_guid,
+            apple_title=apple_title,
+        )
+        audio_url = episode["audio_url"] or apple_episode_audio or ""
+        canonical_url = episode["link"] or audio_url or url
+
+        if apple_show_id:
+            ep_part = apple_episode_id or sha256_bytes(episode["guid"].encode("utf-8"))[:10]
+            source_id = f"apple-{apple_show_id}-{ep_part}"
+        else:
+            feed_hash = sha256_bytes(feed_url.encode("utf-8"))[:8]
+            guid_hash = sha256_bytes(episode["guid"].encode("utf-8"))[:10]
+            source_id = f"rss-{feed_hash}-{guid_hash}"
+
+        return self._finalize_podcast_episode(
+            url=url,
+            feed_url=feed_url,
+            show_title=show_title,
+            episode=episode,
+            source_id=source_id,
+            audio_url=audio_url,
+            canonical_url=canonical_url,
+            attachments_dir=attachments_dir,
+            asr_adapter=asr_adapter,
+            language=language,
+            download_media=download_media,
+            http_get=http_get,
+        )
+
+    def _finalize_podcast_episode(
+        self,
+        *,
+        url: str,
+        feed_url: str,
+        show_title: str,
+        episode: dict[str, Any],
+        source_id: str,
+        audio_url: str,
+        canonical_url: str,
+        attachments_dir: Path,
+        asr_adapter: ASRAdapter | None,
+        language: str,
+        download_media: bool,
+        http_get: HttpFetcher,
+    ) -> CapturePayload:
+        warnings: list[str] = []
+        attachments: list[dict[str, Any]] = []
+        audio_local_path: Path | None = None
+
+        if (download_media or asr_adapter is not None) and audio_url:
+            ext = Path(urlparse(audio_url).path).suffix or ".mp3"
+            if len(ext) > 6:
+                ext = ".mp3"
+            audio_local_path = attachments_dir / "podcasts" / f"{source_id}{ext}"
+            if not audio_local_path.is_file():
+                try:
+                    audio_bytes = http_get(audio_url, 120)
+                    audio_local_path.parent.mkdir(parents=True, exist_ok=True)
+                    audio_local_path.write_bytes(audio_bytes)
+                except Exception as exc:
+                    raise WikiError(
+                        ErrorCode.FETCH_FAILED,
+                        f"Failed to download podcast audio from {audio_url}: {exc}",
+                        stage="download_audio",
+                        partial_artifacts={"source_id": source_id, "feed_url": feed_url, "episode_title": episode["title"]},
+                        repair_hints=enrich_network_repair_hints(
+                            {"audio_url": audio_url, "action": "Retry capture or provide a local transcript via `wiki import`."},
+                            exc,
+                            target_url=url,
+                        ),
+                    ) from exc
+            attachments.append(
+                {
+                    "kind": "audio",
+                    "relative_path": f"podcasts/{audio_local_path.name}",
+                    "url": audio_url,
+                    "sha256": sha256_bytes(audio_local_path.read_bytes()),
+                    "size_bytes": audio_local_path.stat().st_size,
+                }
+            )
+
+        transcript: TranscriptDocument | None = None
+        best_transcript = _pick_best_transcript(episode["transcript_urls"])
+        if best_transcript is not None:
+            try:
+                t_bytes = http_get(best_transcript["url"], 30)
+                transcript = _parse_fetched_transcript(
+                    t_bytes,
+                    transcript_url=best_transcript["url"],
+                    mime_type=best_transcript.get("type", ""),
+                    language=best_transcript.get("language") or language,
+                    duration_seconds=episode["duration_seconds"],
+                )
+            except Exception as exc:
+                warnings.append(f"Publisher transcript fetch failed ({exc}).")
+
+        if transcript is None and asr_adapter is not None and audio_local_path is not None:
+            transcript = asr_adapter.transcribe(
+                audio_local_path,
+                language=language,
+                duration_seconds=episode["duration_seconds"],
+            )
+
+        if transcript is None:
+            raise WikiError(
+                ErrorCode.ASR_UNAVAILABLE,
+                f"Episode '{episode['title']}' has no publisher transcript and no active ASR backend configured.",
+                stage="transcribe",
+                partial_artifacts={
+                    "source_id": source_id,
+                    "show_title": show_title,
+                    "episode_title": episode["title"],
+                    "feed_url": feed_url,
+                    "audio_url": audio_url,
+                    "audio_local_path": str(audio_local_path) if audio_local_path else None,
+                },
+                repair_hints={
+                    "action": "Re-run with `--asr qwen3-asr` (with local ASR running) or import a transcript via `wiki import <path> --kind transcript --source-id "
+                    + source_id
+                    + "`.",
+                    "source_id": source_id,
+                },
+            )
+
+        evidence_md = render_transcript_evidence_md(
+            title=f"{show_title} — {episode['title']}",
+            source_id=source_id,
+            canonical_url=canonical_url,
+            transcript=transcript,
+            extra_meta={
+                "show_title": show_title,
+                "episode_title": episode["title"],
+                "published": episode["pub_date"],
+                "feed_url": feed_url,
+                "audio_url": audio_url,
+            },
+        )
+        warnings.extend(transcript.computed_warnings())
+
+        return CapturePayload(
+            source_id=source_id,
+            kind="transcript",
+            title=f"{show_title} — {episode['title']}",
+            original_url=url,
+            canonical_url=canonical_url,
+            evidence_md=evidence_md,
+            public_safe=True,
+            source_revision=episode["guid"],
+            transcript=transcript,
+            attachments=attachments,
+            metadata={
+                "show_title": show_title,
+                "episode_title": episode["title"],
+                "guid": episode["guid"],
+                "published": episode["pub_date"],
+                "description": episode["description"],
+                "duration_seconds": episode["duration_seconds"],
+                "feed_url": feed_url,
+                "audio_url": audio_url,
+                "asr_backend": transcript.backend,
+                "asr_model": transcript.model,
+            },
+            warnings=warnings,
+        )

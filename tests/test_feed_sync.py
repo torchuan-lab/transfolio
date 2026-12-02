@@ -1,0 +1,667 @@
+"""Offline tests for subscription policy, sync, and scheduler behavior."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import subprocess
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from knowledge_wiki.errors import ErrorCode, WikiError
+from knowledge_wiki.feed_sync import (
+    acquire_sync_lock,
+    _extract_item_date,
+    sync_subscriptions,
+    sync_state_file,
+    inbox_updates_file,
+    parse_time_window,
+    is_within_time_window,
+)
+from knowledge_wiki.feed_scheduler import (
+    MacOSLaunchdScheduler,
+    ScheduleSpec,
+    parse_daily_time,
+    parse_every_interval,
+    resolve_scheduler,
+)
+from knowledge_wiki.feeds import (
+    add_subscription,
+    list_subscriptions,
+    update_subscription_policy,
+)
+from knowledge_wiki.mcp_server import KnowledgeWikiMcpServer
+from knowledge_wiki.vault import init_vault, load_vault
+from knowledge_wiki.auto_digest import configure_auto_digest
+
+
+class TestFeedSync(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.home = self.root / "home"
+        self.home.mkdir()
+        (self.home / ".gitconfig").write_text(
+            "[user]\n name = Tester\n email = test@example.test\n", encoding="utf-8"
+        )
+        self.old_env = dict(os.environ)
+        os.environ["HOME"] = str(self.home)
+        init_vault(self.root / "vault")
+        self.vault = load_vault(self.root / "vault")
+
+    def tearDown(self):
+        os.environ.clear()
+        os.environ.update(self.old_env)
+        self.tmp.cleanup()
+
+    def fetcher(self, url, timeout=25):
+        return b"""<rss><channel><title>Test</title><item><title>Fresh Episode</title><guid>fresh-1</guid><pubDate>Tue, 01 Dec 2026 08:00:00 GMT</pubDate><enclosure url="https://audio.example/fresh.mp3" type="audio/mpeg"/><itunes:duration xmlns:itunes="x">00:40:00</itunes:duration></item></channel></rss>"""
+
+    def add_sub(self, mode="capture"):
+        result = add_subscription(
+            self.vault,
+            url="https://feed.example/rss",
+            name="Test",
+            mode=mode,
+            fetcher=self.fetcher,
+        )
+        return result["subscription"]["sub_id"]
+
+    def test_policy_update_validation(self):
+        sid = self.add_sub()
+        self.assertEqual(
+            update_subscription_policy(self.vault, sid, mode="digest")["mode"], "digest"
+        )
+        for kw in ({"mode": "bad"}, {"auto_since": "2026-13-01"}):
+            with self.assertRaises(WikiError):
+                update_subscription_policy(self.vault, sid, **kw)
+
+    def test_time_windows_entry_guard_backfill_and_ac_guard(self):
+        from datetime import datetime
+
+        normal = parse_time_window("00:00-06:00")
+        overnight = parse_time_window("23:00-06:00")
+        self.assertTrue(is_within_time_window(datetime(2026, 1, 1, 3, 0), normal))
+        self.assertTrue(is_within_time_window(datetime(2026, 1, 1, 23, 30), overnight))
+        self.assertFalse(is_within_time_window(datetime(2026, 1, 1, 12, 0), overnight))
+        with self.assertRaises(WikiError):
+            parse_time_window("06:00-06:00")
+        sid = self.add_sub()
+        outside = sync_subscriptions(
+            self.vault,
+            sub_id=sid,
+            window="00:00-06:00",
+            now_iso="2026-12-02T12:00:00+00:00",
+            capture_fn=lambda *a, **k: self.fail("capture must not run"),
+        )
+        self.assertTrue(outside["skipped_outside_window"])
+        battery = sync_subscriptions(
+            self.vault, sub_id=sid, ac_only=True, power_check_fn=lambda: False
+        )
+        self.assertTrue(battery["skipped_on_battery"])
+
+    def test_backfill_ignores_auto_since_and_window_deadline_stops(self):
+        sid = self.add_sub()
+        update_subscription_policy(
+            self.vault, sid, clear_auto_since=True, mode="capture", backfill_limit=2
+        )
+        # A deterministic deadline crossing before the first item prevents capture.
+        checks = iter([True, False])
+        result_payload = {
+            "ok": True,
+            "sub_id": sid,
+            "name": "Test",
+            "kind": "podcast",
+            "new_items": [
+                {
+                    "source_id": f"episode-{number}",
+                    "title": "Old",
+                    "url": f"https://audio.example/{number}",
+                    "published": "2026-12-01",
+                    "duration_seconds": 2400,
+                }
+                for number in (1, 2)
+            ],
+        }
+        with patch(
+            "knowledge_wiki.feed_sync.check_subscriptions",
+            return_value={"results": [result_payload]},
+        ):
+            result = sync_subscriptions(
+                self.vault,
+                sub_id=sid,
+                window="00:00-06:00",
+                include_backfill=True,
+                now_iso="2026-12-02T02:00:00+00:00",
+                clock_fn=lambda: __import__("datetime").datetime(
+                    2026, 12, 2, 2 if next(checks) else 7
+                ),
+                fetcher=self.fetcher,
+                capture_fn=lambda *a, **k: {
+                    "version": "v1",
+                    "evidence_path": "sources/x/evidence.md",
+                },
+            )
+        self.assertTrue(result["stopped_window_end"], result)
+
+    def test_include_backfill_bypasses_since_and_caps_each_subscription(self):
+        sid = self.add_sub(mode="capture")
+        update_subscription_policy(
+            self.vault, sid, auto_since="2026-12-02", backfill_limit=1
+        )
+        items = [
+            {
+                "source_id": f"old-{number}",
+                "title": f"Old {number}",
+                "url": f"https://example.test/{number}",
+                "published": "2026-11-01",
+                "duration_seconds": 1800,
+            }
+            for number in (1, 2)
+        ]
+        result_payload = {
+            "ok": True,
+            "sub_id": sid,
+            "name": "Test",
+            "kind": "podcast",
+            "new_items": items,
+        }
+        with patch(
+            "knowledge_wiki.feed_sync.check_subscriptions",
+            return_value={"results": [result_payload]},
+        ) as check:
+            result = sync_subscriptions(
+                self.vault, sub_id=sid, include_backfill=True, dry_run=True, limit=0
+            )
+        self.assertEqual(len(result["planned_captures"]), 1)
+        self.assertEqual(check.call_args.kwargs["limit"], 1)
+        self.assertTrue(
+            any(item["reason"] == "backfill_limit" for item in result["skipped"])
+        )
+
+    def test_policy_filters_and_legacy_normalization(self):
+        sid = self.add_sub()
+        update_subscription_policy(
+            self.vault,
+            sid,
+            auto_since="2026-12-02",
+            min_duration_seconds=300,
+            exclude_keywords=["FRESH"],
+        )
+        record = next(s for s in list_subscriptions(self.vault) if s["sub_id"] == sid)
+        self.assertEqual(record["mode"], "capture")
+        self.assertEqual(record["exclude_keywords"], ["FRESH"])
+        self.assertEqual(
+            _extract_item_date("Tue, 01 Dec 2026 08:00:00 GMT"), "2026-12-01"
+        )
+
+    def test_schedule_spec_emits_nighttime_flags(self):
+        from knowledge_wiki.feed_scheduler import _spec
+
+        spec = _spec(
+            self.vault,
+            at="02:00",
+            window="00:00-06:00",
+            include_backfill=True,
+            ac_only=True,
+            prevent_sleep=True,
+            with_digest=True,
+            max_digests=1,
+            digest_backend="codex",
+        )
+        argv = spec.command_argv()
+        for flag in (
+            "--window",
+            "--include-backfill",
+            "--ac-only",
+            "--prevent-sleep",
+            "--with-digest",
+            "--max-digests",
+            "--digest-backend",
+        ):
+            self.assertIn(flag, argv)
+
+    def test_digest_global_switch_daily_quota_and_persisted_pending_source(self):
+        sid = self.add_sub(mode="digest")
+        update_subscription_policy(self.vault, sid, clear_auto_since=True)
+        source = {
+            "source_id": "source-digest",
+            "title": "精读测试",
+            "url": "https://audio.example/digest",
+            "published": "2026-12-01",
+            "duration_seconds": 2400,
+        }
+        check_result = {
+            "ok": True,
+            "sub_id": sid,
+            "name": "Test",
+            "kind": "podcast",
+            "new_items": [source],
+            "items": [{**source, "already_captured": False}],
+        }
+        calls = []
+
+        def capture(vault, url, **kwargs):
+            calls.append(url)
+            version_dir = vault.sources_dir / "source-digest" / "v1"
+            version_dir.mkdir(parents=True, exist_ok=True)
+            (version_dir / "evidence.md").write_text("evidence", encoding="utf-8")
+            vault.source_registry_dir.mkdir(parents=True, exist_ok=True)
+            (vault.source_registry_dir / "source-digest.json").write_text(
+                json.dumps(
+                    {
+                        "source_id": "source-digest",
+                        "current_version": "v1",
+                        "title": "精读测试",
+                    }
+                ),
+                encoding="utf-8",
+            )
+            return {
+                "version": "v1",
+                "evidence_path": "sources/source-digest/v1/evidence.md",
+            }
+
+        digest_calls = []
+
+        def digest_fn(vault, source_id):
+            digest_calls.append(source_id)
+            return {
+                "ok": True,
+                "digest_path": "library/source-digest/v1/digest.md",
+                "quality_metrics": {"retention_ratio": 0.9},
+            }
+
+        configure_auto_digest(self.vault, enabled=False)
+        with patch(
+            "knowledge_wiki.feed_sync.check_subscriptions", return_value={"results": []}
+        ):
+            disabled = sync_subscriptions(
+                self.vault,
+                sub_id=sid,
+                now_iso="2026-12-02T02:00:00+00:00",
+                capture_fn=capture,
+                with_digest=True,
+                digest_fn=digest_fn,
+            )
+        self.assertEqual(digest_calls, [])
+        self.assertEqual(
+            disabled["digest_budget"]["skipped_reason"], "auto_digest_disabled"
+        )
+
+        configure_auto_digest(self.vault, enabled=True, max_digests_per_day=1)
+        with patch(
+            "knowledge_wiki.feed_sync.check_subscriptions",
+            return_value={"results": [check_result]},
+        ):
+            first = sync_subscriptions(
+                self.vault,
+                sub_id=sid,
+                now_iso="2026-12-02T03:00:00+00:00",
+                capture_fn=capture,
+                with_digest=True,
+                digest_fn=digest_fn,
+            )
+        self.assertEqual(len(first["digested"]), 1)
+        self.assertIn(
+            "[[library/source-digest/v1/digest|",
+            Path(first["inbox_report_path"]).read_text(encoding="utf-8"),
+        )
+        captured_result = {
+            "ok": True,
+            "sub_id": sid,
+            "name": "Test",
+            "kind": "podcast",
+            "new_items": [],
+            "items": [{**source, "already_captured": True}],
+        }
+        with patch(
+            "knowledge_wiki.feed_sync.check_subscriptions",
+            return_value={"results": [captured_result]},
+        ):
+            second = sync_subscriptions(
+                self.vault,
+                sub_id=sid,
+                now_iso="2026-12-02T04:00:00+00:00",
+                with_digest=True,
+                digest_fn=digest_fn,
+            )
+        self.assertEqual(len(calls), 1)
+        self.assertTrue(
+            any(
+                item["reason"] == "budget_daily_digests"
+                for item in second["digest_skipped"]
+            )
+        )
+
+    def test_dry_run_no_state_or_inbox_and_budget_filter(self):
+        sid = self.add_sub()
+        result = sync_subscriptions(
+            self.vault,
+            sub_id=sid,
+            dry_run=True,
+            fetcher=self.fetcher,
+            now_iso="2026-12-02T10:00:00+00:00",
+        )
+        self.assertTrue(result["dry_run"])
+        self.assertFalse(sync_state_file(self.vault).exists())
+        self.assertFalse(inbox_updates_file(self.vault).exists())
+        self.assertEqual(result["planned_captures"], [])
+        update_subscription_policy(
+            self.vault, sid, min_duration_seconds=0, clear_auto_since=True
+        )
+        result = sync_subscriptions(
+            self.vault, sub_id=sid, dry_run=True, fetcher=self.fetcher, max_items=0
+        )
+        self.assertTrue(
+            any(x["reason"] == "budget_max_items" for x in result["skipped"])
+        )
+
+    def test_lock_contention(self):
+        from knowledge_wiki.feed_sync import sync_lock_file
+
+        with acquire_sync_lock(sync_lock_file(self.vault)) as acquired:
+            self.assertTrue(acquired)
+            result = sync_subscriptions(self.vault, dry_run=False)
+            self.assertTrue(result["skipped_locked"])
+
+    def test_failure_ledger_backoff_exhaustion_and_manual_retry(self):
+        from datetime import datetime, timedelta, timezone
+
+        sid = self.add_sub()
+        update_subscription_policy(
+            self.vault, sid, clear_auto_since=True, min_duration_seconds=0
+        )
+        calls = {"count": 0}
+
+        def fail(vault, url, **kwargs):
+            calls["count"] += 1
+            raise RuntimeError("offline capture failure")
+
+        base = datetime(2026, 12, 2, 10, tzinfo=timezone.utc)
+        first = sync_subscriptions(
+            self.vault,
+            sub_id=sid,
+            fetcher=self.fetcher,
+            capture_fn=fail,
+            now_iso=base.isoformat(),
+        )
+        self.assertEqual(first["failed"][0]["attempts"], 1)
+        entry = next(
+            iter(
+                json.loads(sync_state_file(self.vault).read_text())["retries"].values()
+            )
+        )
+        self.assertEqual(entry["last_error_code"], "CAPTURE_FAILED")
+        waiting = sync_subscriptions(
+            self.vault,
+            sub_id=sid,
+            fetcher=self.fetcher,
+            capture_fn=fail,
+            now_iso=(base + timedelta(seconds=20)).isoformat(),
+        )
+        self.assertTrue(any(x["reason"] == "retry_backoff" for x in waiting["skipped"]))
+        sync_subscriptions(
+            self.vault,
+            sub_id=sid,
+            fetcher=self.fetcher,
+            capture_fn=fail,
+            now_iso=(base + timedelta(seconds=1801)).isoformat(),
+        )
+        exhausted = sync_subscriptions(
+            self.vault,
+            sub_id=sid,
+            fetcher=self.fetcher,
+            capture_fn=fail,
+            now_iso=(base + timedelta(seconds=9002)).isoformat(),
+        )
+        self.assertEqual(exhausted["failed"][0]["attempts"], 3)
+        entry = next(
+            iter(
+                json.loads(sync_state_file(self.vault).read_text())["retries"].values()
+            )
+        )
+        self.assertTrue(entry["exhausted"])
+        retry = sync_subscriptions(
+            self.vault,
+            sub_id=sid,
+            fetcher=self.fetcher,
+            capture_fn=lambda vault, url, **kw: {
+                "version": "v1",
+                "evidence_path": "sources/x/v1/evidence.md",
+            },
+            retry_failed=True,
+            now_iso=(base + timedelta(seconds=11000)).isoformat(),
+        )
+        self.assertEqual(len(retry["captured"]), 1)
+        self.assertTrue(inbox_updates_file(self.vault).is_file())
+        self.assertIn(
+            "[[sources/x/v1/evidence.md|Fresh Episode]]",
+            inbox_updates_file(self.vault).read_text(),
+        )
+
+    def test_launchd_artifact_and_unsupported_backends(self):
+        spec = ScheduleSpec(
+            self.vault.root,
+            "test",
+            21600,
+            None,
+            3,
+            180,
+            "auto",
+            "python",
+            "src",
+            self.root / "sync.log",
+            "00:00-06:00",
+            True,
+            True,
+            True,
+            True,
+            1,
+            "codex",
+        )
+        artifact = self.root / "artifacts"
+        scheduler = MacOSLaunchdScheduler()
+        status = scheduler.install(self.vault, spec, load=False, artifact_dir=artifact)
+        path = Path(status["artifact_path"])
+        self.assertIn(b"plist", path.read_bytes())
+        self.assertTrue(status["installed"])
+        self.assertIn("wake_hint", status)
+        plist_text = path.read_text(encoding="utf-8")
+        for flag in (
+            "--window",
+            "--include-backfill",
+            "--ac-only",
+            "--prevent-sleep",
+            "--with-digest",
+            "--max-digests",
+            "--digest-backend",
+        ):
+            self.assertIn(flag, plist_text)
+        scheduler.uninstall(self.vault, unload=False, artifact_dir=artifact)
+        self.assertFalse(path.exists())
+        daily_spec = ScheduleSpec(
+            self.vault.root,
+            "knowledge-wiki-feed-sync-a1b2c3d4",
+            None,
+            (7, 30),
+            3,
+            180,
+            "auto",
+            "python",
+            "src",
+            self.root / "sync.log",
+        )
+        for system, needle in (("Linux", "systemd"), ("Windows", "schtasks")):
+            adapter = resolve_scheduler(system)
+            self.assertFalse(adapter.status(self.vault)["supported"])
+            with self.assertRaises(WikiError) as ctx:
+                adapter.install(self.vault, spec)
+            self.assertEqual(ctx.exception.error_code, ErrorCode.ADAPTER_UNSUPPORTED)
+            self.assertIn(needle, ctx.exception.repair_hints["manual_hint"])
+            for flag in (
+                "--window",
+                "--include-backfill",
+                "--ac-only",
+                "--prevent-sleep",
+                "--with-digest",
+                "--max-digests",
+                "--digest-backend",
+            ):
+                self.assertIn(flag, ctx.exception.repair_hints["manual_hint"])
+            with self.assertRaises(WikiError) as daily_ctx:
+                adapter.install(self.vault, daily_spec)
+            daily_hint = daily_ctx.exception.repair_hints["manual_hint"]
+            self.assertIn(
+                (
+                    "OnCalendar=*-*-* 07:30:00"
+                    if system == "Linux"
+                    else "/SC DAILY /ST 07:30"
+                ),
+                daily_hint,
+            )
+
+    def test_mcp_digest_config_and_schedule_tools(self):
+        server = KnowledgeWikiMcpServer(default_vault=self.vault.root)
+        read = server.call_tool("wiki_feed_digest_config", {})
+        self.assertFalse(json.loads(read["content"][0]["text"])["data"]["enabled"])
+        changed = server.call_tool(
+            "wiki_feed_digest_config", {"enabled": True, "max_digests_per_day": 2}
+        )
+        self.assertTrue(json.loads(changed["content"][0]["text"])["data"]["enabled"])
+        status = server.call_tool("wiki_feed_schedule", {"action": "status"})
+        self.assertIn("sync_status", json.loads(status["content"][0]["text"])["data"])
+        artifact = self.root / "mcp-schedule.plist"
+        with patch.object(MacOSLaunchdScheduler, "_path", return_value=artifact):
+            installed = server.call_tool(
+                "wiki_feed_schedule",
+                {
+                    "action": "install",
+                    "at": "02:00",
+                    "window": "00:00-06:00",
+                    "with_digest": True,
+                    "load": False,
+                },
+            )
+        payload = json.loads(installed["content"][0]["text"])
+        self.assertFalse(payload.get("isError", False))
+        self.assertTrue(artifact.is_file())
+        self.assertIn("--with-digest", artifact.read_text(encoding="utf-8"))
+
+    def test_two_wave_ordering_asr_budget_and_wiki_readonly_invariant(self):
+        sid = self.add_sub()
+        sub = next(
+            item for item in list_subscriptions(self.vault) if item["sub_id"] == sid
+        )
+        items = [
+            {
+                "source_id": "wave1",
+                "title": "Publisher transcript",
+                "url": "https://example.test/1",
+                "duration_seconds": 600,
+                "has_publisher_transcript": True,
+            },
+            {
+                "source_id": "wave2",
+                "title": "Needs ASR",
+                "url": "https://example.test/2",
+                "duration_seconds": 600,
+                "has_publisher_transcript": False,
+            },
+            {
+                "source_id": "too-long",
+                "title": "Over budget",
+                "url": "https://example.test/3",
+                "duration_seconds": 3600,
+                "has_publisher_transcript": False,
+            },
+        ]
+        check_result = {
+            "results": [
+                {
+                    "ok": True,
+                    "sub_id": sid,
+                    "name": sub["name"],
+                    "kind": "podcast_rss",
+                    "new_items": items,
+                }
+            ]
+        }
+        head_before = subprocess.check_output(
+            ["git", "-C", str(self.vault.root), "rev-parse", "HEAD"], text=True
+        ).strip()
+        wiki_root = self.vault.root / "wiki"
+
+        def wiki_snapshot():
+            if not wiki_root.exists():
+                return {}
+            return {
+                str(path.relative_to(wiki_root)): hashlib.sha256(
+                    path.read_bytes()
+                ).hexdigest()
+                for path in wiki_root.rglob("*")
+                if path.is_file()
+            }
+
+        wiki_before = wiki_snapshot()
+        captured_order = []
+
+        def capture(vault, url, **kwargs):
+            source_id = next(item["source_id"] for item in items if item["url"] == url)
+            captured_order.append(source_id)
+            return {
+                "version": "v1",
+                "evidence_path": f"sources/{source_id}/evidence.md",
+            }
+
+        with patch(
+            "knowledge_wiki.feed_sync.check_subscriptions", return_value=check_result
+        ) as check_mock:
+            result = sync_subscriptions(
+                self.vault,
+                sub_id=sid,
+                max_items=5,
+                max_asr_minutes=30,
+                capture_fn=capture,
+                now_iso="2026-12-02T10:00:00+00:00",
+            )
+        self.assertEqual(check_mock.call_count, 1)
+        self.assertEqual(captured_order, ["wave1", "wave2"])
+        budget_skip = next(
+            item for item in result["skipped"] if item["source_id"] == "too-long"
+        )
+        self.assertEqual(budget_skip["reason"], "budget_max_asr_minutes")
+        self.assertEqual(
+            subprocess.check_output(
+                ["git", "-C", str(self.vault.root), "rev-parse", "HEAD"], text=True
+            ).strip(),
+            head_before,
+        )
+        self.assertEqual(wiki_snapshot(), wiki_before)
+
+    def test_parse_helpers(self):
+        self.assertEqual(parse_every_interval("30m"), 1800)
+        self.assertEqual(parse_daily_time("07:30"), (7, 30))
+        with self.assertRaises(WikiError):
+            parse_every_interval("1m")
+
+    def test_mcp_dry_run_roundtrip(self):
+        server = KnowledgeWikiMcpServer(
+            default_vault=self.vault.root, fetcher=self.fetcher
+        )
+        sid = self.add_sub()
+        response = server.call_tool(
+            "wiki_feed_policy", {"sub_id": sid, "mode": "capture"}
+        )
+        self.assertFalse(response["isError"])
+        response = server.call_tool("wiki_feed_sync", {"sub_id": sid, "dry_run": True})
+        self.assertFalse(response["isError"])
+        response = server.call_tool("wiki_feed_schedule_status", {})
+        self.assertFalse(response["isError"])
+
+
+if __name__ == "__main__":
+    unittest.main()

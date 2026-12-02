@@ -1,0 +1,29 @@
+{
+  "task_id": "t5_dream_limit",
+  "contract_version": "1.0",
+  "description": "Revise the published topic using the replication, preserving original evidence and stating the new boundary.",
+  "fixtures": [
+    "fixtures/paper_quantization_v1.md",
+    "fixtures/podcast_quantization_v1.vtt",
+    "fixtures/challenge_batch_size_v1.md"
+  ],
+  "artifacts": {
+    "candidate": "candidate_dream_limit_v1.md",
+    "summary": "summary_dream_limit_v1.md"
+  },
+  "hard_gates": {
+    "dream_status": "revision_needed",
+    "seal_pass": true,
+    "publish_pass": true,
+    "third_source_cited": true
+  },
+  "baseline": {
+    "topic_id": "local-quantization",
+    "title": "本地推理量化",
+    "artifacts": {
+      "candidate": "candidate_ingest_v1.md",
+      "summary": "summary_ingest_v1.md"
+    }
+  },
+  "challenge_citation_line": 8
+}

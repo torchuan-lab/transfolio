@@ -1,0 +1,399 @@
+"""Tests for zero-dependency local MCP stdio server, installer MCP wiring, and fast-fail DNS diagnostics."""
+
+from __future__ import annotations
+
+import io
+import json
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from urllib.error import URLError
+
+from knowledge_wiki.adapters.arxiv import ArxivAdapter
+from knowledge_wiki.adapters.base import is_network_restricted_error
+from knowledge_wiki.adapters.rss_podcast import RssPodcastAdapter
+from knowledge_wiki.errors import ErrorCode, WikiError
+from knowledge_wiki.installer import (
+    build_agent_launch_plan,
+    install_wiki_shim,
+    register_mcp_servers,
+    run_doctor,
+    unregister_mcp_servers,
+)
+from knowledge_wiki.mcp_server import KnowledgeWikiMcpServer, serve_stdio
+from knowledge_wiki.proposals import create_revert_proposal, list_proposals, prepare_ingest, review_proposal, seal_proposal
+from knowledge_wiki.publish import publish_proposal
+from knowledge_wiki.query import vault_status
+from knowledge_wiki.vault import init_vault, load_vault
+
+PKG_ROOT = Path(__file__).resolve().parents[1]
+SAMPLE_ABS_HTML = """<!doctype html>
+<html><head>
+<meta name="citation_title" content="Local MCP Capture Paper" />
+<meta name="citation_author" content="Ada Lovelace" />
+<meta name="citation_date" content="2026/01/15" />
+<meta name="citation_online_date" content="2026/01/16" />
+<meta name="citation_arxiv_id" content="2601.12345" />
+<meta name="citation_pdf_url" content="https://arxiv.org/pdf/2601.12345.pdf" />
+<meta name="citation_abstract" content="A paper proving local MCP capture eliminates offline sandbox failures." />
+</head><body>(cs.AI)</body></html>
+"""
+
+
+class TestMcpAndNetworkDiagnostics(unittest.TestCase):
+    def _git_env(self, home: Path) -> dict[str, str]:
+        home.mkdir(parents=True, exist_ok=True)
+        cfg = home / ".gitconfig"
+        cfg.write_text("[user]\n\tname = MCP Tester\n\temail = mcp@example.test\n", encoding="utf-8")
+        env = dict(os.environ)
+        env["HOME"] = str(home)
+        env["CODEX_HOME"] = str(home / ".codex")
+        env["GIT_CONFIG_GLOBAL"] = str(cfg)
+        env["GIT_CONFIG_NOSYSTEM"] = "1"
+        env["PYTHONPATH"] = str(PKG_ROOT / "src")
+        env.pop("KW_VAULT", None)
+        return env
+
+    def _init_temp_vault(self, root: Path) -> Path:
+        home = root / "home"
+        env = self._git_env(home)
+        vault_dir = root / "vault"
+        old_env = dict(os.environ)
+        try:
+            os.environ.update(env)
+            init_vault(vault_dir, attachments_dir=root / "attachments")
+        finally:
+            os.environ.clear()
+            os.environ.update(old_env)
+        return vault_dir
+
+    def test_network_restricted_detection_on_arxiv_and_rss(self) -> None:
+        dns_err = URLError(socket.gaierror(8, "nodename nor servname provided, or not known"))
+        self.assertTrue(is_network_restricted_error(dns_err))
+        self.assertFalse(is_network_restricted_error(RuntimeError("HTTP 404 Not Found")))
+
+        def offline_fetcher(_url: str, _timeout: int) -> bytes:
+            raise URLError(socket.gaierror(8, "nodename nor servname provided, or not known"))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            attach = Path(tmp) / "attachments"
+            with self.assertRaises(WikiError) as ctx_arxiv:
+                ArxivAdapter().capture(
+                    "https://arxiv.org/abs/2505.17612",
+                    attachments_dir=attach,
+                    fetcher=offline_fetcher,
+                )
+            self.assertEqual(ctx_arxiv.exception.error_code, ErrorCode.FETCH_FAILED)
+            self.assertTrue(ctx_arxiv.exception.repair_hints.get("network_restricted"))
+            self.assertTrue(ctx_arxiv.exception.repair_hints.get("recommended_actions"))
+
+            with self.assertRaises(WikiError) as ctx_rss:
+                RssPodcastAdapter().capture(
+                    "https://example.com/podcast/rss.xml",
+                    attachments_dir=attach,
+                    fetcher=offline_fetcher,
+                )
+            self.assertEqual(ctx_rss.exception.error_code, ErrorCode.FETCH_FAILED)
+            self.assertTrue(ctx_rss.exception.repair_hints.get("network_restricted"))
+
+    def test_mcp_stdio_ndjson_and_lsp_framing_with_capture_and_query(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            vault_dir = self._init_temp_vault(root)
+
+            def fake_fetcher(url: str, _timeout: int) -> bytes:
+                if "export.arxiv.org" in url:
+                    raise RuntimeError("HTTP 403 Forbidden")
+                if "/abs/" in url:
+                    return SAMPLE_ABS_HTML.encode("utf-8")
+                raise RuntimeError("HTML not available")
+
+            # 1) Newline-delimited JSON (standard MCP stdio framing)
+            requests = [
+                {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26"}},
+                {"jsonrpc": "2.0", "method": "notifications/initialized"},
+                {"jsonrpc": "2.0", "id": 2, "method": "ping"},
+                {"jsonrpc": "2.0", "id": 3, "method": "tools/list"},
+                {
+                    "jsonrpc": "2.0",
+                    "id": 4,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "wiki_capture",
+                        "arguments": {
+                            "url": "https://arxiv.org/abs/2601.12345",
+                            "vault": str(vault_dir),
+                        },
+                    },
+                },
+                {
+                    "jsonrpc": "2.0",
+                    "id": 5,
+                    "method": "tools/call",
+                    "params": {"name": "wiki_sources", "arguments": {"vault": str(vault_dir)}},
+                },
+                {
+                    "jsonrpc": "2.0",
+                    "id": 6,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "wiki_read_evidence",
+                        "arguments": {
+                            "source_id": "arxiv-2601.12345",
+                            "start_line": 1,
+                            "max_lines": 5,
+                            "vault": str(vault_dir),
+                        },
+                    },
+                },
+                {
+                    "jsonrpc": "2.0",
+                    "id": 7,
+                    "method": "tools/call",
+                    "params": {"name": "wiki_show", "arguments": {"topic": "missing-topic", "vault": str(vault_dir)}},
+                },
+            ]
+            in_buf = io.BytesIO(("\n".join(json.dumps(r) for r in requests) + "\n").encode("utf-8"))
+            out_buf = io.BytesIO()
+            rc = serve_stdio(default_vault=vault_dir, in_stream=in_buf, out_stream=out_buf, fetcher=fake_fetcher)
+            self.assertEqual(rc, 0)
+
+            responses = [json.loads(line) for line in out_buf.getvalue().decode("utf-8").splitlines() if line.strip()]
+            self.assertEqual([r["id"] for r in responses], [1, 2, 3, 4, 5, 6, 7])
+            self.assertEqual(responses[0]["result"]["protocolVersion"], "2025-03-26")
+            self.assertEqual(responses[0]["result"]["serverInfo"]["name"], "knowledge-wiki")
+            tool_names = {t["name"] for t in responses[2]["result"]["tools"]}
+            self.assertIn("wiki_capture", tool_names)
+            self.assertIn("wiki_read_evidence", tool_names)
+            self.assertIn("wiki_validate_digest", tool_names)
+
+            cap_res = responses[3]["result"]
+            self.assertFalse(cap_res["isError"])
+            cap_payload = json.loads(cap_res["content"][0]["text"])
+            self.assertTrue(cap_payload["ok"])
+            self.assertEqual(cap_payload["data"]["source_id"], "arxiv-2601.12345")
+
+            src_payload = json.loads(responses[4]["result"]["content"][0]["text"])
+            self.assertEqual(src_payload["data"]["count"], 1)
+
+            ev_res = responses[5]["result"]
+            self.assertFalse(ev_res["isError"])
+            ev_payload = json.loads(ev_res["content"][0]["text"])
+            self.assertTrue(ev_payload["ok"])
+            self.assertEqual(ev_payload["data"]["start_line"], 1)
+            self.assertEqual(ev_payload["data"]["end_line"], 5)
+            self.assertTrue(ev_payload["data"]["has_more"])
+            self.assertEqual(ev_payload["data"]["next_start_line"], 6)
+            self.assertIn("1: ---", ev_payload["data"]["numbered_content"])
+
+            err_res = responses[6]["result"]
+            self.assertTrue(err_res["isError"])
+            err_payload = json.loads(err_res["content"][0]["text"])
+            self.assertFalse(err_payload["ok"])
+
+            # Verify CLI `wiki evidence` pagination too.
+            env = self._git_env(root / "home")
+            cli_ev = subprocess.run(
+                [sys.executable, "-m", "knowledge_wiki", "--vault", str(vault_dir), "evidence", "arxiv-2601.12345", "--start-line", "6", "--max-lines", "50"],
+                capture_output=True,
+                text=True,
+                env=env,
+                timeout=20,
+            )
+            self.assertEqual(cli_ev.returncode, 0, cli_ev.stderr)
+            cli_ev_data = json.loads(cli_ev.stdout)["data"]
+            self.assertEqual(cli_ev_data["start_line"], 6)
+            self.assertIn("Local MCP Capture Paper", cli_ev_data["content"])
+
+            # 2) Content-Length framing compatibility
+            msg = json.dumps({"jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": {"name": "wiki_topics", "arguments": {}}}).encode("utf-8")
+            lsp_in = io.BytesIO(f"Content-Length: {len(msg)}\r\n\r\n".encode("ascii") + msg)
+            lsp_out = io.BytesIO()
+            rc2 = serve_stdio(default_vault=vault_dir, in_stream=lsp_in, out_stream=lsp_out)
+            self.assertEqual(rc2, 0)
+            raw_lsp = lsp_out.getvalue().decode("utf-8")
+            self.assertTrue(raw_lsp.startswith("Content-Length:"))
+            body = json.loads(raw_lsp.split("\r\n\r\n", 1)[1])
+            self.assertEqual(body["id"], 9)
+            self.assertEqual(json.loads(body["result"]["content"][0]["text"])["data"]["count"], 0)
+
+    def test_wiki_mcp_cli_subprocess_handshake(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            vault_dir = self._init_temp_vault(root)
+            env = self._git_env(root / "home")
+            stdin_data = (
+                json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2024-11-05"}})
+                + "\n"
+                + json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "wiki_topics", "arguments": {"vault": str(vault_dir)}}})
+                + "\n"
+            )
+            proc = subprocess.run(
+                [sys.executable, "-m", "knowledge_wiki", "mcp"],
+                input=stdin_data,
+                capture_output=True,
+                text=True,
+                env=env,
+                timeout=20,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            lines = [json.loads(l) for l in proc.stdout.splitlines() if l.strip()]
+            self.assertEqual(len(lines), 2)
+            self.assertEqual(lines[0]["result"]["serverInfo"]["name"], "knowledge-wiki")
+            self.assertEqual(json.loads(lines[1]["result"]["content"][0]["text"])["data"]["count"], 0)
+
+    def test_mcp_registration_and_clean_uninstall_in_isolated_home(self) -> None:
+        if not shutil.which("codex"):
+            self.skipTest("codex CLI not installed in this environment")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fake_home = root / "home"
+            fake_home.mkdir()
+            bin_dir = fake_home / ".local" / "bin"
+            shim = install_wiki_shim(bin_dir=bin_dir)
+
+            reg = register_mcp_servers(["codex"], home_dir=fake_home, wiki_bin=Path(shim["path"]))
+            self.assertEqual(reg["registered"], ["codex"])
+            self.assertEqual(reg["errors"], [])
+
+            doc = run_doctor(home_dir=fake_home, bin_dir=bin_dir)
+            codex_info = next(c for c in doc["mcp_clients"] if c["id"] == "codex")
+            self.assertTrue(codex_info["registered"])
+            self.assertTrue(codex_info["managed"])
+
+            rem = unregister_mcp_servers(home_dir=fake_home)
+            self.assertEqual(rem["removed_mcp"], ["codex"])
+
+            # Non-managed user MCP entry named knowledge-wiki must be preserved.
+            (fake_home / ".codex" / "config.toml").write_text(
+                '[mcp_servers.knowledge-wiki]\ncommand = "/usr/bin/custom-server"\nargs = ["--serve"]\n',
+                encoding="utf-8",
+            )
+            reg2 = register_mcp_servers(["codex"], home_dir=fake_home, wiki_bin=Path(shim["path"]))
+            self.assertEqual(reg2["registered"], [])
+            self.assertEqual(len(reg2["skipped"]), 1)
+            rem2 = unregister_mcp_servers(home_dir=fake_home)
+            self.assertEqual(rem2["removed_mcp"], [])
+            self.assertEqual(rem2["preserved_mcp"], ["codex"])
+
+    def test_proposals_status_review_card_and_agent_launcher(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            vault_dir = self._init_temp_vault(root)
+            env = self._git_env(root / "home")
+            old_env = dict(os.environ)
+            try:
+                os.environ.update(env)
+                vault = load_vault(vault_dir)
+
+                # Import a local note and seal a proposal to inspect review_card, proposals, and status.
+                src_file = root / "paper.md"
+                src_file.write_text(
+                    "Distilling agent trajectories into a 7B model improves retrieval accuracy by 9.4 percentage points.\n",
+                    encoding="utf-8",
+                )
+                imp = subprocess.run(
+                    [sys.executable, "-m", "knowledge_wiki", "--vault", str(vault_dir), "import", str(src_file), "--kind", "paper", "--source-id", "paper-a"],
+                    capture_output=True, text=True, env=env, timeout=20,
+                )
+                self.assertEqual(imp.returncode, 0, imp.stderr)
+                ver = json.loads(imp.stdout)["data"]["version"]
+
+                prep = prepare_ingest(vault, "agent-distill", ["paper-a"], title="Agent 蒸馏")
+                cand = vault_dir / "library" / "cand.md"
+                summ = vault_dir / "library" / "summ.md"
+                cand.parent.mkdir(parents=True, exist_ok=True)
+                cand.write_text(
+                    "---\ntitle: Agent 蒸馏\nsummary: 小模型蒸馏提升检索准确率\ntags: [agent]\n---\n\n"
+                    "轨迹蒸馏使 7B 模型检索准确率提升 9.4 个百分点 [S1]。\n\n"
+                    "## 来源与引文\n\n"
+                    f'- [S1] `paper-a` (`{ver}`): "Distilling agent trajectories into a 7B model improves retrieval accuracy by 9.4 percentage points."\n',
+                    encoding="utf-8",
+                )
+                summ.write_text("首次入库 Agent 蒸馏主题，包含 7B 模型检索提升结论。\n", encoding="utf-8")
+
+                sealed = seal_proposal(vault, prep["run_id"], cand, summ)
+                card = sealed["review_card"]
+                self.assertEqual(card["title"], "Agent 蒸馏")
+                self.assertEqual(card["operation"], "ingest")
+                self.assertTrue(card["is_new_topic"])
+                self.assertEqual(card["citation_count"], 1)
+                self.assertEqual([a["action"] for a in card["actions"]], ["approve", "amend", "reject"])
+
+                # Pending list and vault status via both Python API and MCP server.
+                pending = list_proposals(vault, status="pending")
+                self.assertEqual(len(pending), 1)
+                self.assertEqual(pending[0]["proposal_id"], sealed["proposal_id"])
+
+                st = vault_status(vault)
+                self.assertEqual(st["sources_count"], 1)
+                self.assertEqual(st["topics_count"], 0)
+                self.assertEqual(st["pending_proposals_count"], 1)
+
+                mcp = KnowledgeWikiMcpServer(default_vault=vault_dir)
+                mcp_props = json.loads(mcp.call_tool("wiki_proposals", {"status": "pending"})["content"][0]["text"])
+                self.assertEqual(mcp_props["data"]["count"], 1)
+                mcp_st = json.loads(mcp.call_tool("wiki_status", {})["content"][0]["text"])
+                self.assertEqual(mcp_st["data"]["pending_proposals_count"], 1)
+
+                # Publish then create revert proposal and verify high-risk delete_page card.
+                pub = publish_proposal(vault, sealed["proposal_id"], 1, sealed["seal_sha256"])
+                rev = create_revert_proposal(vault, pub["git_head"], reason="Verify revert card")
+                rev_card = rev["review_card"]
+                self.assertEqual(rev_card["operation"], "revert")
+                self.assertEqual(rev_card["revert_action"], "delete_page")
+                self.assertTrue(any("删除" in w for w in rev_card["warnings"]))
+                self.assertEqual([a["action"] for a in rev_card["actions"]], ["approve", "reject"])
+
+                rev_check = review_proposal(vault, rev["proposal_id"], revision=1)
+                self.assertEqual(rev_check["review_card"]["proposal_id"], rev["proposal_id"])
+
+                # Verify `wiki agent` launch plan for both Codex and Claude Code.
+                bin_dir = root / "bin"
+                shim = install_wiki_shim(bin_dir=bin_dir)
+                codex_plan = build_agent_launch_plan(
+                    vault_path=vault_dir,
+                    tool="codex",
+                    home_dir=root / "home",
+                    bin_dir=bin_dir,
+                    which_fn=lambda name: f"/usr/local/bin/{name}",
+                )
+                self.assertEqual(codex_plan["tool"], "codex")
+                self.assertEqual(codex_plan["mcp_command"][0], str(Path(shim["path"]).resolve()))
+                self.assertIn("--vault", codex_plan["mcp_command"])
+                self.assertEqual(codex_plan["mcp_command"][-1], "mcp")
+                self.assertEqual(codex_plan["env_overrides"]["KW_VAULT"], str(vault_dir.resolve()))
+
+                claude_plan = build_agent_launch_plan(
+                    vault_path=vault_dir,
+                    tool="claude",
+                    home_dir=root / "home",
+                    bin_dir=bin_dir,
+                    which_fn=lambda name: f"/usr/local/bin/{name}",
+                )
+                self.assertEqual(claude_plan["tool"], "claude")
+                self.assertIn("--mcp-config", claude_plan["argv"])
+                cfg_json = json.loads(claude_plan["argv"][claude_plan["argv"].index("--mcp-config") + 1])
+                self.assertIn("knowledge-wiki", cfg_json["mcpServers"])
+
+                # Verify CLI `wiki agent --dry-run` via shim sets KW_WIKI_BIN cleanly.
+                dry = subprocess.run(
+                    [str(shim["path"]), "--vault", str(vault_dir), "agent", "--tool", "codex", "--dry-run"],
+                    capture_output=True, text=True, env=env, timeout=20,
+                )
+                if shutil.which("codex"):
+                    self.assertEqual(dry.returncode, 0, dry.stderr)
+                    dry_data = json.loads(dry.stdout)["data"]
+                    self.assertEqual(dry_data["mcp_command"][0], str(Path(shim["path"]).resolve()))
+            finally:
+                os.environ.clear()
+                os.environ.update(old_env)
+
+
+if __name__ == "__main__":
+    unittest.main()

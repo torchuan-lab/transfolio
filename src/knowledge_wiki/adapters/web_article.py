@@ -1,0 +1,396 @@
+"""General web article (and direct web PDF) capture adapter (managed `trafilatura` + pure-stdlib fallback)."""
+
+from __future__ import annotations
+
+import html
+import json
+import re
+from html.parser import HTMLParser
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlparse
+from urllib.request import Request, urlopen
+
+from ..asr import ASRAdapter
+from ..errors import ErrorCode, WikiError
+from ..vault import sha256_bytes
+from .base import CapturePayload, HttpFetcher, enrich_network_repair_hints
+from .pdf import extract_pdf_bytes, render_pdf_evidence_md
+
+_HTML_HINT_RE = re.compile(r"<(?:!doctype|html|head|body|article|main|div|p)\b", re.IGNORECASE)
+
+
+def _slugify(value: str, *, max_len: int = 24) -> str:
+    slug = re.sub(r"[^a-z0-9]+", "-", value.lower()).strip("-")
+    return slug[:max_len] or "page"
+
+
+def default_http_get(url: str, timeout: int = 30) -> bytes:
+    """HTTP GET with explicit User-Agent and timeout."""
+    req = Request(
+        url,
+        headers={
+            "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0 Safari/537.36",
+            "Accept": "text/html,application/xhtml+xml,text/markdown,text/plain,application/pdf;q=0.9,*/*;q=0.8",
+        },
+    )
+    with urlopen(req, timeout=timeout) as resp:  # noqa: S310 - user-provided public URL
+        return resp.read()
+
+
+class _WebArticleHtmlParser(HTMLParser):
+    """Pure-stdlib HTML-to-Markdown article extractor (fallback when trafilatura is unavailable)."""
+
+    _SKIP_TAGS = {"script", "style", "nav", "header", "footer", "aside", "form", "svg", "noscript", "iframe", "button"}
+    _HEADING_MAP = {"h1": "##", "h2": "##", "h3": "###", "h4": "####", "h5": "####", "h6": "####"}
+    _BLOCK_TAGS = {"p", "li", "blockquote", "pre", "figcaption"}
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.meta: dict[str, str] = {}
+        self.canonical: str = ""
+        self.page_title: str = ""
+        self._in_title = False
+        self._skip_depth = 0
+        self._article_depth = 0
+        self._main_depth = 0
+        self._active_tag: str | None = None
+        self._buf: list[str] = []
+        self.article_blocks: list[str] = []
+        self.main_blocks: list[str] = []
+        self.body_blocks: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        t = tag.lower()
+        amap = {k.lower(): (v or "").strip() for k, v in attrs}
+        if t == "meta":
+            key = (amap.get("property") or amap.get("name") or "").lower()
+            content = amap.get("content", "")
+            if key and content:
+                self.meta.setdefault(key, content)
+            return
+        if t == "link" and amap.get("rel", "").lower() == "canonical" and amap.get("href"):
+            self.canonical = amap["href"]
+            return
+        if t == "title":
+            self._in_title = True
+            return
+        if t in self._SKIP_TAGS:
+            self._skip_depth += 1
+            return
+        if self._skip_depth > 0:
+            return
+        if t == "article":
+            self._article_depth += 1
+        elif t == "main":
+            self._main_depth += 1
+        if t in self._HEADING_MAP or t in self._BLOCK_TAGS:
+            self._flush()
+            self._active_tag = t
+
+    def handle_endtag(self, tag: str) -> None:
+        t = tag.lower()
+        if t == "title":
+            self._in_title = False
+            return
+        if t in self._SKIP_TAGS:
+            self._skip_depth = max(0, self._skip_depth - 1)
+            return
+        if self._skip_depth > 0:
+            return
+        if t == self._active_tag:
+            self._flush()
+            self._active_tag = None
+        if t == "article":
+            self._article_depth = max(0, self._article_depth - 1)
+        elif t == "main":
+            self._main_depth = max(0, self._main_depth - 1)
+
+    def handle_data(self, data: str) -> None:
+        if self._in_title:
+            self.page_title += data
+            return
+        if self._skip_depth > 0 or self._active_tag is None:
+            return
+        self._buf.append(data)
+
+    def _flush(self) -> None:
+        if not self._active_tag or not self._buf:
+            self._buf.clear()
+            return
+        raw = html.unescape("".join(self._buf))
+        self._buf.clear()
+        if self._active_tag == "pre":
+            code = raw.strip("\n")
+            if not code.strip():
+                return
+            rendered = f"```\n{code}\n```"
+        else:
+            text = " ".join(raw.split()).strip()
+            if not text:
+                return
+            if self._active_tag in self._HEADING_MAP:
+                rendered = f"{self._HEADING_MAP[self._active_tag]} {text}"
+            elif self._active_tag == "li":
+                rendered = f"- {text}"
+            elif self._active_tag == "blockquote":
+                rendered = f"> {text}"
+            else:
+                rendered = text
+
+        self.body_blocks.append(rendered)
+        if self._main_depth > 0:
+            self.main_blocks.append(rendered)
+        if self._article_depth > 0:
+            self.article_blocks.append(rendered)
+
+
+def extract_web_article_html(raw_html: str, *, fallback_url: str, use_managed_libs: bool = True) -> dict[str, Any]:
+    """Extract clean title, metadata, and Markdown body from HTML (trafilatura with stdlib fallback)."""
+    # Always parse lightweight HTML metadata via stdlib so canonical/og:title are reliable.
+    parser = _WebArticleHtmlParser()
+    parser.feed(raw_html)
+    parser._flush()
+
+    title = (
+        parser.meta.get("citation_title")
+        or parser.meta.get("og:title")
+        or parser.meta.get("twitter:title")
+        or " ".join(parser.page_title.split()).strip()
+        or urlparse(fallback_url).netloc
+        or "Untitled Article"
+    )
+    author = (
+        parser.meta.get("author")
+        or parser.meta.get("article:author")
+        or parser.meta.get("citation_author")
+        or ""
+    )
+    published = (
+        parser.meta.get("article:published_time")
+        or parser.meta.get("publish_date")
+        or parser.meta.get("date")
+        or ""
+    )[:19]
+    description = parser.meta.get("og:description") or parser.meta.get("description") or ""
+    canonical = parser.canonical or fallback_url
+
+    if use_managed_libs:
+        try:
+            import trafilatura
+
+            md_body = trafilatura.extract(
+                raw_html,
+                url=fallback_url,
+                output_format="markdown",
+                include_links=True,
+                include_tables=True,
+                include_formatting=True,
+            )
+            if md_body and len(md_body.strip()) >= 60:
+                meta = trafilatura.extract_metadata(raw_html, default_url=fallback_url)
+                if meta is not None:
+                    title = (getattr(meta, "title", None) or "").strip() or title
+                    author = (getattr(meta, "author", None) or "").strip() or author
+                    published = str(getattr(meta, "date", None) or "")[:19] or published
+                    description = (getattr(meta, "description", None) or "").strip() or description
+                    canonical = (getattr(meta, "url", None) or "").strip() or canonical
+                return {
+                    "title": " ".join(title.split()).strip(),
+                    "author": " ".join(author.split()).strip(),
+                    "published": published,
+                    "description": " ".join(description.split()).strip(),
+                    "canonical_url": canonical,
+                    "body_md": md_body.strip(),
+                    "extractor": "trafilatura",
+                }
+        except Exception:
+            pass
+
+    article_len = sum(len(b) for b in parser.article_blocks)
+    main_len = sum(len(b) for b in parser.main_blocks)
+    if article_len >= 120:
+        blocks = parser.article_blocks
+    elif main_len >= 120:
+        blocks = parser.main_blocks
+    else:
+        blocks = parser.body_blocks
+
+    deduped: list[str] = []
+    for blk in blocks:
+        if not deduped or deduped[-1] != blk:
+            deduped.append(blk)
+
+    return {
+        "title": " ".join(title.split()).strip(),
+        "author": " ".join(author.split()).strip(),
+        "published": published,
+        "description": " ".join(description.split()).strip(),
+        "canonical_url": canonical,
+        "body_md": "\n\n".join(deduped).strip(),
+        "extractor": "stdlib-html",
+    }
+
+
+class WebArticleAdapter:
+    """Catch-all capture adapter for public HTTP/HTTPS web articles and direct PDF URLs."""
+
+    name = "web-article"
+
+    def matches(self, url: str) -> bool:
+        parsed = urlparse(url.strip())
+        return parsed.scheme in ("http", "https") and bool(parsed.netloc)
+
+    def capture(
+        self,
+        url: str,
+        *,
+        attachments_dir: Path,
+        asr_adapter: ASRAdapter | None = None,
+        language: str = "auto",
+        download_media: bool = False,
+        episode_hint: str | None = None,
+        fetcher: HttpFetcher | None = None,
+    ) -> CapturePayload:
+        cleaned_url = url.strip()
+        parsed = urlparse(cleaned_url)
+        host = (parsed.netloc or "web").lower().removeprefix("www.")
+        url_hash = sha256_bytes(cleaned_url.encode("utf-8"))[:10]
+        source_id = f"web-{_slugify(host, max_len=24)}-{url_hash}"
+        http_get = fetcher or default_http_get
+
+        try:
+            raw_bytes = http_get(cleaned_url, 30)
+        except Exception as exc:
+            raise WikiError(
+                ErrorCode.FETCH_FAILED,
+                f"Failed to fetch web URL {cleaned_url}: {exc}",
+                stage="fetch_page",
+                partial_artifacts={"source_id": source_id},
+                repair_hints=enrich_network_repair_hints({"url": cleaned_url}, exc, target_url=cleaned_url),
+            ) from exc
+
+        # Direct web PDF link!
+        if raw_bytes.startswith(b"%PDF-"):
+            filename = Path(parsed.path).name or f"{source_id}.pdf"
+            pdf_info = extract_pdf_bytes(raw_bytes, filename_hint=filename)
+            title = pdf_info["title"] or Path(filename).stem.replace("-", " ").replace("_", " ").strip() or host
+            attachments: list[dict[str, Any]] = []
+            if download_media:
+                dest = attachments_dir / "pdfs" / f"{source_id}.pdf"
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_bytes(raw_bytes)
+                attachments.append(
+                    {
+                        "kind": "pdf",
+                        "relative_path": f"pdfs/{dest.name}",
+                        "url": cleaned_url,
+                        "sha256": pdf_info["sha256"],
+                        "size_bytes": len(raw_bytes),
+                    }
+                )
+            evidence_md = render_pdf_evidence_md(
+                source_id=source_id,
+                kind="paper",
+                title=title,
+                canonical_url=cleaned_url,
+                pdf_info=pdf_info,
+                filename=filename,
+            )
+            return CapturePayload(
+                source_id=source_id,
+                kind="paper",
+                title=title,
+                original_url=cleaned_url,
+                canonical_url=cleaned_url,
+                evidence_md=evidence_md,
+                public_safe=True,
+                source_revision=pdf_info["sha256"][:12],
+                attachments=attachments,
+                metadata={
+                    "domain": host,
+                    "filename": filename,
+                    "page_count": pdf_info["page_count"],
+                    "extractor": pdf_info["extractor"],
+                },
+            )
+
+        raw_text = raw_bytes.decode("utf-8", errors="replace")
+        if parsed.path.lower().endswith((".md", ".txt")) or not _HTML_HINT_RE.search(raw_text[:2000]):
+            first_heading = next(
+                (line.lstrip("# ").strip() for line in raw_text.splitlines() if line.strip().startswith("# ")),
+                "",
+            )
+            extracted = {
+                "title": first_heading or Path(parsed.path).stem or host,
+                "author": "",
+                "published": "",
+                "description": "",
+                "canonical_url": cleaned_url,
+                "body_md": raw_text.strip(),
+                "extractor": "plain-text",
+            }
+        else:
+            extracted = extract_web_article_html(raw_text, fallback_url=cleaned_url)
+
+        body_md = str(extracted.get("body_md") or "").strip()
+        if len(body_md) < 40:
+            raise WikiError(
+                ErrorCode.FETCH_FAILED,
+                f"Extracted article body from {cleaned_url} is too short ({len(body_md)} chars); page may require login or JavaScript.",
+                stage="extract_article",
+                partial_artifacts={"source_id": source_id, "title": extracted.get("title")},
+                repair_hints={
+                    "url": cleaned_url,
+                    "action": "Save the article as Markdown/HTML/PDF locally and import via `wiki import <file> --kind article`.",
+                },
+            )
+
+        title = extracted.get("title") or host
+        canonical_url = extracted.get("canonical_url") or cleaned_url
+        md_lines = [
+            "---",
+            f"source_id: {source_id}",
+            "kind: article",
+            f"title: {json.dumps(title, ensure_ascii=False)}",
+            f"canonical_url: {json.dumps(canonical_url, ensure_ascii=False)}",
+            f"domain: {json.dumps(host)}",
+            f"extractor: {json.dumps(extracted.get('extractor', 'stdlib-html'))}",
+        ]
+        if extracted.get("author"):
+            md_lines.append(f"author: {json.dumps(extracted['author'], ensure_ascii=False)}")
+        if extracted.get("published"):
+            md_lines.append(f"published: {json.dumps(extracted['published'])}")
+        md_lines.extend(
+            [
+                "---",
+                "",
+                f"# {title}",
+                "",
+                f"- **Canonical URL**: {canonical_url}",
+                f"- **Domain**: `{host}`",
+            ]
+        )
+        if extracted.get("author"):
+            md_lines.append(f"- **Author**: {extracted['author']}")
+        if extracted.get("published"):
+            md_lines.append(f"- **Published**: {extracted['published']}")
+        md_lines.extend(["", body_md, ""])
+
+        return CapturePayload(
+            source_id=source_id,
+            kind="article",
+            title=title,
+            original_url=cleaned_url,
+            canonical_url=canonical_url,
+            evidence_md="\n".join(md_lines),
+            public_safe=True,
+            source_revision=sha256_bytes(body_md.encode("utf-8"))[:12],
+            metadata={
+                "domain": host,
+                "author": extracted.get("author") or "",
+                "published": extracted.get("published") or "",
+                "description": extracted.get("description") or "",
+                "extractor": extracted.get("extractor") or "stdlib-html",
+            },
+        )

@@ -1,0 +1,27 @@
+{
+  "task_id": "t3_t4_ingest",
+  "contract_version": "1.0",
+  "description": "Synthesize the paper and podcast into a published topic with verbatim citations from both sources.",
+  "fixtures": [
+    "fixtures/paper_quantization_v1.md",
+    "fixtures/podcast_quantization_v1.vtt"
+  ],
+  "artifacts": {
+    "candidate": "candidate_ingest_v1.md",
+    "summary": "summary_ingest_v1.md"
+  },
+  "hard_gates": {
+    "seal_pass": true,
+    "publish_pass": true,
+    "fabricated_quote_blocked": true,
+    "quote_verbatim_precision": 1.0,
+    "both_sources_cited": true
+  },
+  "topic_id": "local-quantization",
+  "title": "本地推理量化",
+  "negative_case": {
+    "original": "98.4 percent",
+    "replacement": "99.4 percent",
+    "error_code": "QUOTE_NOT_FOUND"
+  }
+}

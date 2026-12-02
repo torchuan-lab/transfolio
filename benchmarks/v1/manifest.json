@@ -1,0 +1,60 @@
+{
+  "benchmark_version": "1.0",
+  "contract_version": "1.0",
+  "public_safe": true,
+  "fixtures": {
+    "fixtures/paper_quantization_v1.md": {
+      "sha256": "4fea95f922e5b4ba708e44098e46c2a82399232657ca06624564483c9ee75dfa",
+      "kind": "paper",
+      "public_safe": true,
+      "source_id": "quantization-paper",
+      "title": "Synthetic Quantization Paper",
+      "url": "https://example.test/research/quantization",
+      "language": "en"
+    },
+    "fixtures/podcast_quantization_v1.vtt": {
+      "sha256": "f57fcc33e74739ec8247693ac3fcee889b3c7b54813f3ddf2a9abf84ce796bf0",
+      "kind": "transcript",
+      "public_safe": true,
+      "source_id": "quantization-podcast",
+      "title": "Synthetic Quantization Podcast",
+      "url": "https://example.test/episodes/quantization",
+      "language": "en"
+    },
+    "fixtures/challenge_batch_size_v1.md": {
+      "sha256": "dc914f39e022fdb972234381e23ad9fe1c3db5d10b7baeebc70bd8e7ff4ae280",
+      "kind": "article",
+      "public_safe": true,
+      "source_id": "batch-size-challenge",
+      "title": "Synthetic Batch Size Replication",
+      "url": "https://example.test/research/batch-size",
+      "language": "en"
+    },
+    "fixtures/paper_quantization_v2_shifted.md": {
+      "sha256": "7fa734ae7223b904ed9756a722449862d8aebfae3e6ea715608b494b460c86b6",
+      "kind": "paper",
+      "public_safe": true,
+      "source_id": "quantization-paper",
+      "title": "Synthetic Quantization Paper",
+      "url": "https://example.test/research/quantization",
+      "language": "en"
+    },
+    "fixtures/paper_quantization_v3_missing_quote.md": {
+      "sha256": "2f9126be935cca5e8502ef596a6f835485e568823fd7c1122f5caa9d42d201f8",
+      "kind": "paper",
+      "public_safe": true,
+      "source_id": "quantization-paper",
+      "title": "Synthetic Quantization Paper",
+      "url": "https://example.test/research/quantization",
+      "language": "en"
+    }
+  },
+  "tasks": [
+    "tasks/t2_digest.json",
+    "tasks/t3_t4_ingest.json",
+    "tasks/t5_dream_limit.json",
+    "tasks/t5_dream_drift.json",
+    "tasks/t5_dream_noop.json",
+    "tasks/t6_qa_readonly.json"
+  ]
+}

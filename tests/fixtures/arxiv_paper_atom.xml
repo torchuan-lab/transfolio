@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <entry>
+    <id>https://arxiv.org/abs/2612.99999v1</id>
+    <title>Quantization in a Synthetic Inference Trial</title>
+    <summary>A controlled toy study of 4-bit local inference.</summary>
+    <published>2026-12-01T00:00:00Z</published>
+    <updated>2026-12-01T00:00:00Z</updated>
+    <author><name>Synthetic Research Group</name></author>
+    <category term="cs.LG"/>
+  </entry>
+</feed>

@@ -1,0 +1,123 @@
+"""Offline tests for guarded automatic digest generation."""
+
+from __future__ import annotations
+
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from knowledge_wiki.auto_digest import (
+    configure_auto_digest,
+    read_auto_digest_config,
+    resolve_digest_runner,
+    run_auto_digest,
+)
+from knowledge_wiki.errors import ErrorCode, WikiError
+from knowledge_wiki.vault import init_vault, load_vault
+
+
+class Runner:
+    def __init__(self, callback):
+        self.callback = callback
+        self.calls = []
+
+    def run(self, vault, prompt, *, timeout_seconds):
+        self.calls.append(prompt)
+        return self.callback(vault, len(self.calls))
+
+
+class TestAutoDigest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name) / "vault"
+        init_vault(self.root)
+        self.vault = load_vault(self.root)
+        self.source = "source-demo"
+        version = "v1"
+        source_dir = self.vault.sources_dir / self.source / version
+        source_dir.mkdir(parents=True)
+        (source_dir / "evidence.md").write_text("Evidence", encoding="utf-8")
+        self.vault.source_registry_dir.mkdir(parents=True, exist_ok=True)
+        (self.vault.source_registry_dir / f"{self.source}.json").write_text(
+            json.dumps({"source_id": self.source, "current_version": version}),
+            encoding="utf-8",
+        )
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_config_defaults_persists_and_validates(self):
+        self.assertFalse(read_auto_digest_config(self.vault)["enabled"])
+        cfg = configure_auto_digest(self.vault, enabled=True, max_digests_per_day=4)
+        self.assertEqual(cfg["max_digests_per_day"], 4)
+        self.assertTrue(read_auto_digest_config(self.vault)["enabled"])
+        for kwargs in ({"max_digests_per_day": -1}, {"backend": "wat"}):
+            with self.assertRaises(WikiError):
+                configure_auto_digest(self.vault, **kwargs)
+
+    def test_validates_success_and_repairs_once(self):
+        digest = self.vault.library_dir / self.source / "v1" / "digest.md"
+        report = {
+            "valid": True,
+            "errors": [],
+            "quality_metrics": {"retention_ratio": 0.8},
+        }
+        runner = Runner(lambda vault, attempt: {})
+        with patch(
+            "knowledge_wiki.auto_digest.validate_digest", return_value=report
+        ) as validate:
+            result = run_auto_digest(self.vault, self.source, runner=runner)
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["quality_metrics"]["retention_ratio"], 0.8)
+        validate.assert_called_once()
+
+        runner = Runner(lambda vault, attempt: {})
+        with patch(
+            "knowledge_wiki.auto_digest.validate_digest",
+            side_effect=[
+                {"valid": False, "errors": [{"error_code": "MISSING_SEGMENT"}]},
+                report,
+            ],
+        ):
+            repaired = run_auto_digest(self.vault, self.source, runner=runner)
+        self.assertTrue(repaired["ok"])
+        self.assertEqual(repaired["attempts"], 2)
+        self.assertIn("MISSING_SEGMENT", runner.calls[1])
+
+    def test_exhaustion_preserves_evidence_and_rejects_wiki_mutation(self):
+        runner = Runner(lambda vault, attempt: {})
+        with patch(
+            "knowledge_wiki.auto_digest.validate_digest",
+            return_value={
+                "valid": False,
+                "errors": [{"error_code": "OVER_COMPRESSED"}],
+            },
+        ):
+            result = run_auto_digest(self.vault, self.source, runner=runner)
+        self.assertFalse(result["ok"])
+        self.assertTrue(
+            (self.vault.sources_dir / self.source / "v1" / "evidence.md").is_file()
+        )
+        self.assertEqual(len(runner.calls), 2)
+
+        runner = Runner(
+            lambda vault, attempt: (
+                (vault.wiki_dir / "illegal.md").write_text("bad", encoding="utf-8")
+                or {}
+            )
+        )
+        with self.assertRaises(WikiError) as caught:
+            run_auto_digest(self.vault, self.source, runner=runner)
+        self.assertEqual(caught.exception.error_code, "VALIDATION_FAILED")
+
+    def test_source_limit_and_missing_cli(self):
+        result = run_auto_digest(
+            self.vault, self.source, max_source_chars=1, runner=Runner(lambda *_: {})
+        )
+        self.assertEqual(result["reason"], "exceeds_max_source_chars")
+        with patch("knowledge_wiki.auto_digest.shutil.which", return_value=None):
+            with self.assertRaises(WikiError) as caught:
+                resolve_digest_runner("codex")
+        self.assertEqual(caught.exception.error_code, ErrorCode.ADAPTER_UNSUPPORTED)
