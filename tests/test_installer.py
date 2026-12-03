@@ -22,6 +22,7 @@ from knowledge_wiki.installer import (
 from knowledge_wiki.vault import init_vault, load_vault
 
 PKG_ROOT = Path(__file__).resolve().parents[1]
+SEARCH_SKILL_NAME = "knowledge-wiki-search-capture-digest"
 
 
 class TestInstaller(unittest.TestCase):
@@ -76,9 +77,16 @@ class TestInstaller(unittest.TestCase):
             shim = bin_dir / "wiki"
             self.assertTrue(result["shim"]["installed"])
             self.assertTrue(shim.is_file())
-            self.assertEqual(len(result["skills"]["linked"]), 6)  # 3 skills x 2 agents
+            self.assertEqual(len(result["skills"]["linked"]), 8)  # 4 skills x 2 agents
             self.assertTrue((fake_home / ".codex" / "skills" / "knowledge-wiki-llm-wiki").is_symlink())
             self.assertTrue((fake_home / ".claude" / "skills" / "knowledge-wiki-capture").is_symlink())
+            search_skill_links = [
+                fake_home / agent / "skills" / SEARCH_SKILL_NAME
+                for agent in (".codex", ".claude")
+            ]
+            for skill_link in search_skill_links:
+                self.assertTrue(skill_link.is_symlink())
+                self.assertEqual(skill_link.resolve(), PKG_ROOT / "skills" / "search-capture-digest")
             self.assertTrue((vault_dir / ".knowledge-wiki" / "config.json").is_file())
 
             # Execute installed `wiki` shim directly using KW_VAULT env var (no PYTHONPATH needed!).
@@ -107,7 +115,9 @@ class TestInstaller(unittest.TestCase):
             # Uninstall removes managed shim & symlinks while leaving Vault untouched.
             uninst = uninstall_knowledge_wiki(home_dir=fake_home, bin_dir=bin_dir)
             self.assertEqual(uninst["removed_shim"], str(shim.resolve()))
-            self.assertEqual(len(uninst["removed_skills"]), 6)
+            self.assertEqual(len(uninst["removed_skills"]), 8)
+            for skill_link in search_skill_links:
+                self.assertFalse(skill_link.is_symlink())
             self.assertFalse(shim.exists())
             self.assertTrue((vault_dir / "wiki" / "_index.md").is_file())
 
@@ -124,8 +134,8 @@ class TestInstaller(unittest.TestCase):
             self.assertEqual(ctx.exception.error_code, ErrorCode.INVALID_INPUT)
 
             # Pre-existing user skill directory must be skipped, never deleted or overwritten.
-            skills_dir = root / "agent-skills"
-            existing_dir = skills_dir / "knowledge-wiki-llm-wiki"
+            skills_dir = root / ".codex" / "skills"
+            existing_dir = skills_dir / SEARCH_SKILL_NAME
             existing_dir.mkdir(parents=True)
             (existing_dir / "SKILL.md").write_text("user custom skill", encoding="utf-8")
 
@@ -134,11 +144,13 @@ class TestInstaller(unittest.TestCase):
             self.assertEqual(res["skipped"][0]["path"], str(existing_dir.resolve()))
             self.assertEqual((existing_dir / "SKILL.md").read_text(encoding="utf-8"), "user custom skill")
 
-            # Uninstall also preserves foreign shim.
+            # Uninstall preserves both the foreign shim and the user skill.
             uninst = uninstall_knowledge_wiki(home_dir=root, bin_dir=bin_dir)
             self.assertIsNone(uninst["removed_shim"])
             self.assertEqual(uninst["preserved_shim"], str(foreign_wiki.resolve()))
             self.assertTrue(foreign_wiki.is_file())
+            self.assertEqual(uninst["preserved_skills"], [str(existing_dir.resolve())])
+            self.assertEqual((existing_dir / "SKILL.md").read_text(encoding="utf-8"), "user custom skill")
 
     def test_install_sh_non_interactive_and_uninstall_roundtrip(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
