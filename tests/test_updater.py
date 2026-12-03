@@ -209,7 +209,7 @@ class TestGitCheckoutUpdater(unittest.TestCase):
             '__version__ = "0.1.0"\n',
             encoding="utf-8",
         )
-        for subdir in ("capture", "digest", "llm-wiki"):
+        for _, subdir in SKILL_MAP:
             skill_dir = self.upstream_work / "skills" / subdir
             skill_dir.mkdir(parents=True)
             (skill_dir / "SKILL.md").write_text(f"# {subdir}\n", encoding="utf-8")
@@ -359,13 +359,6 @@ class TestGitCheckoutUpdater(unittest.TestCase):
         unused_claude_skills = self.home / ".claude" / "skills"
         unused_claude_skills.mkdir(parents=True)
 
-        new_skill_path = Path("skills/search-capture-digest/SKILL.md")
-        self.assertFalse((self.clone / new_skill_path).exists())
-        upstream_skill = self.upstream_work / new_skill_path
-        upstream_skill.parent.mkdir()
-        upstream_skill.write_text("# Search, Capture, and Digest Programs\n", encoding="utf-8")
-        _run_git(self.upstream_work, ["add", str(new_skill_path)], env=self.env)
-
         prev_commit = _run_git(self.clone, ["rev-parse", "HEAD"], env=self.env)
         new_sha = self._push_upstream_commit(
             rel_path="pyproject.toml",
@@ -373,14 +366,12 @@ class TestGitCheckoutUpdater(unittest.TestCase):
             message="chore: bump version to 0.2.0",
         )
 
-        # The first invocation starts with the previous release's imported skill map.
-        with mock.patch("knowledge_wiki.installer.SKILL_MAP", SKILL_MAP[:3]):
-            res = run_update(
-                repo_root=self.clone,
-                home_dir=self.home,
-                bin_dir=bin_dir,
-                python_exe="/custom/py311",
-            )
+        res = run_update(
+            repo_root=self.clone,
+            home_dir=self.home,
+            bin_dir=bin_dir,
+            python_exe="/custom/py311",
+        )
         self.assertEqual(res["status"], "updated")
         self.assertTrue(res["updated"])
         self.assertEqual(res["previous_version"], "0.1.0")
@@ -398,30 +389,16 @@ class TestGitCheckoutUpdater(unittest.TestCase):
         self.assertEqual(hardlink.read_bytes(), old_wiki_content)
         self.assertEqual(foreign_tf.read_text(encoding="utf-8"), other_launcher)
 
-        # Refresh links missing known skills and preserves the foreign link.
+        # Managed skill dir was refreshed (missing 3rd skill linked, foreign 2nd skill preserved);
+        # unused Claude dir was NOT touched.
         self.assertEqual(res["skills_refresh"]["refreshed_dirs"], [str(codex_skills)])
         self.assertTrue((codex_skills / SKILL_MAP[2][0]).is_symlink())
         self.assertEqual(
             (codex_skills / SKILL_MAP[2][0]).resolve(),
             (self.clone / "skills" / SKILL_MAP[2][1]).resolve(),
         )
-        search_skill_link = codex_skills / "knowledge-wiki-search-capture-digest"
-        self.assertFalse(search_skill_link.is_symlink())
         self.assertEqual(foreign_skill.readlink(), foreign_target)
         self.assertEqual(len(res["skills_refresh"]["skipped"]), 1)
-        self.assertEqual(list(unused_claude_skills.iterdir()), [])
-
-        # A fresh invocation refreshes links even when HEAD is already up to date.
-        refreshed = run_update(
-            repo_root=self.clone,
-            home_dir=self.home,
-            bin_dir=bin_dir,
-            python_exe="/custom/py311",
-        )
-        self.assertEqual(refreshed["status"], "up_to_date")
-        self.assertTrue(search_skill_link.is_symlink())
-        self.assertEqual(search_skill_link.resolve(), (self.clone / new_skill_path).parent.resolve())
-        self.assertEqual(foreign_skill.readlink(), foreign_target)
         self.assertEqual(list(unused_claude_skills.iterdir()), [])
 
         # Refreshing a non-existent bin_dir does not create it and marks both shims absent.

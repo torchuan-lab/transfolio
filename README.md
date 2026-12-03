@@ -78,7 +78,6 @@ Use `./install.sh` above for automatic Vault, Agent Skills, and MCP setup.
 Useful maintenance commands:
 - `wiki doctor --human` — offline, read-only health check (Python, Obsidian, active Vault ASR config, Skills, MCP clients).
 - `transfolio update --human` (or `transfolio update --check --human`) — check for or apply updates to a Git checkout or a package installed from PyPI. The command preserves Vaults and `.venv-asr`.
-  If new bundled skills are missing after updating a source checkout, run `transfolio update --human` again to refresh the managed skill links.
 - `wiki agent` — one-click launch of Codex or Claude Code with local MCP and your Vault pre-mounted.
 - `./install.sh --uninstall` — cleanly removes managed `wiki`/`transfolio` shims, skill symlinks, and MCP registration (**never deletes any Vault or notes**).
 
@@ -88,7 +87,7 @@ Useful maintenance commands:
 
 ## How to Use TransFolio in Your AI Agent
 
-TransFolio is designed to be used **by talking naturally to your AI Agent** (Codex, Claude Code, OpenCode, or Pi — or launch directly via `wiki agent`). Behind the scenes, the bundled Skills ([capture](skills/capture/SKILL.md), [digest](skills/digest/SKILL.md), [llm-wiki](skills/llm-wiki/SKILL.md), [search-capture-digest](skills/search-capture-digest/SKILL.md)), local MCP server, and CLI handle fetching, verification, and Vault updates automatically.
+TransFolio is designed to be used **by talking naturally to your AI Agent** (Codex, Claude Code, OpenCode, or Pi — or launch directly via `wiki agent`). Behind the scenes, the bundled Skills ([capture](skills/capture/SKILL.md), [digest](skills/digest/SKILL.md), [llm-wiki](skills/llm-wiki/SKILL.md)), local MCP server, and CLI handle fetching, verification, and Vault updates automatically.
 
 ### Everyday Prompts You Can Copy & Paste
 
@@ -115,9 +114,6 @@ TransFolio is designed to be used **by talking naturally to your AI Agent** (Cod
 
 6. **Transcribe Podcasts or Videos Locally (Optional ASR)**
    > Set up local speech transcription in TransFolio for me (Qwen3-ASR on Apple Silicon, or Whisper on Intel/Linux) — or connect my OpenAI-compatible transcription endpoint without saving plaintext API keys.
-
-7. **Find and Digest Episodes on a Topic**
-   > Use TransFolio to find three recent podcast or YouTube episodes about running small language models locally. Show me the verified shortlist, then capture the episodes I pick and write validated Chinese digests with timestamps and links to the transcripts.
 
 ### Supported Sources
 

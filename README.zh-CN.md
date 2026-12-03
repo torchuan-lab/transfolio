@@ -76,7 +76,6 @@ pipx install 'git+ssh://git@github.com/tonylt/transfolio.git'
 常用维护命令：
 - `wiki doctor --human`：只读离线体检（检查 Python、Obsidian、当前 Vault 的 ASR 配置、Skills 与 MCP 状态）。
 - `transfolio update --human`（或 `transfolio update --check --human`）：检查或更新 Git 检出目录或从 PyPI 安装的发行包，保留 Vault 和 `.venv-asr`。
-  如果源码更新后缺少新增内置技能的链接，再运行一次 `transfolio update --human` 刷新托管的技能链接。
 - `wiki agent`：一键启动 Codex 或 Claude Code，自动挂载本地 MCP 与当前 Vault。
 - `./install.sh --uninstall`：无损卸载本工具创建的命令、Skill 软链接与 MCP 注册（**绝不删除任何 Vault 或笔记**）。
 
@@ -86,7 +85,7 @@ pipx install 'git+ssh://git@github.com/tonylt/transfolio.git'
 
 ## 日常使用：直接与 AI 助手对话
 
-TransFolio 的核心使用方式是在 **Codex、Claude Code、OpenCode 或 Pi** 中用自然语言对话（也可以用 `wiki agent` 一键启动并自动挂载本地 MCP）。内置技能（[capture](skills/capture/SKILL.md) / [digest](skills/digest/SKILL.md) / [llm-wiki](skills/llm-wiki/SKILL.md) / [search-capture-digest](skills/search-capture-digest/SKILL.md)）、本地 MCP 与 CLI 会在后台自动配合完成抓取、核验与入库。
+TransFolio 的核心使用方式是在 **Codex、Claude Code、OpenCode 或 Pi** 中用自然语言对话（也可以用 `wiki agent` 一键启动并自动挂载本地 MCP）。内置的 3 个技能（[capture](skills/capture/SKILL.md) / [digest](skills/digest/SKILL.md) / [llm-wiki](skills/llm-wiki/SKILL.md)）、本地 MCP 与 CLI 会在后台自动配合完成抓取、核验与入库。
 
 ### 可直接复制使用的对话示例
 
@@ -113,9 +112,6 @@ TransFolio 的核心使用方式是在 **Codex、Claude Code、OpenCode 或 Pi**
 
 6. **开启本地语音转录（播客 / 无字幕视频，可选）**
    > 帮我在 TransFolio 里配置本地语音转录（Apple Silicon 用 Qwen3-ASR，Intel / Linux 用 Whisper），或帮我接入一个 OpenAI 兼容语音转写接口（不要保存明文密钥）。
-
-7. **按主题查找节目并精读**
-   > 帮我用 TransFolio 找三期近期讨论如何在本地运行小语言模型的播客或 YouTube 节目。先给我核实过的候选清单，再采集我选中的单集，生成通过校验的中文精读稿，附上时间锚点和原始转录链接。
 
 ### 支持的资料来源
 
