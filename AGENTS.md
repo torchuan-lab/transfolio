@@ -87,3 +87,8 @@ PYTHONPATH=src python3 benchmarks/v1/evaluate.py --mode reference
 - Preferred `scope`: `cli`, `capture`, `asr`, `digest`, `seal`, `dream`, `feed`, `mcp`, `installer`, `benchmark`, `skills`, `docs`, `studio`
 - Keep commits small and atomic (one logical change per commit). Stage explicit files with `git add <files>` rather than blind `git add -A`.
 - Update both `README.md` and `README.zh-CN.md` whenever adding or changing CLI commands, flags, MCP tools, or error codes.
+
+## Agent Workflow Rules
+
+- **先计划再编辑**：由主 Agent 先进行规划，当修改超过两个文件时，需要列出逐文件改动、依赖顺序和验证方式，等用户确认后再执行修改。
+- **主 Agent 规划，Worker 执行**：由主 Agent 进行任务的规划，具体的修改任务交给 codex worker 执行，完成修改后，主 Agent 进行 Review。
