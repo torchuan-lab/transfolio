@@ -535,7 +535,13 @@ class TestFeedSync(unittest.TestCase):
         status = server.call_tool("wiki_feed_schedule", {"action": "status"})
         self.assertIn("sync_status", json.loads(status["content"][0]["text"])["data"])
         artifact = self.root / "mcp-schedule.plist"
-        with patch.object(MacOSLaunchdScheduler, "_path", return_value=artifact):
+        with (
+            patch.object(MacOSLaunchdScheduler, "_path", return_value=artifact),
+            patch(
+                "knowledge_wiki.feed_scheduler.resolve_scheduler",
+                return_value=MacOSLaunchdScheduler(),
+            ),
+        ):
             installed = server.call_tool(
                 "wiki_feed_schedule",
                 {
@@ -547,7 +553,8 @@ class TestFeedSync(unittest.TestCase):
                 },
             )
         payload = json.loads(installed["content"][0]["text"])
-        self.assertFalse(payload.get("isError", False))
+        self.assertFalse(installed.get("isError", False))
+        self.assertTrue(payload["ok"])
         self.assertTrue(artifact.is_file())
         self.assertIn("--with-digest", artifact.read_text(encoding="utf-8"))
 

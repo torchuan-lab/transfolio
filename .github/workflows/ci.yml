@@ -37,6 +37,11 @@ jobs:
           bash -n install.sh
           python3 -c 'import tomllib, pathlib; data = tomllib.loads(pathlib.Path("pyproject.toml").read_text(encoding="utf-8")); assert data["project"]["name"] == "transfolio"'
 
+      - name: Configure CI Git author identity
+        run: |
+          git config --global user.name "TransFolio CI"
+          git config --global user.email "ci@transfolio.local"
+
       - name: Run zero-dependency unit test suite
         env:
           PYTHONPATH: src
@@ -52,5 +57,6 @@ jobs:
           sc = json.loads(pathlib.Path("scorecard.json").read_text(encoding="utf-8"))
           assert sc["fixture_integrity_ok"] is True, sc
           assert sc["summary"]["overall_pass"] is True, sc
-          print(f"Benchmark v1 passed: {sc[\"summary\"][\"tasks_passed\"]}/{sc[\"summary\"][\"tasks_total\"]}")
+          s = sc["summary"]
+          print("Benchmark v1 passed:", s["tasks_passed"], "/", s["tasks_total"])
           '
