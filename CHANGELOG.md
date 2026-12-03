@@ -12,6 +12,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - GitHub Actions CI matrix running unit tests and offline `benchmarks/v1` across Ubuntu/macOS and Python 3.11–3.13.
 - Repository governance and security documentation (`SECURITY.md`, `CONTRIBUTING.md`, `CHANGELOG.md`, GitHub Issue/PR templates).
 - Project URL metadata in `pyproject.toml`.
+- Official MCP Registry `server.json` manifest and README `mcp-name` ownership marker.
+- PyPI Trusted Publishing and GitHub Release workflow, plus GitHub Pages deployment for `docs/index.html`.
+- Offline packaging metadata synchronization tests.
 
 ### Changed
 - Standardized `install.sh` status messages to English for cross-locale CLI compatibility.

@@ -37,7 +37,7 @@ dependencies = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/tonylt/transfolio"
+Homepage = "https://tonylt.github.io/transfolio/"
 Repository = "https://github.com/tonylt/transfolio"
 Issues = "https://github.com/tonylt/transfolio/issues"
 Changelog = "https://github.com/tonylt/transfolio/blob/main/CHANGELOG.md"

@@ -1,6 +1,13 @@
 # TransFolio
 
+<!-- mcp-name: io.github.tonylt/transfolio -->
+
 English | [中文](./README.zh-CN.md)
+
+[![CI](https://github.com/tonylt/transfolio/actions/workflows/ci.yml/badge.svg)](https://github.com/tonylt/transfolio/actions/workflows/ci.yml)
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
+[![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](https://www.python.org/downloads/)
+[![Website](https://img.shields.io/badge/Website-transfolio-blue)](https://tonylt.github.io/transfolio/)
 
 > **Local-first, auditable personal research wiki for your Obsidian Vault** — verbatim citation sealing, Dreaming evidence drift detection, managed local ASR, and Git-atomic publish/revert.
 
@@ -44,7 +51,15 @@ Requires **Python 3.11+**, **Git**, and a POSIX environment with `fcntl` locks (
 ./install.sh
 ```
 
-The interactive setup wizard runs environment checks, installs the global `wiki` command into `~/.local/bin/wiki` (editable install also exposes both `transfolio` and `wiki` entrypoints), optionally symlinks Agent Skills (`capture`, `digest`, `llm-wiki`), registers the local stdio MCP server for detected Codex / Claude Code installations, and initializes a Vault.
+For a zero-clone package install, use `uvx` for one-off runs or `pipx` for a persistent CLI:
+
+```bash
+uvx transfolio demo
+uvx transfolio mcp --profile reader
+pipx install transfolio
+```
+
+Use `./install.sh` from a source checkout when you want optional local ASR setup and Agent Skill symlinks. The interactive setup wizard runs environment checks, installs the global `wiki` command into `~/.local/bin/wiki` (editable install also exposes both `transfolio` and `wiki` entrypoints), optionally symlinks Agent Skills (`capture`, `digest`, `llm-wiki`), registers the local stdio MCP server for detected Codex / Claude Code installations, and initializes a Vault.
 
 Common flags and commands:
 - `./install.sh --yes` — non-interactive default install, MCP registration, and `./vault` initialization (`./attachments` for media);
@@ -64,7 +79,7 @@ wiki --vault ./transfolio-demo-vault show local-inference
 
 The demo creates synthetic public-safe evidence, publishes one topic, validates a transcript digest, and leaves a Dreaming proposal pending for review. TransFolio's primary workflow is the CLI plus bundled Skills; MCP is a thin, profiled bridge (`bridge`, `reader`, or `full`) with read-only Resources and Prompts. Vault resolution is `--vault` > `TRANSFOLIO_VAULT` > `KW_VAULT` > current Vault root > `./vault`.
 
-Generate ready-to-paste client configurations with `wiki mcp --print-config <claude-desktop|cursor|windsurf|codex|claude-code>`; add `--uvx` for the published package command. Examples:
+Generate ready-to-paste client configurations with `wiki mcp --print-config <claude-desktop|cursor|windsurf|codex|claude-code>`; add `--uvx` for the published package command. The Official MCP Registry manifest for `io.github.tonylt/transfolio` is provided in `server.json`. Examples:
 
 ```bash
 wiki mcp --print-config claude-desktop --uvx

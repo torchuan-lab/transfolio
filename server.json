@@ -1,0 +1,41 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.tonylt/transfolio",
+  "title": "TransFolio",
+  "description": "Local-first, auditable personal research wiki for Obsidian Vaults with verbatim citation sealing, Dreaming drift detection, and strictly read-only Q&A.",
+  "version": "0.1.0",
+  "websiteUrl": "https://tonylt.github.io/transfolio/",
+  "repository": {
+    "url": "https://github.com/tonylt/transfolio",
+    "source": "github"
+  },
+  "packages": [
+    {
+      "registryType": "pypi",
+      "registryBaseUrl": "https://pypi.org",
+      "identifier": "transfolio",
+      "version": "0.1.0",
+      "runtimeHint": "uvx",
+      "transport": { "type": "stdio" },
+      "packageArguments": [
+        { "type": "positional", "value": "mcp", "isRequired": true },
+        {
+          "type": "named",
+          "name": "--profile",
+          "value": "reader",
+          "description": "MCP tool profile: reader (read-only Q&A + capture), bridge (sandbox network/ASR bridge), or full (all tools).",
+          "choices": ["reader", "bridge", "full"],
+          "isRequired": false
+        }
+      ],
+      "environmentVariables": [
+        {
+          "name": "TRANSFOLIO_VAULT",
+          "description": "Optional path to your local TransFolio Obsidian Vault.",
+          "isRequired": false,
+          "isSecret": false
+        }
+      ]
+    }
+  ]
+}

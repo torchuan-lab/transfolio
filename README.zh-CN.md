@@ -2,6 +2,11 @@
 
 [English](./README.md) | 中文
 
+[![CI](https://github.com/tonylt/transfolio/actions/workflows/ci.yml/badge.svg)](https://github.com/tonylt/transfolio/actions/workflows/ci.yml)
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
+[![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](https://www.python.org/downloads/)
+[![Website](https://img.shields.io/badge/Website-transfolio-blue)](https://tonylt.github.io/transfolio/)
+
 > 本地优先、可核查引文的个人研究知识库（Obsidian Vault + 确定性引文封存 + Dreaming 证据演化 + Git 原子事务）。
 
 TransFolio 将 arXiv 论文、YouTube 视频、播客、网页文章与本地 PDF 保存为内容寻址、可精确定位行号与时间戳的原始证据，在 Obsidian 中提供整理稿与审查笔记，并通过 Git 事务记录用户批准发布的主题页及其证据关系。
@@ -28,7 +33,15 @@ TransFolio 将 arXiv 论文、YouTube 视频、播客、网页文章与本地 PD
 ./install.sh
 ```
 
-常用参数：
+无需克隆仓库时，可用 `uvx` 临时运行，或用 `pipx` 安装持久 CLI：
+
+```bash
+uvx transfolio demo
+uvx transfolio mcp --profile reader
+pipx install transfolio
+```
+
+从源码检出目录运行 `./install.sh`，可选配置本地 ASR 并创建 Agent Skills 软链。常用参数：
 - `./install.sh --yes`：非交互一键按默认配置安装、注册 MCP 服务并自动新建/初始化当前目录下的 `./vault`（附件目录 `./attachments`）；
 - `./install.sh --uninstall`：无损卸载本工具创建的 `wiki` 命令、Skill 软链接与 MCP 服务注册（**绝不删除任何 Vault 或笔记**）；
 - `wiki doctor`：只读体检 Python、Git、Obsidian、本地 ASR、已安装 Skill 与 MCP 服务注册状态；
@@ -46,7 +59,7 @@ wiki --vault ./transfolio-demo-vault show local-inference
 
 演示会创建合成的安全样例证据、发布一个主题、验证播客摘要，并留下待人工审阅的 Dreaming 提案。主要工作流是 CLI + 内置 Skills；MCP 是精简的分层桥接（`bridge`、`reader`、`full`），并提供只读 Resources 与 Prompts。Vault 路径优先级：`--vault` > `TRANSFOLIO_VAULT` > `KW_VAULT` > 当前 Vault 根目录 > `./vault`。
 
-用以下命令生成可粘贴的客户端配置，将客户端替换为 `claude-desktop`、`cursor`、`windsurf`、`codex` 或 `claude-code`；`--uvx` 使用发布包命令：
+用以下命令生成可粘贴的客户端配置，将客户端替换为 `claude-desktop`、`cursor`、`windsurf`、`codex` 或 `claude-code`；`--uvx` 使用发布包命令。TransFolio 也通过 `server.json` 提供 Official MCP Registry 清单，名称为 `io.github.tonylt/transfolio`：
 
 ```bash
 wiki mcp --print-config claude-desktop --uvx
