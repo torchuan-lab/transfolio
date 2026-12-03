@@ -204,7 +204,7 @@ def capture_url(
             stage="route",
             repair_hints={
                 "supported_adapters": [a.name for a in adapters],
-                "fallback_command": "wiki import <local-file> --kind <paper|transcript|article>",
+                "fallback_command": "folio import <local-file> --kind <paper|transcript|article>",
             },
         )
 
@@ -247,7 +247,7 @@ def capture_url(
             exc.repair_hints["already_subscribed"] = existing_sub is not None
             exc.repair_hints["subscription_id"] = existing_sub["sub_id"] if existing_sub else None
             exc.repair_hints["ask_subscribe"] = existing_sub is None
-            exc.repair_hints["subscribe_command"] = f'wiki --vault "{vault.root}" feed add "{target_url}"'
+            exc.repair_hints["subscribe_command"] = f'folio --vault "{vault.root}" feed add "{target_url}"'
         _record_partial_failure(vault, url, exc)
         raise
 
@@ -287,7 +287,7 @@ def capture_url(
         feed_discovery["already_subscribed"] = existing_sub is not None
         feed_discovery["subscription_id"] = existing_sub["sub_id"] if existing_sub else None
         feed_discovery["ask_subscribe"] = existing_sub is None
-        feed_discovery["subscribe_command"] = f'wiki --vault "{vault.root}" feed add "{feed_discovery["target"]}"'
+        feed_discovery["subscribe_command"] = f'folio --vault "{vault.root}" feed add "{feed_discovery["target"]}"'
         result["feed_discovery"] = feed_discovery
 
     return result
@@ -431,7 +431,7 @@ def read_source_evidence(
         raise WikiError(
             ErrorCode.INVALID_INPUT,
             f"Unknown source_id: {source_id}",
-            repair_hints={"action": "Run `wiki sources` to list registered source IDs."},
+            repair_hints={"action": "Run `folio sources` to list registered source IDs."},
         )
     reg = json.loads(reg_path.read_text(encoding="utf-8"))
     resolved_version = version or reg.get("current_version")

@@ -1,4 +1,4 @@
-"""Offline unit and integration tests for `transfolio update` / `wiki update`."""
+"""Offline unit and integration tests for `folio update`."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ import io
 import json
 import os
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -209,6 +210,10 @@ class TestGitCheckoutUpdater(unittest.TestCase):
             '__version__ = "0.1.0"\n',
             encoding="utf-8",
         )
+        (self.upstream_work / "src" / "knowledge_wiki" / "__main__.py").write_text(
+            'import argparse\nargparse.ArgumentParser(prog="folio").parse_args()\n',
+            encoding="utf-8",
+        )
         for _, subdir in SKILL_MAP:
             skill_dir = self.upstream_work / "skills" / subdir
             skill_dir.mkdir(parents=True)
@@ -366,11 +371,16 @@ class TestGitCheckoutUpdater(unittest.TestCase):
             message="chore: bump version to 0.2.0",
         )
 
+        check = run_update(check_only=True, repo_root=self.clone, home_dir=self.home, bin_dir=bin_dir)
+        self.assertTrue(check["update_available"])
+        self.assertEqual(old_managed_wiki.read_bytes(), old_wiki_content)
+        self.assertFalse((bin_dir / "folio").exists())
+
         res = run_update(
             repo_root=self.clone,
             home_dir=self.home,
             bin_dir=bin_dir,
-            python_exe="/custom/py311",
+            python_exe=sys.executable,
         )
         self.assertEqual(res["status"], "updated")
         self.assertTrue(res["updated"])
@@ -380,12 +390,25 @@ class TestGitCheckoutUpdater(unittest.TestCase):
         self.assertEqual(res["new_commit"], new_sha)
         self.assertEqual(len(res["applied_commits"]), 1)
         self.assertEqual(res["applied_commits"][0]["subject"], "chore: bump version to 0.2.0")
+        self.assertEqual(_run_git(self.clone, ["status", "--porcelain"], env=self.env), "")
 
-        # Managed `wiki` shim was refreshed; foreign `transfolio` shim was preserved untouched.
-        self.assertEqual(res["shims_refresh"]["refreshed"], [str(old_managed_wiki)])
+        # The local legacy launcher is retired and the other checkout keeps its launcher.
+        self.assertEqual(res["shims_refresh"]["refreshed"], [])
         self.assertEqual(res["shims_refresh"]["preserved"], [str(foreign_tf)])
+        self.assertEqual(res["shims_refresh"]["removed"], [str(old_managed_wiki)])
         self.assertEqual(res["shims_refresh"]["absent"], [])
-        self.assertIn("/custom/py311", old_managed_wiki.read_text(encoding="utf-8"))
+        folio = bin_dir / "folio"
+        self.assertEqual(res["shims_refresh"]["installed"], [str(folio)])
+        self.assertIn(sys.executable, folio.read_text(encoding="utf-8"))
+        self.assertTrue(os.access(folio, os.X_OK))
+        self.assertFalse(old_managed_wiki.exists())
+        refreshed = refresh_managed_shims(
+            bin_dir=bin_dir, src_dir=self.clone / "src", python_exe=sys.executable,
+        )
+        self.assertEqual(refreshed["installed"], [])
+        self.assertEqual(refreshed["refreshed"], [str(folio)])
+        self.assertEqual(refreshed["removed"], [])
+        self.assertEqual(refreshed["absent"], [str(old_managed_wiki)])
         self.assertEqual(hardlink.read_bytes(), old_wiki_content)
         self.assertEqual(foreign_tf.read_text(encoding="utf-8"), other_launcher)
 
@@ -401,11 +424,11 @@ class TestGitCheckoutUpdater(unittest.TestCase):
         self.assertEqual(len(res["skills_refresh"]["skipped"]), 1)
         self.assertEqual(list(unused_claude_skills.iterdir()), [])
 
-        # Refreshing a non-existent bin_dir does not create it and marks both shims absent.
+        # Refreshing a non-existent bin_dir does not create it and reports all supported shim paths as absent.
         missing_bin = self.home / "never-created-bin"
         shim_res = refresh_managed_shims(bin_dir=missing_bin)
         self.assertFalse(missing_bin.exists())
-        self.assertEqual(len(shim_res["absent"]), 2)
+        self.assertEqual(len(shim_res["absent"]), 3)
 
     def test_refresh_preserves_custom_scripts_and_symlinks(self) -> None:
         bin_dir = self.home / "bin"
@@ -422,9 +445,68 @@ class TestGitCheckoutUpdater(unittest.TestCase):
         result = refresh_managed_shims(bin_dir=bin_dir, src_dir=self.clone / "src")
 
         self.assertCountEqual(result["preserved"], [str(custom_script), str(symlink)])
+        self.assertFalse((bin_dir / "folio").exists())
+        self.assertEqual(result["installed"], [])
+        self.assertEqual(result["removed"], [])
         self.assertEqual(custom_script.read_text(encoding="utf-8"), custom_text)
         self.assertEqual(symlink.readlink(), shim_target)
         self.assertEqual(shim_target.read_text(encoding="utf-8"), shim_text)
+
+    def test_refresh_preserves_legacy_launcher_when_folio_conflicts(self) -> None:
+        bin_dir = self.home / "bin"
+        bin_dir.mkdir()
+        wiki = bin_dir / "wiki"
+        old_content = _render_shim(sys.executable, self.clone / "src")
+        wiki.write_text(old_content, encoding="utf-8")
+        wiki.chmod(0o755)
+        folio = bin_dir / "folio"
+        folio.write_text("#!/bin/sh\necho user-folio\n", encoding="utf-8")
+        result = refresh_managed_shims(
+            bin_dir=bin_dir, src_dir=self.clone / "src", python_exe=sys.executable,
+        )
+        self.assertEqual(result["installed"], [])
+        self.assertEqual(result["removed"], [])
+        self.assertCountEqual(result["preserved"], [str(folio), str(wiki)])
+        self.assertEqual(result["refreshed"], [])
+        self.assertEqual(wiki.read_text(encoding="utf-8"), old_content)
+        self.assertEqual(folio.read_text(encoding="utf-8"), "#!/bin/sh\necho user-folio\n")
+
+    def test_refresh_retires_legacy_launchers_only_when_folio_runs(self) -> None:
+        bin_dir = self.home / "bin"
+        bin_dir.mkdir()
+        src_dir = self.clone / "src"
+        old_content = _render_shim(sys.executable, src_dir)
+        legacy = [bin_dir / name for name in ("wiki", "transfolio")]
+        for path in legacy:
+            path.write_text(old_content, encoding="utf-8")
+            path.chmod(0o755)
+
+        failed = refresh_managed_shims(
+            bin_dir=bin_dir, src_dir=src_dir, python_exe=str(self.root / "missing-python"),
+        )
+        folio = bin_dir / "folio"
+        self.assertEqual(failed["installed"], [])
+        self.assertEqual(failed["absent"], [str(folio)])
+        self.assertEqual(failed["removed"], [])
+        self.assertFalse(folio.exists())
+        for path in legacy:
+            self.assertEqual(path.read_text(encoding="utf-8"), old_content)
+            self.assertIn(str(path), failed["preserved"])
+
+        folio.write_text(old_content, encoding="utf-8")
+        folio.chmod(0o755)
+        failed = refresh_managed_shims(
+            bin_dir=bin_dir, src_dir=src_dir, python_exe=str(self.root / "missing-python"),
+        )
+        self.assertEqual(failed["refreshed"], [])
+        self.assertEqual(failed["removed"], [])
+        self.assertEqual(folio.read_text(encoding="utf-8"), old_content)
+        self.assertTrue(all(path.exists() for path in legacy))
+
+        with mock.patch.dict(os.environ, {"PYTHON_COLORS": "1"}):
+            retried = refresh_managed_shims(bin_dir=bin_dir, src_dir=src_dir, python_exe=sys.executable)
+        self.assertEqual(retried["removed"], [str(path) for path in legacy])
+        self.assertEqual(list(bin_dir.iterdir()), [folio])
 
     def test_git_safety_guards(self) -> None:
         # --skip-deps + --sync-deps conflict
@@ -777,7 +859,12 @@ class TestPackageInstallUpdater(unittest.TestCase):
                 http_opener=unexpected_request,
             )
         self.assertEqual(ctx.exception.error_code, ErrorCode.INVALID_INPUT)
-        self.assertIn("uvx --refresh", ctx.exception.repair_hints.get("command", ""))
+        self.assertEqual(
+            ctx.exception.repair_hints["command"], "uvx --refresh --from transfolio folio ...",
+        )
+        self.assertEqual(
+            check_res["upgrade_command"], "uvx --refresh --from transfolio folio",
+        )
         unexpected_request.assert_not_called()
 
         # --remote / --branch rejected on package installs
@@ -848,7 +935,7 @@ class TestUpdateCliIntegration(unittest.TestCase):
             self.assertIn("TransFolio Update Check", text)
             self.assertIn("UPDATE AVAILABLE", text)
             self.assertIn("feat(cli): add update", text)
-            self.assertIn("transfolio update --human", text)
+            self.assertIn("folio update --human", text)
 
 
 if __name__ == "__main__":

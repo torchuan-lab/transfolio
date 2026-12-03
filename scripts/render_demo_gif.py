@@ -71,7 +71,7 @@ def main() -> int:
             a1.append(line)
         assert any("Created Sources (3)" in line for line in a1)
         assert any("valid=True, coverage=1.0" in line for line in a1)
-        acts.append(("1/4 · Demo Vault", "1/4 · DEMO VAULT", a1, "$ wiki demo ./transfolio-demo-vault --human", 2400))
+        acts.append(("1/4 · Demo Vault", "1/4 · DEMO VAULT", a1, "$ folio demo ./transfolio-demo-vault --human", 2400))
 
         prep = data(vault, "prepare", "hallucination-check", "--source", "demo-quantization-paper", "--title", "Hallucination Check")
         run_id = prep["data"]["run_id"]
@@ -89,15 +89,15 @@ def main() -> int:
                 a2.insert(a2.index(marker), "")
         a2.append("")
         a2.append("[OK] Fabrication blocked deterministically before entering review or wiki/")
-        acts.append(("2/4 · Hallucination Blocked", "2/4 · SEAL GATE", a2, f"$ wiki seal {run_id} candidate.md --summary changes.md --human", 2800))
+        acts.append(("2/4 · Hallucination Blocked", "2/4 · SEAL GATE", a2, f"$ folio seal {run_id} candidate.md --summary changes.md --human", 2800))
 
         review_p = cli(vault, "review", pid, human=True)
         assert review_p.returncode == 0, review_p.stderr
         a3 = [("  ! Dreaming status: revision_needed" if "Dreaming 诊断状态" in line else line) for line in review_p.stdout.splitlines()]
         a3 = [line for line in a3 if "Next Actions" not in line and "Approve & Publish:" not in line and "Reject:" not in line]
         real_seal = data(vault, "review", pid)["data"]["seal_sha256"]
-        a3.append("Next: wiki publish " + pid + " --revision 1 --seal " + real_seal[:12] + "...")
-        acts.append(("3/4 · Dreaming Drift Review", "3/4 · REVIEW", a3, f"$ wiki review {pid} --human", 2400))
+        a3.append("Next: folio publish " + pid + " --revision 1 --seal " + real_seal[:12] + "...")
+        acts.append(("3/4 · Dreaming Drift Review", "3/4 · REVIEW", a3, f"$ folio review {pid} --human", 2400))
 
         before = data(vault, "status")["data"]["git_head"]
         assert before
@@ -109,10 +109,10 @@ def main() -> int:
         assert status_h.returncode == 0, status_h.stderr
         after = data(vault, "status")["data"]["git_head"]
         assert before == after
-        a4 = [*search.stdout.strip().splitlines(), "", "$ wiki status --human",
+        a4 = [*search.stdout.strip().splitlines(), "", "$ folio status --human",
               "  Vault:    ./transfolio-demo-vault", f"  Git HEAD: {after[:12]}", "  Summary:  3 sources | 1 published topics | 1 pending proposals | 0 subscriptions",
               "", f"[OK] Read-only Q&A verified: Git HEAD unchanged ({before[:12]} == {after[:12]})."]
-        acts.append(("4/4 · Read-Only Q&A + Git Invariant", "4/4 · VERIFIED", a4, "$ wiki search quantization --human", 2800))
+        acts.append(("4/4 · Read-Only Q&A + Git Invariant", "4/4 · VERIFIED", a4, "$ folio search quantization --human", 2800))
 
     forbidden = ("/Users/", "/home/", "/private/tmp/", "/var/folders/", "/tmp/")
     def ascii_safe(value: str) -> str:

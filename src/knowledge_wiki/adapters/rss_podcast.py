@@ -448,8 +448,8 @@ class RssPodcastAdapter:
                     "ask_subscribe": True,
                     "recommended_actions": [
                         "Show the user an interactive list of recent_episodes and let them pick one or more episodes.",
-                        "Ask the user whether they want to subscribe and track this Xiaoyuzhou show via `wiki feed add`.",
-                        "Note: Xiaoyuzhou episodes do not include publisher transcripts; use `--asr qwen3-asr` or `wiki import` once an episode is chosen.",
+                        "Ask the user whether they want to subscribe and track this Xiaoyuzhou show via `folio feed add`.",
+                        "Note: Xiaoyuzhou episodes do not include publisher transcripts; use `--asr qwen3-asr` or `folio import` once an episode is chosen.",
                     ],
                 },
             )
@@ -540,7 +540,7 @@ class RssPodcastAdapter:
                     ErrorCode.FETCH_FAILED,
                     f"Apple Podcasts show id={apple_show_id} does not expose a public RSS feedUrl.",
                     stage="apple_lookup",
-                    repair_hints={"action": "Provide the public RSS feed URL or import transcript via `wiki import`."},
+                    repair_hints={"action": "Provide the public RSS feed URL or import transcript via `folio import`."},
                 )
 
         try:
@@ -637,7 +637,7 @@ class RssPodcastAdapter:
                         stage="download_audio",
                         partial_artifacts={"source_id": source_id, "feed_url": feed_url, "episode_title": episode["title"]},
                         repair_hints=enrich_network_repair_hints(
-                            {"audio_url": audio_url, "action": "Retry capture or provide a local transcript via `wiki import`."},
+                            {"audio_url": audio_url, "action": "Retry capture or provide a local transcript via `folio import`."},
                             exc,
                             target_url=url,
                         ),
@@ -688,7 +688,7 @@ class RssPodcastAdapter:
                     "audio_local_path": str(audio_local_path) if audio_local_path else None,
                 },
                 repair_hints={
-                    "action": "Re-run with `--asr qwen3-asr` (with local ASR running) or import a transcript via `wiki import <path> --kind transcript --source-id "
+                    "action": "Re-run with `--asr qwen3-asr` (with local ASR running) or import a transcript via `folio import <path> --kind transcript --source-id "
                     + source_id
                     + "`.",
                     "source_id": source_id,

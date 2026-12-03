@@ -42,7 +42,7 @@ def create_demo_vault(target_dir: Path, *, force: bool = False) -> dict[str, Any
         if not force:
             raise WikiError(ErrorCode.INVALID_INPUT, f"Target directory is not empty: {root}", repair_hints={"action": "Pass --force to recreate an existing demo Vault or specify a different directory."})
         if not _has_demo_marker(root / DEMO_MARKER_REL):
-            raise WikiError(ErrorCode.INVALID_INPUT, f"Refusing to overwrite non-demo directory with --force: {root}", repair_hints={"action": "Choose a new empty directory for `wiki demo`; --force only recreates Vaults created by `wiki demo`."})
+            raise WikiError(ErrorCode.INVALID_INPUT, f"Refusing to overwrite non-demo directory with --force: {root}", repair_hints={"action": "Choose a new empty directory for `folio demo`; --force only recreates Vaults created by `folio demo`."})
 
     if attachments_non_empty:
         if not _has_demo_marker(attachments / DEMO_ATTACHMENTS_MARKER_NAME):
@@ -141,12 +141,12 @@ def create_demo_vault(target_dir: Path, *, force: bool = False) -> dict[str, Any
             "dream_status": pending.get("dream_status", dream.get("dream_status")),
         },
         "try_commands": [
-            f'wiki --vault "{root}" status',
-            f'wiki --vault "{root}" topics',
-            f'wiki --vault "{root}" search quantization',
-            f'wiki --vault "{root}" show local-inference',
-            f'wiki --vault "{root}" review {pending["proposal_id"]}',
-            f'wiki --vault "{root}" publish {pending["proposal_id"]} --revision {pending["revision"]} --seal {pending["seal_sha256"]}',
-            f'wiki --vault "{root}" mcp --print-config claude-desktop',
+            f'folio --vault "{root}" status',
+            f'folio --vault "{root}" topics',
+            f'folio --vault "{root}" search quantization',
+            f'folio --vault "{root}" show local-inference',
+            f'folio --vault "{root}" review {pending["proposal_id"]}',
+            f'folio --vault "{root}" publish {pending["proposal_id"]} --revision {pending["revision"]} --seal {pending["seal_sha256"]}',
+            f'folio --vault "{root}" mcp --print-config claude-desktop',
         ],
     }

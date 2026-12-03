@@ -143,8 +143,8 @@ class TestHumanFormat(unittest.TestCase):
         self.assertIn("Verified Citations Preview", rev_proc.stdout)
         self.assertIn("Approve & Publish:", rev_proc.stdout)
         resolved_demo = str(self.demo_vault.resolve())
-        self.assertIn(shlex.join(["wiki", "--vault", resolved_demo, "publish", proposal_id]), rev_proc.stdout)
-        self.assertIn(shlex.join(["wiki", "--vault", resolved_demo, "reject", proposal_id]), rev_proc.stdout)
+        self.assertIn(shlex.join(["folio", "--vault", resolved_demo, "publish", proposal_id]), rev_proc.stdout)
+        self.assertIn(shlex.join(["folio", "--vault", resolved_demo, "reject", proposal_id]), rev_proc.stdout)
 
         # 11. `asr status --human`
         asr_proc = _run_cli(["--vault", str(self.demo_vault), "asr", "status", "--human"], env_override=self.env)
@@ -167,7 +167,7 @@ class TestHumanFormat(unittest.TestCase):
         self.assertEqual(proc.stdout.strip(), "")
         self.assertIn("Error [VAULT_NOT_INITIALIZED]", proc.stderr)
         self.assertIn("Resolution Order:", proc.stderr)
-        self.assertIn("wiki init", proc.stderr)
+        self.assertIn("folio init", proc.stderr)
 
     def test_human_doctor_asr_setup_and_feed_schedule_print_config(self) -> None:
         vault_dir = self.root / "batch3-vault"
@@ -228,14 +228,14 @@ class TestHumanFormat(unittest.TestCase):
                         "hf_endpoint": "https://huggingface.co",
                         "mirror_hint": 'Set HF_ENDPOINT="https://hf-mirror.com"',
                     },
-                    "next_command": "wiki asr start",
+                    "next_command": "folio asr start",
                 },
             )
             self.assertIn("TransFolio Local ASR Setup", asr_setup_rendered)
             self.assertIn("Model Download Hints", asr_setup_rendered)
             self.assertIn("~2.0 GB", asr_setup_rendered)
             self.assertIn("hf-mirror.com", asr_setup_rendered)
-            self.assertIn("wiki asr start", asr_setup_rendered)
+            self.assertIn("folio asr start", asr_setup_rendered)
 
             # 4. `feed schedule print-config systemd --human` and `cron --human`
             sys_proc = _run_cli(
@@ -310,10 +310,10 @@ class TestHumanFormat(unittest.TestCase):
         resolved_demo = str(self.demo_vault.resolve())
         pub_tokens = shlex.split(pub_line)
         rej_tokens = shlex.split(rej_line)
-        self.assertEqual(pub_tokens[0], "wiki")
+        self.assertEqual(pub_tokens[0], "folio")
         self.assertIn("--vault", pub_tokens)
         self.assertIn(resolved_demo, pub_tokens)
-        self.assertEqual(rej_tokens[0], "wiki")
+        self.assertEqual(rej_tokens[0], "folio")
         self.assertIn("--vault", rej_tokens)
         self.assertIn(resolved_demo, rej_tokens)
 
@@ -344,7 +344,12 @@ class TestHumanFormat(unittest.TestCase):
                     {"sha": "2222222", "subject": "feat(cli): add update command"},
                 ],
                 "deps_sync": {"status": "synced", "reason": "pyproject.toml changed"},
-                "shims_refresh": {"refreshed": ["/tmp/bin/wiki"], "preserved": [], "absent": []},
+                "shims_refresh": {
+                    "refreshed": ["/tmp/bin/folio"],
+                    "preserved": [],
+                    "absent": [],
+                    "removed": ["/tmp/bin/wiki", "/tmp/bin/transfolio"],
+                },
                 "skills_refresh": {
                     "refreshed_dirs": ["/tmp/.codex/skills"],
                     "linked": ["/tmp/.codex/skills/knowledge-wiki-capture"],
@@ -361,7 +366,21 @@ class TestHumanFormat(unittest.TestCase):
         self.assertIn("feat(cli): add update command", git_updated)
         self.assertIn("Environment Sync", git_updated)
         self.assertIn("1 refreshed", git_updated)
+        self.assertIn("2 removed", git_updated)
+        self.assertIn("/tmp/bin/wiki", git_updated)
+        self.assertIn("/tmp/bin/transfolio", git_updated)
+        self.assertEqual(git_updated.count("folio mcp --print-config <client>"), 1)
         self.assertIn("User Vaults", git_updated)
+
+        git_up_to_date = render_human_response(
+            "update",
+            {
+                "install_method": "git",
+                "status": "up_to_date",
+                "shims_refresh": {"refreshed": ["/tmp/bin/folio"], "removed": []},
+            },
+        )
+        self.assertNotIn("folio mcp --print-config <client>", git_up_to_date)
 
         # 2. Git check update_available with dirty warning and incoming commits
         git_check = render_human_response(
@@ -393,7 +412,7 @@ class TestHumanFormat(unittest.TestCase):
         self.assertIn("2 uncommitted change(s)", git_check)
         self.assertIn("Incoming Commits (2)", git_check)
         self.assertIn("fix(seal): tighten check", git_check)
-        self.assertIn("Run: transfolio update --human", git_check)
+        self.assertIn("Run: folio update --human", git_check)
 
         # 3. Package install up_to_date and updated
         pkg_up_to_date = render_human_response(

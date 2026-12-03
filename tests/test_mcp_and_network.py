@@ -13,6 +13,7 @@ import tempfile
 import tomllib
 import unittest
 from pathlib import Path
+from unittest import mock
 from urllib.error import URLError
 
 from knowledge_wiki.adapters.arxiv import ArxivAdapter
@@ -20,8 +21,9 @@ from knowledge_wiki.adapters.base import is_network_restricted_error
 from knowledge_wiki.adapters.rss_podcast import RssPodcastAdapter
 from knowledge_wiki.errors import ErrorCode, WikiError
 from knowledge_wiki.installer import (
+    _render_shim,
     build_agent_launch_plan,
-    install_wiki_shim,
+    install_cli_shims,
     register_mcp_servers,
     run_doctor,
     unregister_mcp_servers,
@@ -97,7 +99,23 @@ class TestMcpProfilesAndExtensions(unittest.TestCase):
             payload = json.loads(error["content"][0]["text"])
             self.assertTrue(error["isError"])
             self.assertEqual(payload["error_code"], ErrorCode.INVALID_INPUT)
-            self.assertIn("repair_hints", payload)
+            self.assertEqual(payload["repair_hints"]["cli_alternative"], "folio prepare")
+            for tool, arguments, command in (
+                ("wiki_list_episodes", {}, "folio episodes"),
+                ("wiki_feed_digest_config", {}, "folio feed digest-config"),
+                ("wiki_feed_schedule", {}, "folio feed schedule status"),
+                ("wiki_feed_schedule", {"action": "install"}, "folio feed schedule install"),
+            ):
+                with self.subTest(tool=tool, arguments=arguments):
+                    error = server.call_tool(tool, arguments)
+                    payload = json.loads(error["content"][0]["text"])
+                    self.assertTrue(error["isError"])
+                    self.assertEqual(payload["repair_hints"]["cli_alternative"], command)
+            bridge = KnowledgeWikiMcpServer(default_vault=root, profile="bridge")
+            error = bridge.call_tool("wiki_read_evidence", {})
+            payload = json.loads(error["content"][0]["text"])
+            self.assertTrue(error["isError"])
+            self.assertEqual(payload["repair_hints"]["cli_alternative"], "folio evidence")
             caps = server.handle_message({"id": 2, "method": "initialize", "params": {}})["result"]["capabilities"]
             self.assertEqual(set(caps), {"tools", "resources", "prompts"})
             resources = server.handle_message({"id": 3, "method": "resources/list"})["result"]["resources"]
@@ -115,6 +133,29 @@ class TestMcpProfilesAndExtensions(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
             data = json.loads(proc.stdout)["data"]
             self.assertEqual(data["profile"], expected)
+            if client == "claude-desktop":
+                self.assertEqual(data["command"], "uvx")
+                self.assertEqual(data["args"], ["--from", "transfolio", "folio", "mcp", "--profile", "reader"])
+
+    def test_local_mcp_config_uses_folio_or_module_with_a_legacy_invocation(self):
+        with tempfile.TemporaryDirectory() as td:
+            home = Path(td).resolve()
+            bin_dir = home / "bin"
+            bin_dir.mkdir()
+            legacy = bin_dir / "wiki"
+            legacy.write_text(_render_shim(sys.executable, PKG_ROOT / "src"), encoding="utf-8")
+            legacy.chmod(0o755)
+
+            with mock.patch.dict(os.environ, {"KW_WIKI_BIN": str(legacy)}):
+                config = render_mcp_client_config("codex", home_dir=home, bin_dir=bin_dir, argv0=str(legacy))
+                self.assertEqual(config["command"], sys.executable)
+                self.assertEqual(config["args"], ["-m", "knowledge_wiki", "mcp", "--profile", "bridge"])
+                self.assertEqual(config["env"], {"PYTHONPATH": str(PKG_ROOT / "src")})
+
+                shim = install_cli_shims(bin_dir=bin_dir)
+                config = render_mcp_client_config("codex", home_dir=home, bin_dir=bin_dir, argv0=str(legacy))
+                self.assertEqual(config["command"], shim["path"])
+                self.assertEqual(config["args"], ["mcp", "--profile", "bridge"])
 
     def test_installer_rejects_invalid_mcp_profile(self):
         with self.assertRaises(WikiError) as register_error:
@@ -292,7 +333,7 @@ class TestMcpAndNetworkDiagnostics(unittest.TestCase):
             err_payload = json.loads(err_res["content"][0]["text"])
             self.assertFalse(err_payload["ok"])
 
-            # Verify CLI `wiki evidence` pagination too.
+            # Verify CLI `folio evidence` pagination too.
             env = self._git_env(root / "home")
             cli_ev = subprocess.run(
                 [sys.executable, "-m", "knowledge_wiki", "--vault", str(vault_dir), "evidence", "arxiv-2601.12345", "--start-line", "6", "--max-lines", "50"],
@@ -351,9 +392,9 @@ class TestMcpAndNetworkDiagnostics(unittest.TestCase):
             fake_home = root / "home"
             fake_home.mkdir()
             bin_dir = fake_home / ".local" / "bin"
-            shim = install_wiki_shim(bin_dir=bin_dir)
+            shim = install_cli_shims(bin_dir=bin_dir)
 
-            reg = register_mcp_servers(["codex"], home_dir=fake_home, wiki_bin=Path(shim["path"]))
+            reg = register_mcp_servers(["codex"], home_dir=fake_home, folio_bin=Path(shim["path"]))
             self.assertEqual(reg["registered"], ["codex"])
             self.assertEqual(reg["errors"], [])
 
@@ -365,18 +406,26 @@ class TestMcpAndNetworkDiagnostics(unittest.TestCase):
             rem = unregister_mcp_servers(home_dir=fake_home)
             self.assertEqual(rem["removed_mcp"], ["codex"])
 
-            # Verify vault_path binding writes `--vault <vault_dir>` into Codex config, stays managed, and removes cleanly.
+            # Registration replaces a retired launcher reference and binds the specified Vault.
+            config_path = fake_home / ".codex" / "config.toml"
+            config_path.write_text(
+                '[mcp_servers.knowledge-wiki]\n'
+                f'command = {json.dumps(str(bin_dir / "wiki"))}\n'
+                'args = ["mcp"]\n',
+                encoding="utf-8",
+            )
             vault_dir = self._init_temp_vault(root / "bound")
             reg_bound = register_mcp_servers(
                 ["codex"],
                 home_dir=fake_home,
-                wiki_bin=Path(shim["path"]),
+                folio_bin=Path(shim["path"]),
                 vault_path=vault_dir,
             )
             self.assertEqual(reg_bound["registered"], ["codex"])
             self.assertEqual(reg_bound["vault_path"], str(vault_dir.resolve()))
-            cfg_data = tomllib.loads((fake_home / ".codex" / "config.toml").read_text(encoding="utf-8"))
+            cfg_data = tomllib.loads(config_path.read_text(encoding="utf-8"))
             entry = cfg_data["mcp_servers"]["knowledge-wiki"]
+            self.assertEqual(entry["command"], shim["path"])
             self.assertIn("--vault", entry["args"])
             self.assertIn(str(vault_dir.resolve()), entry["args"])
             self.assertLess(entry["args"].index("--vault"), entry["args"].index("mcp"))
@@ -390,16 +439,74 @@ class TestMcpAndNetworkDiagnostics(unittest.TestCase):
             self.assertEqual(rem_bound["removed_mcp"], ["codex"])
 
             # Non-managed user MCP entry named knowledge-wiki must be preserved.
+            foreign_folio = root / "other-bin" / "folio"
+            foreign_folio.parent.mkdir()
+            foreign_folio.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            foreign_folio.chmod(0o755)
             (fake_home / ".codex" / "config.toml").write_text(
-                '[mcp_servers.knowledge-wiki]\ncommand = "/usr/bin/custom-server"\nargs = ["--serve"]\n',
+                f'[mcp_servers.knowledge-wiki]\ncommand = "{foreign_folio}"\nargs = ["mcp"]\n',
                 encoding="utf-8",
             )
-            reg2 = register_mcp_servers(["codex"], home_dir=fake_home, wiki_bin=Path(shim["path"]))
+            reg2 = register_mcp_servers(["codex"], home_dir=fake_home, folio_bin=Path(shim["path"]))
             self.assertEqual(reg2["registered"], [])
             self.assertEqual(len(reg2["skipped"]), 1)
             rem2 = unregister_mcp_servers(home_dir=fake_home)
             self.assertEqual(rem2["removed_mcp"], [])
             self.assertEqual(rem2["preserved_mcp"], ["codex"])
+
+    def test_mcp_registration_recognizes_packaged_folio(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp).resolve()
+            console = home / "tool-env" / "bin" / "folio"
+            console.parent.mkdir(parents=True)
+            launcher = f"#!{sys.executable}\nfrom knowledge_wiki.cli import main\n"
+            console.write_text(launcher, encoding="utf-8")
+            console.chmod(0o755)
+            shim = home / ".local" / "bin" / "folio"
+            shim.parent.mkdir(parents=True)
+            shim.symlink_to(console)
+            codex_config = home / ".codex" / "config.toml"
+            codex_config.parent.mkdir()
+            codex_config.write_text(
+                '[mcp_servers.knowledge-wiki]\n'
+                f'command = {json.dumps(str(shim))}\n'
+                'args = ["mcp"]\n',
+                encoding="utf-8",
+            )
+            codex = str(home / "codex")
+            report = run_doctor(home_dir=home)
+            entry = next(client for client in report["mcp_clients"] if client["id"] == "codex")
+            self.assertTrue(entry["registered"])
+            self.assertTrue(entry["managed"])
+
+            completed = subprocess.CompletedProcess(args=[], returncode=0, stdout="", stderr="")
+            with (
+                mock.patch("knowledge_wiki.installer.shutil.which", return_value=codex),
+                mock.patch("knowledge_wiki.installer.subprocess.run", return_value=completed) as run,
+            ):
+                vault = home / "vault"
+                registered = register_mcp_servers(
+                    ["codex"], home_dir=home, folio_bin=shim, vault_path=vault, mcp_profile="reader",
+                )
+                self.assertEqual(registered["registered"], ["codex"])
+                self.assertEqual(
+                    [call.args[0] for call in run.call_args_list],
+                    [
+                        [codex, "mcp", "remove", "knowledge-wiki"],
+                        [
+                            codex, "mcp", "add", "knowledge-wiki", "--", str(console),
+                            "--vault", str(vault), "mcp", "--profile", "reader",
+                        ],
+                    ],
+                )
+                self.assertEqual(unregister_mcp_servers(home_dir=home)["removed_mcp"], ["codex"])
+                self.assertEqual(run.call_args.args[0], [codex, "mcp", "remove", "knowledge-wiki"])
+
+                # A namesake script with a comment about TransFolio is still unmanaged.
+                console.write_text("#!/bin/sh\n# from knowledge_wiki.cli import main\n", encoding="utf-8")
+                run.reset_mock()
+                self.assertEqual(unregister_mcp_servers(home_dir=home)["preserved_mcp"], ["codex"])
+                run.assert_not_called()
 
     def test_proposals_status_review_card_and_agent_launcher(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -473,9 +580,9 @@ class TestMcpAndNetworkDiagnostics(unittest.TestCase):
                 rev_check = review_proposal(vault, rev["proposal_id"], revision=1)
                 self.assertEqual(rev_check["review_card"]["proposal_id"], rev["proposal_id"])
 
-                # Verify `wiki agent` launch plan for both Codex and Claude Code.
+                # Verify `folio agent` launch plan for both Codex and Claude Code.
                 bin_dir = root / "bin"
-                shim = install_wiki_shim(bin_dir=bin_dir)
+                shim = install_cli_shims(bin_dir=bin_dir)
                 codex_plan = build_agent_launch_plan(
                     vault_path=vault_dir,
                     tool="codex",
@@ -505,7 +612,7 @@ class TestMcpAndNetworkDiagnostics(unittest.TestCase):
                 cfg_json = json.loads(claude_plan["argv"][claude_plan["argv"].index("--mcp-config") + 1])
                 self.assertIn("knowledge-wiki", cfg_json["mcpServers"])
 
-                # Verify CLI `wiki agent --dry-run` via shim sets KW_WIKI_BIN cleanly.
+                # Verify CLI `folio agent --dry-run` via shim sets KW_WIKI_BIN cleanly.
                 dry = subprocess.run(
                     [str(shim["path"]), "--vault", str(vault_dir), "agent", "--tool", "codex", "--dry-run"],
                     capture_output=True, text=True, env=env, timeout=20,

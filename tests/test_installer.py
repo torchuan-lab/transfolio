@@ -4,17 +4,20 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import socket
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from knowledge_wiki.asr import write_vault_asr_config
-from knowledge_wiki.errors import ErrorCode, WikiError
 from knowledge_wiki.installer import (
+    _render_shim,
     install_skills_to_dirs,
-    install_wiki_shim,
+    install_cli_shims,
     run_doctor,
     run_interactive_setup,
     uninstall_knowledge_wiki,
@@ -48,7 +51,7 @@ class TestInstaller(unittest.TestCase):
             attach_dir = root / "my-attachments"
 
             # Simulated interactive answers:
-            # 1) install wiki shim -> y
+            # 1) install folio shim -> y
             # 2) choose agent indices -> 2,3 (Codex, Claude Code)
             # 3) init vault -> y
             # 4) vault path -> vault_dir
@@ -73,7 +76,7 @@ class TestInstaller(unittest.TestCase):
                 os.environ.clear()
                 os.environ.update(old_env)
 
-            shim = bin_dir / "wiki"
+            shim = bin_dir / "folio"
             self.assertTrue(result["shim"]["installed"])
             self.assertTrue(shim.is_file())
             self.assertEqual(len(result["skills"]["linked"]), 6)  # 3 skills x 2 agents
@@ -81,7 +84,7 @@ class TestInstaller(unittest.TestCase):
             self.assertTrue((fake_home / ".claude" / "skills" / "knowledge-wiki-capture").is_symlink())
             self.assertTrue((vault_dir / ".knowledge-wiki" / "config.json").is_file())
 
-            # Execute installed `wiki` shim directly using KW_VAULT env var (no PYTHONPATH needed!).
+            # Execute the folio launcher directly using KW_VAULT.
             run_env = self._git_env(fake_home)
             run_env.pop("PYTHONPATH", None)
             run_env["KW_VAULT"] = str(vault_dir)
@@ -107,6 +110,7 @@ class TestInstaller(unittest.TestCase):
             # Uninstall removes managed shim & symlinks while leaving Vault untouched.
             uninst = uninstall_knowledge_wiki(home_dir=fake_home, bin_dir=bin_dir)
             self.assertEqual(uninst["removed_shim"], str(shim.resolve()))
+            self.assertEqual(uninst["removed_shims"], [str(shim.resolve())])
             self.assertEqual(len(uninst["removed_skills"]), 6)
             self.assertFalse(shim.exists())
             self.assertTrue((vault_dir / "wiki" / "_index.md").is_file())
@@ -116,12 +120,13 @@ class TestInstaller(unittest.TestCase):
             root = Path(tmp)
             bin_dir = root / "bin"
             bin_dir.mkdir()
-            foreign_wiki = bin_dir / "wiki"
-            foreign_wiki.write_text("#!/bin/sh\necho foreign\n", encoding="utf-8")
+            foreign_folio = bin_dir / "folio"
+            foreign_folio.write_text("#!/bin/sh\necho foreign\n", encoding="utf-8")
 
-            with self.assertRaises(WikiError) as ctx:
-                install_wiki_shim(bin_dir=bin_dir)
-            self.assertEqual(ctx.exception.error_code, ErrorCode.INVALID_INPUT)
+            install_result = install_cli_shims(bin_dir=bin_dir)
+            self.assertFalse(install_result["installed"])
+            self.assertEqual(install_result["skipped_shims"][0]["path"], str(foreign_folio.resolve()))
+            self.assertEqual(foreign_folio.read_text(encoding="utf-8"), "#!/bin/sh\necho foreign\n")
 
             # Pre-existing user skill directory must be skipped, never deleted or overwritten.
             skills_dir = root / "agent-skills"
@@ -137,8 +142,9 @@ class TestInstaller(unittest.TestCase):
             # Uninstall also preserves foreign shim.
             uninst = uninstall_knowledge_wiki(home_dir=root, bin_dir=bin_dir)
             self.assertIsNone(uninst["removed_shim"])
-            self.assertEqual(uninst["preserved_shim"], str(foreign_wiki.resolve()))
-            self.assertTrue(foreign_wiki.is_file())
+            self.assertEqual(uninst["preserved_shim"], str(foreign_folio.resolve()))
+            self.assertEqual(uninst["preserved_shims"], [str(foreign_folio.resolve())])
+            self.assertTrue(foreign_folio.is_file())
 
     def test_install_sh_non_interactive_and_uninstall_roundtrip(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -169,12 +175,12 @@ class TestInstaller(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, proc.stderr)
             payload = json.loads(proc.stdout)
             self.assertTrue(payload["ok"])
-            self.assertTrue((bin_dir / "wiki").is_file())
+            self.assertTrue((bin_dir / "folio").is_file())
             self.assertTrue((vault_dir / ".knowledge-wiki" / "config.json").is_file())
 
             # Doctor check via installed binary
             doc_proc = subprocess.run(
-                [str(bin_dir / "wiki"), "doctor", "--bin-dir", str(bin_dir)],
+                [str(bin_dir / "folio"), "doctor", "--bin-dir", str(bin_dir)],
                 capture_output=True,
                 text=True,
                 env=env,
@@ -182,7 +188,8 @@ class TestInstaller(unittest.TestCase):
             )
             self.assertEqual(doc_proc.returncode, 0, doc_proc.stderr)
             doc_data = json.loads(doc_proc.stdout)["data"]
-            self.assertTrue(doc_data["wiki_command_installed"])
+            self.assertTrue(doc_data["folio_command_installed"])
+            self.assertFalse(doc_data["wiki_command_installed"])
 
             # Clean uninstall via install.sh --uninstall --json
             u_proc = subprocess.run(
@@ -194,8 +201,8 @@ class TestInstaller(unittest.TestCase):
             )
             self.assertEqual(u_proc.returncode, 0, u_proc.stderr)
             u_data = json.loads(u_proc.stdout)["data"]
-            self.assertEqual(u_data["removed_shim"], str((bin_dir / "wiki").resolve()))
-            self.assertFalse((bin_dir / "wiki").exists())
+            self.assertEqual(u_data["removed_shims"], [str((bin_dir / "folio").resolve())])
+            self.assertFalse((bin_dir / "folio").exists())
             self.assertTrue((vault_dir / "wiki" / "_index.md").is_file())
 
     def test_doctor_is_read_only(self) -> None:
@@ -240,16 +247,16 @@ class TestInstaller(unittest.TestCase):
             self.assertFalse(res["vault"]["registered_in_obsidian"])
             self.assertFalse(res["vault"]["opened_obsidian"])
             setup_output = "\n".join(logs)
-            self.assertIn("wiki demo", setup_output)
-            self.assertIn("wiki agent", setup_output)
-            self.assertIn("wiki mcp --print-config", setup_output)
+            self.assertIn("folio demo", setup_output)
+            self.assertIn("folio agent", setup_output)
+            self.assertIn("folio mcp --print-config", setup_output)
             self.assertIn("TRANSFOLIO_VAULT", setup_output)
 
-            # Verify running `wiki topics` from work_dir auto-resolves ./vault without --vault or KW_VAULT.
+            # Verify running `folio topics` from work_dir auto-resolves ./vault without --vault or KW_VAULT.
             run_env = self._git_env(fake_home)
             run_env.pop("PYTHONPATH", None)
             proc = subprocess.run(
-                [str(bin_dir / "wiki"), "topics"],
+                [str(bin_dir / "folio"), "topics"],
                 cwd=str(work_dir),
                 capture_output=True,
                 text=True,
@@ -259,11 +266,11 @@ class TestInstaller(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, proc.stderr)
             self.assertEqual(json.loads(proc.stdout)["data"]["count"], 0)
 
-            # Verify `wiki init` with no arguments creates ./vault inside an empty directory.
+            # Verify `folio init` with no arguments creates ./vault inside an empty directory.
             work_dir2 = root / "workspace2"
             work_dir2.mkdir()
             proc_init = subprocess.run(
-                [str(bin_dir / "wiki"), "init"],
+                [str(bin_dir / "folio"), "init"],
                 cwd=str(work_dir2),
                 capture_output=True,
                 text=True,
@@ -273,65 +280,152 @@ class TestInstaller(unittest.TestCase):
             self.assertEqual(proc_init.returncode, 0, proc_init.stderr)
             self.assertTrue((work_dir2 / "vault" / ".knowledge-wiki" / "config.json").is_file())
 
-    def test_dual_shims_install_execute_doctor_and_uninstall(self) -> None:
+    def test_folio_install_retires_managed_legacy_shims(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
+            root = Path(tmp).resolve()
             fake_home = root / "home"
             bin_dir = fake_home / ".local" / "bin"
-            vault_dir = root / "dual-vault"
+            bin_dir.mkdir(parents=True)
+            folio = bin_dir / "folio"
+            legacy = [bin_dir / name for name in ("wiki", "transfolio")]
+            for path in legacy:
+                path.write_text(_render_shim(sys.executable, PKG_ROOT / "src"), encoding="utf-8")
+                path.chmod(0o755)
+
+            failed = install_cli_shims(bin_dir=bin_dir, python_exe=str(root / "missing-python"))
+            self.assertFalse(failed["installed"])
+            self.assertEqual(failed["removed_shims"], [])
+            self.assertCountEqual(bin_dir.iterdir(), legacy)
+
+            res = install_cli_shims(bin_dir=bin_dir)
+            self.assertTrue(res["installed"])
+            self.assertEqual(res["path"], str(folio))
+            self.assertIsNone(res["transfolio_path"])
+            self.assertEqual(res["installed_shims"], [str(folio)])
+            self.assertEqual(res["removed_shims"], [str(path) for path in legacy])
+            self.assertEqual(list(bin_dir.iterdir()), [folio])
+
+            upgraded = run_doctor(home_dir=fake_home, bin_dir=bin_dir)
+            self.assertTrue(upgraded["folio_command_installed"])
+            self.assertEqual(upgraded["folio_command_path"], str(folio))
+            self.assertFalse(upgraded["wiki_command_installed"])
+            self.assertFalse(upgraded["transfolio_command_installed"])
+
             env = self._git_env(fake_home)
             env.pop("PYTHONPATH", None)
-
-            res = install_wiki_shim(bin_dir=bin_dir)
-            wiki_shim = bin_dir / "wiki"
-            transfolio_shim = bin_dir / "transfolio"
-            self.assertTrue(res["installed"])
-            self.assertEqual(res["path"], str(wiki_shim.resolve()))
-            self.assertEqual(res["transfolio_path"], str(transfolio_shim.resolve()))
-            self.assertEqual(res["installed_shims"], [str(wiki_shim.resolve()), str(transfolio_shim.resolve())])
-            self.assertTrue(wiki_shim.is_file())
-            self.assertTrue(transfolio_shim.is_file())
-
-            report = run_doctor(home_dir=fake_home, bin_dir=bin_dir)
-            self.assertTrue(report["wiki_command_installed"])
-            self.assertEqual(report["wiki_command_path"], str(wiki_shim.resolve()))
-            self.assertTrue(report["transfolio_command_installed"])
-            self.assertEqual(report["transfolio_command_path"], str(transfolio_shim.resolve()))
-
-            # Both `wiki` and `transfolio` shims execute cleanly without PYTHONPATH.
-            p_init = subprocess.run(
-                [str(transfolio_shim), "init", str(vault_dir)],
-                capture_output=True,
-                text=True,
-                env=env,
-                timeout=30,
+            proc = subprocess.run(
+                [str(folio), "--help"], cwd=root, env=env,
+                capture_output=True, text=True, timeout=30,
             )
-            self.assertEqual(p_init.returncode, 0, p_init.stderr)
-            self.assertTrue(json.loads(p_init.stdout)["ok"])
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertTrue(proc.stdout.startswith("usage: folio "))
 
-            for shim_bin in (wiki_shim, transfolio_shim):
-                p_topics = subprocess.run(
-                    [str(shim_bin), "--vault", str(vault_dir), "topics"],
-                    capture_output=True,
-                    text=True,
-                    env=env,
-                    timeout=30,
-                )
-                self.assertEqual(p_topics.returncode, 0, p_topics.stderr)
-                self.assertEqual(json.loads(p_topics.stdout)["data"]["count"], 0)
+            retry = install_cli_shims(bin_dir=bin_dir)
+            self.assertEqual(retry["installed_shims"], [str(folio)])
+            self.assertEqual(retry["removed_shims"], [])
+            self.assertEqual(list(bin_dir.iterdir()), [folio])
 
-            # Uninstall removes both managed shims cleanly.
+    def test_launcher_probe_requires_the_shims_own_pythonpath_export(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            source = root / "src"
+            module = source / "knowledge_wiki"
+            module.mkdir(parents=True)
+            (module / "__main__.py").write_text('print("usage: folio --help")\n', encoding="utf-8")
+
+            # Disable site-packages so an installed TransFolio cannot mask a broken shim.
+            python = root / "python"
+            python.write_text(f'#!/bin/sh\nexec {shlex.quote(sys.executable)} -S "$@"\n', encoding="utf-8")
+            python.chmod(0o755)
+            bin_dir = root / "bin"
+            bin_dir.mkdir()
+            content = _render_shim(str(python), source)
+            legacy = bin_dir / "wiki"
+            legacy.write_text(content, encoding="utf-8")
+            legacy.chmod(0o755)
+
+            # An inherited PYTHONPATH or a module in the working directory must not make the probe pass.
+            shadow = bin_dir / "knowledge_wiki.py"
+            shadow.write_text('print("usage: folio from shadow")\n', encoding="utf-8")
+            broken = "\n".join(line for line in content.split("\n") if not line.startswith("export PYTHONPATH="))
+            with mock.patch.dict(os.environ, {"PYTHONPATH": str(source)}):
+                with mock.patch("knowledge_wiki.installer._render_shim", return_value=broken):
+                    failed = install_cli_shims(bin_dir=bin_dir, python_exe=str(python), src_dir=source)
+                self.assertFalse(failed["installed"])
+                self.assertEqual(failed["removed_shims"], [])
+                self.assertEqual(legacy.read_text(encoding="utf-8"), content)
+                self.assertFalse((bin_dir / "folio").exists())
+
+                installed = install_cli_shims(bin_dir=bin_dir, python_exe=str(python), src_dir=source)
+            self.assertTrue(installed["installed"])
+            self.assertEqual(installed["removed_shims"], [str(legacy)])
+
+    def test_uninstall_cleans_managed_legacy_shims_without_folio(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            fake_home = root / "home"
+            bin_dir = fake_home / ".local" / "bin"
+            bin_dir.mkdir(parents=True)
+            legacy = [bin_dir / name for name in ("wiki", "transfolio")]
+            for path in legacy:
+                path.write_text(_render_shim(sys.executable, PKG_ROOT / "src"), encoding="utf-8")
+                path.chmod(0o755)
+
             uninst = uninstall_knowledge_wiki(home_dir=fake_home, bin_dir=bin_dir)
-            self.assertEqual(uninst["removed_shim"], str(wiki_shim.resolve()))
-            self.assertEqual(
-                uninst["removed_shims"],
-                [str(wiki_shim.resolve()), str(transfolio_shim.resolve())],
-            )
+            self.assertEqual(uninst["removed_shim"], str(legacy[0]))
+            self.assertEqual(uninst["removed_shims"], [str(path) for path in legacy])
             self.assertEqual(uninst["preserved_shims"], [])
-            self.assertFalse(wiki_shim.exists())
-            self.assertFalse(transfolio_shim.exists())
+            self.assertEqual(list(bin_dir.iterdir()), [])
 
-    def test_interactive_setup_falls_back_to_transfolio_when_foreign_wiki_exists_and_prints_guidance(self) -> None:
+    def test_packaged_setup_reuses_existing_console_script(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            home = root / "home"
+            bin_dir = home / ".local" / "bin"
+            bin_dir.mkdir(parents=True)
+            console = root / "venv" / "bin" / "folio"
+            console.parent.mkdir(parents=True)
+            source = f"#!{sys.executable}\nfrom knowledge_wiki.cli import main\n"
+            console.write_text(source, encoding="utf-8")
+            console.chmod(0o755)
+            shim = bin_dir / "folio"
+            shim.symlink_to(console)
+            vault = root / "vault"
+            log: list[str] = []
+            env = self._git_env(home)
+            env["PATH"] = os.pathsep.join((str(bin_dir), env["PATH"]))
+
+            with (
+                mock.patch.dict(os.environ, env),
+                mock.patch("knowledge_wiki.installer.package_root", return_value=root / "installed"),
+                mock.patch("knowledge_wiki.installer._detect_mcp_clients", return_value=[
+                    {"id": "codex", "label": "Codex", "cli_available": True},
+                ]),
+                mock.patch("knowledge_wiki.installer.register_mcp_servers", return_value={
+                    "registered": ["codex"], "skipped": [], "errors": [],
+                }) as register,
+            ):
+                result = run_interactive_setup(
+                    home_dir=home, bin_dir=bin_dir, vault_path=vault, assume_yes=True,
+                    open_obsidian=False, configure_mcp=True, print_fn=log.append,
+                )
+                register.assert_called_once_with(["codex"], home_dir=home, folio_bin=shim, vault_path=vault)
+                uninstall = uninstall_knowledge_wiki(home_dir=home, bin_dir=bin_dir)
+
+            self.assertTrue(result["shim"]["installed"])
+            self.assertEqual(result["shim"]["path"], str(shim))
+            self.assertEqual(result["shim"]["installed_shims"], [])
+            self.assertEqual(result["shim"]["skipped_shims"], [])
+            self.assertIn("    folio demo --human", log)
+            self.assertEqual(uninstall["preserved_shim"], str(shim))
+            self.assertEqual(uninstall["preserved_shims"], [str(shim)])
+            self.assertTrue(shim.is_symlink())
+            self.assertEqual(console.read_text(encoding="utf-8"), source)
+
+            # Source setup must still refuse to replace the package manager's launcher.
+            self.assertFalse(install_cli_shims(bin_dir=bin_dir)["installed"])
+
+    def test_interactive_setup_shows_direct_module_command_when_folio_conflicts(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             fake_home = root / "home"
@@ -339,8 +433,12 @@ class TestInstaller(unittest.TestCase):
             work_dir.mkdir()
             bin_dir = fake_home / ".local" / "bin"
             bin_dir.mkdir(parents=True)
-            foreign_wiki = bin_dir / "wiki"
-            foreign_wiki.write_text("#!/bin/sh\necho foreign-wiki\n", encoding="utf-8")
+            foreign_folio = bin_dir / "folio"
+            foreign_folio.write_text("#!/bin/sh\necho foreign-folio\n", encoding="utf-8")
+            old_wiki = bin_dir / "wiki"
+            old_content = _render_shim(sys.executable, PKG_ROOT / "src")
+            old_wiki.write_text(old_content, encoding="utf-8")
+            old_wiki.chmod(0o755)
 
             env = self._git_env(fake_home)
             old_env = dict(os.environ)
@@ -360,33 +458,34 @@ class TestInstaller(unittest.TestCase):
                 os.environ.clear()
                 os.environ.update(old_env)
 
-            transfolio_shim = bin_dir / "transfolio"
-            self.assertTrue(res["shim"]["installed"])
-            self.assertEqual(res["shim"]["path"], str(transfolio_shim.resolve()))
-            self.assertEqual(res["shim"]["transfolio_path"], str(transfolio_shim.resolve()))
-            self.assertEqual(res["shim"]["installed_shims"], [str(transfolio_shim.resolve())])
+            self.assertFalse(res["shim"]["installed"])
+            self.assertEqual(res["shim"]["path"], str(foreign_folio.resolve()))
+            self.assertIsNone(res["shim"]["transfolio_path"])
+            self.assertEqual(res["shim"]["installed_shims"], [])
+            self.assertEqual(res["shim"]["removed_shims"], [])
             self.assertEqual(len(res["shim"]["skipped_shims"]), 1)
-            self.assertEqual(res["shim"]["skipped_shims"][0]["name"], "wiki")
-            self.assertEqual(foreign_wiki.read_text(encoding="utf-8"), "#!/bin/sh\necho foreign-wiki\n")
-            self.assertTrue(transfolio_shim.is_file())
+            self.assertEqual(res["shim"]["skipped_shims"][0]["name"], "folio")
+            self.assertEqual(foreign_folio.read_text(encoding="utf-8"), "#!/bin/sh\necho foreign-folio\n")
+            self.assertEqual(old_wiki.read_text(encoding="utf-8"), old_content)
+            self.assertCountEqual(bin_dir.iterdir(), [foreign_folio, old_wiki])
 
             output = "\n".join(logs)
-            self.assertIn("transfolio demo", output)
-            self.assertIn("transfolio agent", output)
-            self.assertIn("transfolio mcp --print-config", output)
+            self.assertIn("-m knowledge_wiki demo", output)
+            self.assertIn("-m knowledge_wiki agent", output)
+            self.assertIn("-m knowledge_wiki mcp --print-config", output)
             self.assertIn("TRANSFOLIO_VAULT", output)
-            self.assertNotIn("wiki demo", output)
-            self.assertNotIn("wiki agent", output)
-            self.assertNotIn("wiki mcp --print-config", output)
+            demo_hint = next(line.strip() for line in logs if "knowledge_wiki demo --human" in line)
+            path_env, *command = shlex.split(demo_hint)
+            self.assertEqual(path_env, f"PYTHONPATH={PKG_ROOT / 'src'}")
+            env["PYTHONPATH"] = path_env.split("=", 1)[1]
+            result = subprocess.run([*command, "--help"], cwd=work_dir, env=env, capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue(result.stdout.startswith("usage: folio demo "))
 
-            # Uninstall removes managed `transfolio` while preserving foreign `wiki`.
             uninst = uninstall_knowledge_wiki(home_dir=fake_home, bin_dir=bin_dir)
-            self.assertIsNone(uninst["removed_shim"])
-            self.assertEqual(uninst["preserved_shim"], str(foreign_wiki.resolve()))
-            self.assertEqual(uninst["removed_shims"], [str(transfolio_shim.resolve())])
-            self.assertEqual(uninst["preserved_shims"], [str(foreign_wiki.resolve())])
-            self.assertTrue(foreign_wiki.is_file())
-            self.assertFalse(transfolio_shim.exists())
+            self.assertEqual(uninst["removed_shims"], [str(old_wiki.resolve())])
+            self.assertEqual(uninst["preserved_shims"], [str(foreign_folio.resolve())])
+            self.assertTrue(foreign_folio.is_file())
 
     def test_doctor_inspects_vault_asr_local_and_remote_without_leaking_secrets(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

@@ -1,6 +1,6 @@
 """Lightweight OpenAI-compatible local ASR HTTP server (pure stdlib HTTP + pluggable engine).
 
-Runs inside the isolated `.venv-asr/` environment (via `wiki asr start`) and exposes:
+Runs inside the isolated `.venv-asr/` environment (via `folio asr start`) and exposes:
   - GET  /health
   - POST /v1/audio/transcriptions  (OpenAI verbose_json multipart/form-data)
 

@@ -23,7 +23,7 @@ When designing adapters, CLI contracts, IR schemas, or fixing bugs:
 | `benchmarks/v1/` | Immutable offline evaluation suite (`fixtures/`, `tasks/`, `reference/`, `evaluate.py`) | **Do not modify fixtures or weaken gates to make tests pass** |
 | `tests/` | Offline standard-library unit and end-to-end workflow tests | Must pass offline without prebuilt `.venv` or network access |
 | `docs/` | Acceptance runbook and static GitHub Pages landing site (`docs/index.html`) | Keep zero personal paths or private credentials |
-| `install.sh` & `pyproject.toml` | Self-contained installer, package metadata, and CLI entrypoints (`transfolio`, `wiki`) | Never silently overwrite unmanaged user shims, skills, or Vaults |
+| `install.sh` & `pyproject.toml` | Self-contained installer, package metadata, and CLI entrypoint (`folio`) | Never silently overwrite unmanaged user shims, skills, or Vaults |
 
 Naming rules:
 - Python modules and functions use `snake_case`; Markdown docs, skills, and non-Python folders use lowercase `kebab-case`.

@@ -342,7 +342,7 @@ class WebArticleAdapter:
                 partial_artifacts={"source_id": source_id, "title": extracted.get("title")},
                 repair_hints={
                     "url": cleaned_url,
-                    "action": "Save the article as Markdown/HTML/PDF locally and import via `wiki import <file> --kind article`.",
+                    "action": "Save the article as Markdown/HTML/PDF locally and import via `folio import <file> --kind article`.",
                 },
             )
 

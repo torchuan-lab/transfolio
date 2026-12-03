@@ -327,7 +327,7 @@ def inspect_podcast_feed(
     if parse_xiaoyuzhou_url(url) is not None:
         raise WikiError(
             ErrorCode.INVALID_INPUT,
-            "Xiaoyuzhou single-episode URLs are captured directly with `wiki capture`, not as multi-episode feeds.",
+            "Xiaoyuzhou single-episode URLs are captured directly with `folio capture`, not as multi-episode feeds.",
             stage="route",
         )
     http_get = fetcher or default_http_get
@@ -629,7 +629,7 @@ def list_episodes(
         "already_subscribed": existing_sub is not None,
         "subscription_id": existing_sub["sub_id"] if existing_sub else None,
         "ask_subscribe": existing_sub is None,
-        "subscribe_command": f'wiki --vault "{vault.root}" feed add "{info["target"]}"',
+        "subscribe_command": f'folio --vault "{vault.root}" feed add "{info["target"]}"',
         "count": len(enriched_items),
         "items": enriched_items,
     }
@@ -663,9 +663,9 @@ def add_subscription(
             "Specify either a channel/podcast URL or --topic <query> (not both).",
             repair_hints={
                 "examples": [
-                    'wiki feed add "https://www.youtube.com/@DwarkeshPatel"',
-                    'wiki feed add "https://podcast.example.com/rss.xml"',
-                    'wiki feed add --topic "agent distillation" --categories cs.AI,cs.CL --link-topic agent-distillation',
+                    'folio feed add "https://www.youtube.com/@DwarkeshPatel"',
+                    'folio feed add "https://podcast.example.com/rss.xml"',
+                    'folio feed add --topic "agent distillation" --categories cs.AI,cs.CL --link-topic agent-distillation',
                 ]
             },
         )

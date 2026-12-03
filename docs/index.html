@@ -1066,7 +1066,7 @@
           <div class="wb-topbar">
             <div class="wb-title">
               <span class="wb-dots"><span></span><span></span><span></span></span>
-              <span>wiki seal · live verifier</span>
+              <span>folio seal · live verifier</span>
             </div>
             <div class="wb-switch">
               <button type="button" id="sim-bad" class="active-bad" data-i18n="wb_btn_bad">1-Digit Hallucination</button>
@@ -1139,7 +1139,7 @@
             <p data-i18n="inv2_p">
               When an LLM turns 98.4% into 99.4%, humans skim right past it. TransFolio's pure Python standard-library verifier checks every excerpt verbatim against line numbers and podcast timestamps—refusing to seal fabricated quotes.
             </p>
-            <div class="inv-pill">wiki seal · QUOTE_NOT_FOUND · Line & Timestamp Anchors</div>
+            <div class="inv-pill">folio seal · QUOTE_NOT_FOUND · Line & Timestamp Anchors</div>
           </article>
 
           <article class="inv-card">
@@ -1195,7 +1195,7 @@
             <div class="play-badge">▶</div>
             <div style="font-weight:600; font-size:16px; margin-bottom:6px;" data-i18n="video_title">2-Minute Walkthrough Video</div>
             <div style="font-size:13.5px; color:#ACA59A; max-width:360px;" data-i18n="video_sub">
-              Watch: local capture → 99.4% hallucination blocked by `wiki seal` → Dreaming contradiction recheck → Git-atomic revert.
+              Watch: local capture → 99.4% hallucination blocked by `folio seal` → Dreaming contradiction recheck → Git-atomic revert.
             </div>
             <a id="video-link-btn" href="#early-bird" class="btn btn-outline btn-sm" style="margin-top:16px; background:transparent; color:#EDEAE3; border-color:#565149;" data-i18n="video_cta">Get Notified When Desktop Demo Drops</a>
           </div>
@@ -1211,10 +1211,10 @@
 <span class="cli-cmd">cd transfolio && ./install.sh</span>
 
 <span class="cli-comment"># 2. Optional: managed Apple Silicon local ASR</span>
-<span class="cli-cmd">wiki asr setup --engine qwen3-asr && wiki asr start</span>
+<span class="cli-cmd">folio asr setup --engine qwen3-asr && folio asr start</span>
 
 <span class="cli-comment"># 3. Launch Codex or Claude Code with Vault + MCP mounted</span>
-<span class="cli-cmd">wiki agent</span>
+<span class="cli-cmd">folio agent</span>
 
 <span class="cli-comment"># 4. Verify offline benchmark (6/6 deterministic gates)</span>
 <span class="cli-cmd">PYTHONPATH=src python3 benchmarks/v1/evaluate.py --mode reference</span></pre>
@@ -1466,7 +1466,7 @@
         demo_title: "2-Minute Walkthrough & Instant CLI Setup",
         demo_sub: "Zero pre-installed Homebrew, Node, or Poppler binaries required. Try the open-source core today with Codex or Claude Code.",
         video_title: "2-Minute Walkthrough Video",
-        video_sub: "Watch: local capture → 99.4% hallucination blocked by `wiki seal` → Dreaming contradiction recheck → Git-atomic revert.",
+        video_sub: "Watch: local capture → 99.4% hallucination blocked by `folio seal` → Dreaming contradiction recheck → Git-atomic revert.",
         video_cta: "Get Notified When Desktop Demo Drops",
         cli_note: "Core engine, MCP server, Skills, and Benchmark v1 are Apache-2.0 open source forever.",
         price_kicker: "Transparent Open-Core Pricing",
@@ -1575,7 +1575,7 @@
         demo_title: "2 分钟实操演示与开源 CLI 一键上手",
         demo_sub: "不依赖预装 Homebrew、Node 或 Poppler。开发者现在就可以搭配 Codex / Claude Code 免费跑通完整闭环。",
         video_title: "2 分钟实操演示视频",
-        video_sub: "实拍：本地采集 → 99.4% 幻觉被 `wiki seal` 当场拦截 → Dreaming 检出反例限定 → Git 原子撤回。",
+        video_sub: "实拍：本地采集 → 99.4% 幻觉被 `folio seal` 当场拦截 → Dreaming 检出反例限定 → Git 原子撤回。",
         video_cta: "预约桌面端实拍演示通知",
         cli_note: "核心引擎、本地 MCP、Agent Skills 与 Benchmark v1 以 Apache-2.0 永久免费开源。",
         price_kicker: "透明 Open-Core 分层",

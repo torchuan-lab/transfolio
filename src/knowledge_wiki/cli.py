@@ -46,6 +46,7 @@ from .feed_scheduler import (
     parse_daily_time,
 )
 from .installer import (
+    CLI_NAME,
     build_agent_launch_plan,
     launch_agent,
     run_doctor,
@@ -117,8 +118,8 @@ def _resolve_vault_arg(vault_opt: str | None) -> Path:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="wiki",
-        description="Knowledge Wiki CLI: local-first research vault, capture, and wiki workflow.",
+        prog=CLI_NAME,
+        description="TransFolio CLI: local-first research vault, capture, and wiki workflow.",
     )
     parser.add_argument(
         "--vault",
@@ -133,7 +134,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
-    # wiki init [vault]
+    # folio init [vault]
     p_init = sub.add_parser(
         "init", help="Initialize a dedicated Vault and Git repository."
     )
@@ -150,7 +151,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="External directory for raw PDFs and media attachments.",
     )
 
-    # wiki capture <url-or-local-pdf>
+    # folio capture <url-or-local-pdf>
     p_cap = sub.add_parser(
         "capture",
         help="Capture an arXiv paper, YouTube video, podcast (RSS / Apple / Xiaoyuzhou), web article, or local PDF into sources/.",
@@ -189,7 +190,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Optional episode title/GUID substring when capturing from a multi-episode RSS feed.",
     )
 
-    # wiki import <path>
+    # folio import <path>
     p_imp = sub.add_parser(
         "import",
         help="Import an existing local PDF, Markdown, HTML, subtitle, or transcript file.",
@@ -218,7 +219,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Mark imported material as safe for Phase 2 public training pools (default: false).",
     )
 
-    # wiki validate-digest <source-id> <digest.md>
+    # folio validate-digest <source-id> <digest.md>
     p_val = sub.add_parser(
         "validate-digest",
         help="Validate a library digest's links and segment coverage.",
@@ -234,11 +235,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Specific source version (defaults to current_version).",
     )
 
-    # wiki sources (read-only list)
+    # folio sources (read-only list)
     p_sources = sub.add_parser("sources", help="List registered sources in the Vault (read-only).")
     _add_human_option(p_sources)
 
-    # wiki evidence <source-id> (read-only chunked reader with line numbers)
+    # folio evidence <source-id> (read-only chunked reader with line numbers)
     p_ev = sub.add_parser(
         "evidence",
         help="Read a line-numbered window of a source's evidence.md (read-only).",
@@ -263,7 +264,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Maximum number of lines to return (default: 200).",
     )
 
-    # wiki episodes <url> (read-only channel/show discovery)
+    # folio episodes <url> (read-only channel/show discovery)
     p_eps = sub.add_parser(
         "episodes",
         help="List recent videos/episodes from a YouTube channel/playlist or Podcast feed (read-only).",
@@ -280,7 +281,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Maximum number of recent items to list (default: 10).",
     )
 
-    # wiki feed {add,list,remove,check}
+    # folio feed {add,list,remove,check}
     p_feed = sub.add_parser(
         "feed",
         help="Subscribe to and track YouTube channels, podcasts, or arXiv research topics.",
@@ -543,7 +544,7 @@ def build_parser() -> argparse.ArgumentParser:
     search.add_argument("query")
     search.add_argument("--limit", type=int, default=10)
 
-    # wiki doctor & wiki setup
+    # folio doctor & folio setup
     p_doc = sub.add_parser(
         "doctor",
         help="Inspect Python, Git, Obsidian, local ASR, and installed skills (read-only).",
@@ -552,7 +553,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_doc.add_argument(
         "--bin-dir",
         default=None,
-        help="Directory to check for the `wiki` command (default: ~/.local/bin).",
+        help="Directory to check for the `folio` command (default: ~/.local/bin).",
     )
 
     p_update = sub.add_parser(
@@ -588,12 +589,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_update.add_argument(
         "--bin-dir",
         default=None,
-        help="Directory containing managed `wiki` / `transfolio` shims to refresh (default: ~/.local/bin).",
+        help="Directory containing managed launchers to refresh (default: ~/.local/bin).",
     )
 
     p_setup = sub.add_parser(
         "setup",
-        help="Interactive installer for `wiki` command, Agent Skills, and Vault init.",
+        help="Interactive installer for the `folio` command, Agent Skills, and Vault init.",
     )
     p_setup.add_argument(
         "--yes",
@@ -603,12 +604,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_setup.add_argument(
         "--uninstall",
         action="store_true",
-        help="Remove managed `wiki` shim and skill symlinks (never deletes Vaults).",
+        help="Remove managed launchers and skill symlinks (never deletes Vaults).",
     )
     p_setup.add_argument(
         "--bin-dir",
         default=None,
-        help="Target bin directory for `wiki` command (default: ~/.local/bin).",
+        help="Target bin directory for the `folio` command (default: ~/.local/bin).",
     )
     p_setup.add_argument(
         "--target-vault", default=None, help="Vault directory path to initialize."
@@ -623,7 +624,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Emit JSON result instead of interactive terminal summary.",
     )
 
-    # wiki asr {setup,configure,disable,start,status,stop}
+    # folio asr {setup,configure,disable,start,status,stop}
     p_asr = sub.add_parser(
         "asr",
         help="Configure OpenAI-compatible ASR endpoints or manage isolated local Qwen3-ASR / Whisper server.",
@@ -759,7 +760,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_astop = asr_sub.add_parser("stop", help="Stop the managed local ASR daemon.")
     _add_human_option(p_astop)
 
-    # wiki mcp (local stdio MCP server)
+    # folio mcp (local stdio MCP server)
     p_mcp = sub.add_parser(
         "mcp",
         help="Run the zero-dependency local MCP stdio server for Coding Agents (Codex, Claude Code, etc.).",
@@ -769,7 +770,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_mcp.add_argument("--print-config", choices=["claude-desktop", "cursor", "windsurf", "codex", "claude-code"], default=None)
     p_mcp.add_argument("--uvx", action="store_true")
 
-    # wiki agent (zero-friction launcher with local MCP pre-mounted)
+    # folio agent (zero-friction launcher with local MCP pre-mounted)
     p_agent = sub.add_parser(
         "agent",
         help="Launch Codex or Claude Code with local Knowledge Wiki MCP and Vault pre-mounted.",

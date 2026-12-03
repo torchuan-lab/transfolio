@@ -15,7 +15,7 @@
   <img src="docs/assets/transfolio-demo.gif" alt="TransFolio 四幕终端演示：离线演示库、逐字引文防幻觉拦截（QUOTE_NOT_FOUND）、Dreaming 漂移审阅与严格只读问答" width="860" />
 </p>
 <p align="center">
-  <sub>基于真实 <code>wiki</code> CLI 离线录制 — 本地运行 <code>wiki demo --human</code> 或 <code>python3 scripts/run_demo_walkthrough.py --fast</code> 即可复现。</sub>
+  <sub>基于真实 <code>folio</code> CLI 离线录制 — 本地运行 <code>folio demo --human</code> 或 <code>python3 scripts/run_demo_walkthrough.py --fast</code> 即可复现。</sub>
 </p>
 
 ---
@@ -49,8 +49,8 @@
 打开 **Codex**、**Claude Code**、**OpenCode** 或 **Pi**，直接复制粘贴下面这段话即可：
 
 > 请帮我在这台电脑上安装并配置 TransFolio（`https://github.com/tonylt/transfolio.git`）：
-> 1. 将仓库下载到本地合适目录并运行 `./install.sh`（自动安装 `wiki` / `transfolio` 命令、接入 Agent Skills、注册本地 MCP 服务并初始化我的个人 Vault；如缺少本地前置配置请自动帮我处理，不要让我手动敲 Git 命令）。
-> 2. 运行 `wiki doctor --human` 确认环境正常。
+> 1. 将仓库下载到本地合适目录并运行 `./install.sh`（自动安装 `folio` 命令、接入 Agent Skills、注册本地 MCP 服务并初始化我的个人 Vault；如缺少本地前置配置请自动帮我处理，不要让我手动敲 Git 命令）。
+> 2. 运行 `folio doctor --human` 确认环境正常。
 > 3. 告诉我可以在 Obsidian 中直接打开的 Vault 文件夹路径，并询问我是否先创建一个 30 秒离线演示库体验一下。
 
 <details>
@@ -63,7 +63,7 @@ git clone https://github.com/tonylt/transfolio.git && cd transfolio
 ./install.sh          # 交互式安装向导（或使用 ./install.sh --yes 一键按默认配置安装）
 ```
 
-TransFolio 尚未发布到 PyPI。`pipx install transfolio` 和 `uvx transfolio` 需要 PyPI 上已有发行包。
+对于 PyPI 上已发布的版本，可使用 `pipx install transfolio` 安装 CLI，或使用 `uvx --from transfolio folio` 临时运行。
 
 现在可以在已克隆的仓库根目录运行 `pipx install .` 安装 CLI。如果你的 GitHub SSH 密钥有权访问该仓库，也可以直接安装。
 
@@ -74,10 +74,12 @@ pipx install 'git+ssh://git@github.com/tonylt/transfolio.git'
 如果需要自动初始化 Vault、安装 Agent Skills 和注册 MCP，请运行上面的 `./install.sh`。
 
 常用维护命令：
-- `wiki doctor --human`：只读离线体检（检查 Python、Obsidian、当前 Vault 的 ASR 配置、Skills 与 MCP 状态）。
-- `transfolio update --human`（或 `transfolio update --check --human`）：检查或更新 Git 检出目录或从 PyPI 安装的发行包，保留 Vault 和 `.venv-asr`。
-- `wiki agent`：一键启动 Codex 或 Claude Code，自动挂载本地 MCP 与当前 Vault。
-- `./install.sh --uninstall`：无损卸载本工具创建的命令、Skill 软链接与 MCP 注册（**绝不删除任何 Vault 或笔记**）。
+- `folio doctor --human`：只读离线体检（检查 Python、Obsidian、当前 Vault 的 ASR 配置、Skills 与 MCP 状态）。
+- `folio update --human`（或 `folio update --check --human`）：检查或更新 Git 检出目录或从 PyPI 安装的发行包，保留 Vault 和 `.venv-asr`。
+- `folio agent`：一键启动 Codex 或 Claude Code，自动挂载本地 MCP 与当前 Vault。
+- `./install.sh --uninstall`：移除本工具管理的启动器、Skill 软链接与 MCP 注册，保留 Vault 和笔记。
+
+更新旧版源码后，如果还找不到 `folio`，请重新运行 `./install.sh`。`folio` 就绪后，源码安装和更新会移除当前检出目录所管理的 `wiki` 和 `transfolio` 启动器。仍在使用旧启动器的脚本或 MCP 配置需改用 `folio`。可运行 `folio mcp --print-config <client>` 生成新配置。
 
 </details>
 
@@ -85,7 +87,7 @@ pipx install 'git+ssh://git@github.com/tonylt/transfolio.git'
 
 ## 日常使用：直接与 AI 助手对话
 
-TransFolio 的核心使用方式是在 **Codex、Claude Code、OpenCode 或 Pi** 中用自然语言对话（也可以用 `wiki agent` 一键启动并自动挂载本地 MCP）。内置的 3 个技能（[capture](skills/capture/SKILL.md) / [digest](skills/digest/SKILL.md) / [llm-wiki](skills/llm-wiki/SKILL.md)）、本地 MCP 与 CLI 会在后台自动配合完成抓取、核验与入库。
+TransFolio 的核心使用方式是在 **Codex、Claude Code、OpenCode 或 Pi** 中用自然语言对话（也可以用 `folio agent` 一键启动并自动挂载本地 MCP）。内置的 3 个技能（[capture](skills/capture/SKILL.md) / [digest](skills/digest/SKILL.md) / [llm-wiki](skills/llm-wiki/SKILL.md)）、本地 MCP 与 CLI 会在后台自动配合完成抓取、核验与入库。
 
 ### 可直接复制使用的对话示例
 
@@ -147,9 +149,9 @@ TransFolio 的核心使用方式是在 **Codex、Claude Code、OpenCode 或 Pi**
 无需联网、无需配置 Agent，30 秒体验完整流程（自动生成论文、播客、校验整理稿、已发布主题与待审 Dreaming 提案）：
 
 ```bash
-wiki demo --human
-wiki --vault ./transfolio-demo-vault status --human
-wiki --vault ./transfolio-demo-vault show local-inference --human
+folio demo --human
+folio --vault ./transfolio-demo-vault status --human
+folio --vault ./transfolio-demo-vault show local-inference --human
 ```
 
 如需一键观看四幕离线演示（含故意篡改数字触发 `QUOTE_NOT_FOUND` 与 `closest_lines` 修复提示、Dreaming 漂移审阅与只读问答）：
@@ -159,8 +161,8 @@ python3 scripts/run_demo_walkthrough.py --fast
 ```
 
 - **Vault 自动识别**：配置完成后，命令会按 `--vault` > `TRANSFOLIO_VAULT` > `KW_VAULT`（向后兼容别名） > 当前目录或上级 Vault 根目录（在 `wiki/`、`sources/` 等子目录里运行也生效） > `./vault` 自动定位知识库；只有临时切换到其他 Vault（如上面的演示库）时才需要传 `--vault`。
-- **人类可读 vs. JSON 输出**：CLI 默认在 `stdout` 输出结构化 JSON（`ok`、`data`、`error_code`、`repair_hints`），便于脚本和 Agent 解析；人工在终端查看时可在子命令前或后加上 `--human`（如 `wiki status --human` 或 `wiki --human status`）。
-- **实时阶段进度**：`wiki capture` 与 `wiki asr setup/start/restart` 会在 `stderr` 输出简洁阶段进度，不污染 `stdout` JSON；设置 `TRANSFOLIO_QUIET=1` 可静默进度输出。
+- **人类可读 vs. JSON 输出**：CLI 默认在 `stdout` 输出结构化 JSON（`ok`、`data`、`error_code`、`repair_hints`），便于脚本和 Agent 解析；人工在终端查看时可在子命令前或后加上 `--human`（如 `folio status --human` 或 `folio --human status`）。
+- **实时阶段进度**：`folio capture` 与 `folio asr setup/start/restart` 会在 `stderr` 输出简洁阶段进度，不污染 `stdout` JSON；设置 `TRANSFOLIO_QUIET=1` 可静默进度输出。
 
 </details>
 
@@ -171,18 +173,18 @@ TransFolio 内置零依赖本地 stdio MCP 服务（`io.github.tonylt/transfolio
 
 | Profile | 默认适用客户端 | 实测工具占用 | 包含能力 |
 | --- | --- | --- | --- |
-| `bridge` | `codex`、`claude-code`、`wiki agent` | 6 个工具（约 1,317 tokens） | 宿主机联网桥接工具（`wiki_capture`、`wiki_list_episodes`、`wiki_feed_*`、`wiki_asr_status`），本地 Vault 工作流交由 Skills + CLI 执行 |
+| `bridge` | `codex`、`claude-code`、`folio agent` | 6 个工具（约 1,317 tokens） | 宿主机联网桥接工具（`wiki_capture`、`wiki_list_episodes`、`wiki_feed_*`、`wiki_asr_status`），本地 Vault 工作流交由 Skills + CLI 执行 |
 | `reader` | `claude-desktop`、`cursor`、`windsurf` | 7 个工具（约 1,109 tokens） | 只读检索与轻量采集工具（`wiki_topics`、`wiki_search`、`wiki_show`、`wiki_read_evidence`、`wiki_sources`、`wiki_status`、`wiki_capture`）+ 只读 Resources/Prompts |
-| `full` | 直接运行 `wiki mcp` | 24 个工具（约 3,953 tokens） | 全部 MCP 工具面（采集、订阅、定时同步、整理稿校验、准备/审阅/提案/状态/恢复） |
+| `full` | 直接运行 `folio mcp` | 24 个工具（约 3,953 tokens） | 全部 MCP 工具面（采集、订阅、定时同步、整理稿校验、准备/审阅/提案/状态/恢复） |
 
 运行以下命令生成可直接粘贴的客户端配置。等 TransFolio 发布到 PyPI 后，可追加 `--uvx`。
 
 ```bash
-wiki mcp --print-config claude-desktop --human
-wiki mcp --print-config cursor --human
-wiki mcp --print-config windsurf --human
-wiki mcp --print-config codex --human
-wiki mcp --print-config claude-code --human
+folio mcp --print-config claude-desktop --human
+folio mcp --print-config cursor --human
+folio mcp --print-config windsurf --human
+folio mcp --print-config codex --human
+folio mcp --print-config claude-code --human
 ```
 
 运行 `./install.sh` 时，已检测到的 Codex / Claude Code 会自动完成 MCP 注册并绑定 `--vault` 到你初始化的 Vault。
@@ -196,20 +198,20 @@ wiki mcp --print-config claude-code --human
 
 ```bash
 # 方式 A：Apple Silicon 本机托管 Qwen3-ASR（隔离在 .venv-asr/，中英混合效果佳）
-wiki asr setup --engine qwen3-asr --human
-wiki asr start
+folio asr setup --engine qwen3-asr --human
+folio asr start
 
 # 方式 B：本机托管 Whisper（Apple Silicon 用 mlx-whisper；Linux / Intel 用 faster-whisper）
-wiki asr setup --engine whisper --human
-wiki asr start
+folio asr setup --engine whisper --human
+folio asr start
 
 # 方式 C：任意 OpenAI 兼容 /v1/audio/transcriptions 接口（仅保存环境变量名，绝不落盘明文密钥）
-wiki asr configure --endpoint https://api.example.com/v1/audio/transcriptions --model whisper-1 --api-key-env OPENAI_API_KEY
+folio asr configure --endpoint https://api.example.com/v1/audio/transcriptions --model whisper-1 --api-key-env OPENAI_API_KEY
 ```
 
-生命周期管理：`wiki asr status --human`、`wiki asr watch`、`wiki asr logs -f`、`wiki asr restart`、`wiki asr stop`、`wiki asr disable`（默认空闲 900 秒自动休眠释放内存）。
+生命周期管理：`folio asr status --human`、`folio asr watch`、`folio asr logs -f`、`folio asr restart`、`folio asr stop`、`folio asr disable`（默认空闲 900 秒自动休眠释放内存）。
 
-> **首次模型权重下载与国内镜像提示**：托管本地 ASR 权重（Whisper 约 1.6 GB，Qwen3-ASR 约 2.0 GB）会在首次转录时下载至 `~/.cache/huggingface/hub`（或 `$HF_HUB_CACHE`）。如 HuggingFace 下载较慢或受限，可在运行 `wiki asr start` 或 `wiki capture` 前设置：`export HF_ENDPOINT="https://hf-mirror.com"`。
+> **首次模型权重下载与国内镜像提示**：托管本地 ASR 权重（Whisper 约 1.6 GB，Qwen3-ASR 约 2.0 GB）会在首次转录时下载至 `~/.cache/huggingface/hub`（或 `$HF_HUB_CACHE`）。如 HuggingFace 下载较慢或受限，可在运行 `folio asr start` 或 `folio capture` 前设置：`export HF_ENDPOINT="https://hf-mirror.com"`。
 
 </details>
 
@@ -222,29 +224,29 @@ wiki asr configure --endpoint https://api.example.com/v1/audio/transcriptions --
 
 ```bash
 # 采集、导入与整理稿校验
-wiki capture https://arxiv.org/abs/2505.17612
-wiki capture https://www.youtube.com/watch?v=dQw4w9WgXcQ
-wiki capture https://www.xiaoyuzhoufm.com/episode/<eid> --asr qwen3-asr
-wiki capture /path/to/local-paper.pdf
-wiki import /path/to/local-paper.pdf --kind paper
-wiki sources --human
-wiki validate-digest "$SOURCE_ID" "$DIGEST_PATH" --version "$SOURCE_VERSION"
+folio capture https://arxiv.org/abs/2505.17612
+folio capture https://www.youtube.com/watch?v=dQw4w9WgXcQ
+folio capture https://www.xiaoyuzhoufm.com/episode/<eid> --asr qwen3-asr
+folio capture /path/to/local-paper.pdf
+folio import /path/to/local-paper.pdf --kind paper
+folio sources --human
+folio validate-digest "$SOURCE_ID" "$DIGEST_PATH" --version "$SOURCE_VERSION"
 
 # 准备、封存、审阅、发布与 Dreaming
-wiki prepare local-inference --source "$PAPER_ID" --source "$PODCAST_ID" --title "本地推理"
-wiki seal "$RUN_ID" library/draft.md --summary library/changes.md --model-id "$MODEL_ID"
-wiki review "$PROPOSAL_ID" --human
-wiki amend "$PROPOSAL_ID" --revision 1 library/revised.md --summary library/changes.md
-wiki publish "$PROPOSAL_ID" --revision 2 --seal "$REVISION_2_SEAL"
-wiki prepare local-inference --dream --source "$CHALLENGE_ID"
+folio prepare local-inference --source "$PAPER_ID" --source "$PODCAST_ID" --title "本地推理"
+folio seal "$RUN_ID" library/draft.md --summary library/changes.md --model-id "$MODEL_ID"
+folio review "$PROPOSAL_ID" --human
+folio amend "$PROPOSAL_ID" --revision 1 library/revised.md --summary library/changes.md
+folio publish "$PROPOSAL_ID" --revision 2 --seal "$REVISION_2_SEAL"
+folio prepare local-inference --dream --source "$CHALLENGE_ID"
 
 # 只读查询与恢复
-wiki status --human
-wiki topics --human
-wiki search "量化 批大小" --limit 5 --human
-wiki show local-inference --human
-wiki revert "$PUBLISHED_COMMIT" --reason "恢复到修订前的结论"
-wiki recover
+folio status --human
+folio topics --human
+folio search "量化 批大小" --limit 5 --human
+folio show local-inference --human
+folio revert "$PUBLISHED_COMMIT" --reason "恢复到修订前的结论"
+folio recover
 ```
 
 #### 订阅自动同步与定时调度
@@ -253,19 +255,19 @@ wiki recover
 
 ```bash
 # 免费夜间采集 + 本地 ASR（macOS launchd）
-wiki feed policy "$SUB_ID" --mode capture --auto-since 2026-01-01
-wiki feed sync "$SUB_ID" --dry-run --window 00:00-06:00 --include-backfill --ac-only --asr qwen3-asr
-wiki feed schedule install --at 00:30 --window 00:00-06:00 --include-backfill --ac-only --prevent-sleep --asr qwen3-asr
-wiki feed schedule status
-wiki feed schedule uninstall
+folio feed policy "$SUB_ID" --mode capture --auto-since 2026-01-01
+folio feed sync "$SUB_ID" --dry-run --window 00:00-06:00 --include-backfill --ac-only --asr qwen3-asr
+folio feed schedule install --at 00:30 --window 00:00-06:00 --include-backfill --ac-only --prevent-sleep --asr qwen3-asr
+folio feed schedule status
+folio feed schedule uninstall
 
 # Linux / WSL：只读生成可直接粘贴的 systemd user unit 或 crontab 配置（绝不写入宿主机文件）
-wiki feed schedule print-config systemd --at 00:30 --window 00:00-06:00 --include-backfill --human
-wiki feed schedule print-config cron --every 6h --human
+folio feed schedule print-config systemd --at 00:30 --window 00:00-06:00 --include-backfill --human
+folio feed schedule print-config cron --every 6h --human
 
 # 可选限额自动精读（全局开启 / 随时关闭）
-wiki feed digest-config --enable --max-per-run 2 --max-per-day 5 --max-source-chars 60000
-wiki feed digest-config --disable
+folio feed digest-config --enable --max-per-run 2 --max-per-day 5 --max-source-chars 60000
+folio feed digest-config --disable
 ```
 
 #### CLI 子命令一览
@@ -298,13 +300,13 @@ wiki feed digest-config --disable
 | --- | --- |
 | `VAULT_NOT_INITIALIZED` | 进入 Vault 目录运行、设置 `TRANSFOLIO_VAULT`、传入 `--vault <path>`，或让 AI 助手帮你初始化 Vault。 |
 | `GIT_AUTHOR_MISSING` | 让 AI 助手自动配置 Vault 提交作者信息（或重新运行 `./install.sh` 引导设置）。 |
-| `ADAPTER_UNSUPPORTED` / `FETCH_FAILED` | 查看 `stage` 和 `repair_hints`，核对链接或改用 `wiki import` 导入本地文件。 |
-| `ASR_UNAVAILABLE` / `ASR_FAILED` | 启动本地 ASR（`wiki asr start`）或用相同 `--source-id` 导入已有转录文本。 |
+| `ADAPTER_UNSUPPORTED` / `FETCH_FAILED` | 查看 `stage` 和 `repair_hints`，核对链接或改用 `folio import` 导入本地文件。 |
+| `ASR_UNAVAILABLE` / `ASR_FAILED` | 启动本地 ASR（`folio asr start`）或用相同 `--source-id` 导入已有转录文本。 |
 | `MISSING_SEGMENT` / `BROKEN_LINK` / `OVER_COMPRESSED` / `UNTRANSLATED_DIGEST` | 让 AI 助手按 `validation.json` / `repair_hints` 补齐缺失段落、拆分过粗时间块或完成翻译后重新校验。 |
 | `QUOTE_NOT_FOUND` | 从 `repair_hints.closest_lines` 回查原文精确措辞；证据消失时修订或撤下对应论断。 |
 | `STALE_BASELINE` / `SEAL_MISMATCH` | 基于最新基线重新 `prepare`、封存并审批新修订。 |
 | `LOCK_TIMEOUT` | 等待当前 Vault 的其他写操作完成后重试。 |
-| `GIT_DIRTY_CONFLICT` | 运行 `wiki recover`（或让 AI 助手检查并恢复 `wiki/` 下误手动编辑的文件）。 |
+| `GIT_DIRTY_CONFLICT` | 运行 `folio recover`（或让 AI 助手检查并恢复 `wiki/` 下误手动编辑的文件）。 |
 
 </details>
 

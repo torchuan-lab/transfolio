@@ -321,7 +321,7 @@ def write_vault_asr_config(vault: Any, asr_cfg: dict[str, Any] | None) -> dict[s
 class OpenAIHttpASRAdapter:
     """HTTP client adapter for any OpenAI-compatible `/v1/audio/transcriptions` endpoint.
 
-    Works with Knowledge Wiki's managed local ASR server (`wiki asr start` running
+    Works with Knowledge Wiki's managed local ASR server (`folio asr start` running
     Qwen3-ASR via mlx-audio or Whisper via mlx-whisper / faster-whisper), any self-hosted
     local server (vLLM, whisper.cpp, SenseVoice), or any cloud OpenAI-compatible endpoint.
     """
@@ -354,7 +354,7 @@ class OpenAIHttpASRAdapter:
                     stage="asr",
                     repair_hints={
                         "api_key_env": self.api_key_env,
-                        "action": f'Export `{self.api_key_env}` in your shell or switch to local ASR via `wiki asr setup`.',
+                        "action": f'Export `{self.api_key_env}` in your shell or switch to local ASR via `folio asr setup`.',
                     },
                 )
             headers["Authorization"] = f"Bearer {token}"
@@ -433,7 +433,7 @@ class OpenAIHttpASRAdapter:
                         repair_hints={
                             "endpoint": self.endpoint,
                             "audio_path": str(audio_path),
-                            "action": "Check `wiki asr status` or run `wiki asr start`, or import a transcript via `wiki import`.",
+                            "action": "Check `folio asr status` or run `folio asr start`, or import a transcript via `folio import`.",
                         },
                     ) from retry_exc
             else:
@@ -445,9 +445,9 @@ class OpenAIHttpASRAdapter:
                         "endpoint": self.endpoint,
                         "audio_path": str(audio_path),
                         "action": (
-                            "Start managed local ASR via `wiki asr start` (or install once with `wiki asr setup`), "
-                            "configure an external endpoint via `wiki asr configure --endpoint <url> --model <name>`, "
-                            "or import an existing transcript via `wiki import`."
+                            "Start managed local ASR via `folio asr start` (or install once with `folio asr setup`), "
+                            "configure an external endpoint via `folio asr configure --endpoint <url> --model <name>`, "
+                            "or import an existing transcript via `folio import`."
                         ),
                     },
                 ) from exc

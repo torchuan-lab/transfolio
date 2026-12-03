@@ -25,6 +25,10 @@ from .vault import check_git_author, init_vault, load_vault, run_git
 
 MANAGED_SHIM_MARKER = "# managed-by: knowledge-wiki"
 MCP_SERVER_NAME = "knowledge-wiki"
+CLI_NAME = "folio"
+LEGACY_CLI_NAMES = ("wiki", "transfolio")
+CLI_NAMES = (CLI_NAME, *LEGACY_CLI_NAMES)
+FOLIO_LAUNCH_FAILED = "Unable to run `folio --help`. Existing launchers were preserved."
 
 SKILL_MAP: tuple[tuple[str, str], ...] = (
     ("knowledge-wiki-capture", "capture"),
@@ -151,8 +155,18 @@ def _is_managed_mcp_entry(entry: dict[str, Any] | None) -> bool:
     cmd = str(entry.get("command") or "")
     args = entry.get("args")
     args_list = [str(a) for a in args] if isinstance(args, list) else []
-    joined = " ".join(args_list)
-    return "mcp" in args_list and (Path(cmd).name in {"wiki", "transfolio"} or (Path(cmd).name.startswith("python") and "knowledge_wiki" in joined))
+    if "mcp" not in args_list:
+        return False
+    path = Path(cmd)
+    return (
+        path.name in LEGACY_CLI_NAMES
+        or (
+            path.name == CLI_NAME
+            and path.is_absolute()
+            and (_is_checkout_shim(path, package_root() / "src") or _is_folio_console_script(path))
+        )
+        or (path.name.startswith("python") and "knowledge_wiki" in args_list)
+    )
 
 
 def _agent_cli_env(home: Path) -> dict[str, str]:
@@ -193,13 +207,13 @@ def register_mcp_servers(
     client_ids: list[str],
     *,
     home_dir: Path | None = None,
-    wiki_bin: Path | None = None,
+    folio_bin: Path | None = None,
     python_exe: str | None = None,
     src_dir: Path | None = None,
     mcp_profile: str = "bridge",
     vault_path: Path | None = None,
 ) -> dict[str, Any]:
-    """Register the local `wiki mcp` stdio server with selected Agent CLIs (Codex / Claude Code)."""
+    """Register the local `folio mcp` stdio server with selected Agent CLIs (Codex / Claude Code)."""
     from .mcp_server import MCP_PROFILES
     if mcp_profile not in MCP_PROFILES:
         raise WikiError(ErrorCode.INVALID_INPUT, f"Unknown MCP profile: {mcp_profile}", repair_hints={"allowed_profiles": ["bridge", "reader", "full"]})
@@ -210,12 +224,12 @@ def register_mcp_servers(
     vault_args = ["--vault", str(resolved_vault)] if resolved_vault is not None else []
     env = _agent_cli_env(home)
 
-    if wiki_bin is not None and wiki_bin.is_file():
-        mcp_cmd = [str(wiki_bin.resolve()), *vault_args, "mcp"]
+    if folio_bin is not None and folio_bin.is_file():
+        mcp_cmd = [str(folio_bin.resolve()), *vault_args, "mcp"]
         extra_env_args: list[str] = []
     else:
         mcp_cmd = [resolved_py, "-m", "knowledge_wiki", *vault_args, "mcp"]
-        extra_env_args = ["--env", f"PYTHONPATH={resolved_src}"]
+        extra_env_args = ["--env", f"PYTHONPATH={resolved_src}"] if (resolved_src / "knowledge_wiki").is_dir() else []
     mcp_cmd.extend(["--profile", mcp_profile])
 
     registered: list[str] = []
@@ -325,7 +339,7 @@ def unregister_mcp_servers(*, home_dir: Path | None = None) -> dict[str, Any]:
     return {"removed_mcp": removed, "preserved_mcp": preserved}
 
 
-def _resolve_self_wiki_mcp_command(
+def _resolve_self_mcp_command(
     *,
     home: Path,
     vault_path: Path | None = None,
@@ -334,28 +348,29 @@ def _resolve_self_wiki_mcp_command(
     mcp_profile: str | None = None,
 ) -> tuple[list[str], dict[str, str]]:
     """Resolve the cleanest self-contained command to run the local MCP server."""
-    candidates: list[Path] = []
-    env_bin = os.environ.get("KW_WIKI_BIN", "").strip()
-    if env_bin:
-        pe = Path(env_bin).expanduser()
-        if pe.name in {"wiki", "transfolio"} and pe.is_file():
-            candidates.append(pe.resolve())
-    if argv0:
-        p0 = Path(argv0).expanduser()
-        if p0.name in {"wiki", "transfolio"} and p0.is_file():
-            candidates.append(p0.resolve())
+    source = (package_root() / "src").resolve()
     target_bin = (bin_dir or (home / ".local" / "bin")).expanduser().resolve()
-    for name in ("wiki", "transfolio"):
-        shim = target_bin / name
-        if shim.is_file() and not shim.is_symlink() and MANAGED_SHIM_MARKER in shim.read_text(encoding="utf-8", errors="ignore"):
-            candidates.append(shim.resolve())
-            break
+    launch_args = [
+        *(["--vault", str(vault_path)] if vault_path is not None else []),
+        "mcp",
+        *(["--profile", mcp_profile] if mcp_profile else []),
+    ]
+    invoked = [
+        Path(path).expanduser() for path in (argv0, os.environ.get("KW_WIKI_BIN"))
+        if path
+    ]
+    if argv0:
+        console = Path(argv0).expanduser()
+        if _is_folio_console_script(console):
+            return [str(console.resolve()), *launch_args], {}
 
-    if candidates:
-        return [str(candidates[0]), *( ["--vault", str(vault_path)] if vault_path else []), "mcp", *( ["--profile", mcp_profile] if mcp_profile else [])], {}
+    candidates = [*invoked, target_bin / CLI_NAME]
+    for path in candidates:
+        if path.name == CLI_NAME and _is_checkout_shim(path, source) and os.access(path, os.X_OK):
+            return [str(path.resolve()), *launch_args], {}
 
-    src_dir = (package_root() / "src").resolve()
-    return [sys.executable, "-m", "knowledge_wiki", *( ["--vault", str(vault_path)] if vault_path else []), "mcp", *( ["--profile", mcp_profile] if mcp_profile else [])], {"PYTHONPATH": str(src_dir)}
+    env = {"PYTHONPATH": str(source)} if (source / "knowledge_wiki").is_dir() else {}
+    return [sys.executable, "-m", "knowledge_wiki", *launch_args], env
 
 
 def render_mcp_client_config(
@@ -373,9 +388,9 @@ def render_mcp_client_config(
         raise WikiError(ErrorCode.INVALID_INPUT, f"Unknown MCP profile: {chosen}", repair_hints={"allowed_profiles": ["bridge", "reader", "full"]})
     resolved = vault_path.expanduser().resolve() if vault_path is not None else None
     if use_uvx:
-        command, args, env = "uvx", ["transfolio", *( ["--vault", str(resolved)] if resolved else []), "mcp", "--profile", chosen], {}
+        command, args, env = "uvx", ["--from", "transfolio", CLI_NAME, *(["--vault", str(resolved)] if resolved else []), "mcp", "--profile", chosen], {}
     else:
-        cmd, env = _resolve_self_wiki_mcp_command(home=(home_dir or Path.home()), vault_path=resolved, bin_dir=bin_dir, argv0=argv0, mcp_profile=chosen)
+        cmd, env = _resolve_self_mcp_command(home=(home_dir or Path.home()), vault_path=resolved, bin_dir=bin_dir, argv0=argv0, mcp_profile=chosen)
         command, args = cmd[0], cmd[1:]
     spec = {"command": command, "args": args, **({"env": env} if env else {})}
     server_name = "transfolio"
@@ -417,7 +432,7 @@ def build_agent_launch_plan(
             ErrorCode.INVALID_INPUT,
             f"Vault is not initialized at {resolved_vault}.",
             repair_hints={
-                "action": f'Run `wiki init "{resolved_vault}"` or `./install.sh` first.',
+                "action": f'Run `folio init "{resolved_vault}"` or `./install.sh` first.',
             },
         )
 
@@ -445,7 +460,7 @@ def build_agent_launch_plan(
             raise WikiError(
                 ErrorCode.INVALID_INPUT,
                 "Neither `codex` nor `claude` CLI was found in PATH.",
-                repair_hints={"action": "Install OpenAI Codex CLI (`codex`) or Claude Code (`claude`), or use `wiki` CLI directly."},
+                repair_hints={"action": "Install OpenAI Codex CLI (`codex`) or Claude Code (`claude`), or use the `folio` CLI directly."},
             )
     else:
         selected_bin = which_fn(tool)
@@ -456,7 +471,7 @@ def build_agent_launch_plan(
                 repair_hints={"action": f"Install `{tool}` or run with `--tool auto`."},
             )
 
-    mcp_cmd, mcp_env = _resolve_self_wiki_mcp_command(
+    mcp_cmd, mcp_env = _resolve_self_mcp_command(
         home=home,
         vault_path=resolved_vault,
         bin_dir=bin_dir,
@@ -610,13 +625,19 @@ def run_doctor(
     path_entries = [Path(p).expanduser().resolve() for p in os.environ.get("PATH", "").split(os.pathsep) if p]
     bin_in_path = target_bin in path_entries
     shim_path = target_bin / "wiki"
-    shim_installed = shim_path.is_file() and not shim_path.is_symlink() and MANAGED_SHIM_MARKER in shim_path.read_text(encoding="utf-8", errors="ignore")
+    shim_installed = _is_managed_shim(shim_path)
     transfolio_shim_path = target_bin / "transfolio"
-    transfolio_shim_installed = (
-        transfolio_shim_path.is_file()
-        and not transfolio_shim_path.is_symlink()
-        and MANAGED_SHIM_MARKER in transfolio_shim_path.read_text(encoding="utf-8", errors="ignore")
-    )
+    transfolio_shim_installed = _is_managed_shim(transfolio_shim_path)
+    folio_on_path = shutil.which(CLI_NAME)
+    src_dir = package_root() / "src"
+    folio_candidates = [target_bin / CLI_NAME, Path(sys.argv[0])]
+    if folio_on_path:
+        folio_candidates.append(Path(folio_on_path))
+    folio_path = next((
+        path.resolve() for path in folio_candidates
+        if path.name == CLI_NAME and os.access(path, os.X_OK)
+        and (_is_checkout_shim(path, src_dir) or _is_folio_console_script(path))
+    ), None)
 
     detected_agents: list[dict[str, Any]] = []
     for label, rel in AGENT_SKILL_ROOTS:
@@ -650,6 +671,8 @@ def run_doctor(
         "obsidian_detected": _detect_obsidian(),
         "bin_dir": str(target_bin),
         "bin_dir_in_path": bin_in_path,
+        "folio_command_installed": folio_path is not None,
+        "folio_command_path": str(folio_path) if folio_path is not None else folio_on_path,
         "wiki_command_installed": shim_installed,
         "wiki_command_path": str(shim_path) if shim_installed else shutil.which("wiki"),
         "transfolio_command_installed": transfolio_shim_installed,
@@ -688,71 +711,180 @@ def _render_shim(python_exe: str, src_dir: Path) -> str:
 
 def _default_python_executable() -> str:
     venv_py = package_root() / ".venv" / "bin" / "python"
-    if venv_py.is_file():
-        return str(venv_py.resolve())
+    if os.environ.get("KW_NO_VENV", "").strip() != "1" and venv_py.is_file():
+        return str(venv_py)
     return sys.executable
 
 
-def _ensure_shim_writable(shim_path: Path, name: str) -> None:
-    """Refuse to overwrite an existing non-managed command or symlink."""
-    if shim_path.exists() or shim_path.is_symlink():
-        if shim_path.is_symlink() or not shim_path.is_file():
-            raise WikiError(
-                ErrorCode.INVALID_INPUT,
-                f"Existing non-managed command found at {shim_path}; refusing to overwrite.",
-                repair_hints={"path": str(shim_path)},
-            )
-        existing_text = shim_path.read_text(encoding="utf-8", errors="ignore")
-        if MANAGED_SHIM_MARKER not in existing_text:
-            raise WikiError(
-                ErrorCode.INVALID_INPUT,
-                f"Existing non-managed `{name}` command found at {shim_path}; refusing to overwrite.",
-                repair_hints={"path": str(shim_path)},
-            )
+def _managed_shim_content(path: Path) -> str | None:
+    try:
+        if path.is_file() and not path.is_symlink():
+            content = path.read_text(encoding="utf-8")
+            if content.startswith(f"#!/bin/sh\n{MANAGED_SHIM_MARKER}\n"):
+                return content
+    except (OSError, UnicodeDecodeError):
+        pass
+    return None
 
 
-def _install_single_shim(
-    target_dir: Path,
-    name: str,
+def _is_managed_shim(path: Path) -> bool:
+    return _managed_shim_content(path) is not None
+
+
+def _shim_matches_checkout(content: str, src_dir: Path) -> bool:
+    current = _shim_pythonpath(src_dir)
+    legacy = f'export PYTHONPATH="{src_dir}${{PYTHONPATH:+:$PYTHONPATH}}"'
+    return any(f"\n{line}\n" in content for line in (current, legacy))
+
+
+def _is_checkout_shim(path: Path, src_dir: Path) -> bool:
+    content = _managed_shim_content(path)
+    return content is not None and _shim_matches_checkout(content, src_dir)
+
+
+def _is_folio_console_script(path: Path) -> bool:
+    # A wheel console script can be a symlink supplied by pipx or uv tool.
+    if path.name != CLI_NAME or not path.is_file() or not os.access(path, os.X_OK):
+        return False
+    try:
+        with path.open("rb") as handle:
+            return b"from knowledge_wiki.cli import main" in handle.read(4096).splitlines()
+    except OSError:
+        return False
+
+
+def _shim_version(info: os.stat_result) -> tuple[int, int, int, int]:
+    return info.st_dev, info.st_ino, info.st_mode, info.st_mtime_ns
+
+
+def _write_shim(
+    path: Path,
+    content: str,
+    existing: os.stat_result | None,
     *,
-    python_exe: str,
-    src_dir: Path,
-) -> Path:
-    """Install a single self-contained executable launcher shim into target_dir."""
-    shim_path = target_dir / name
-    _ensure_shim_writable(shim_path, name)
-    shim_path.write_text(_render_shim(python_exe, src_dir), encoding="utf-8")
-    current_mode = shim_path.stat().st_mode
-    shim_path.chmod(current_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
-    return shim_path
+    probe: bool,
+) -> bool:
+    """Publish a complete launcher atomically, checking for conflicting hand edits."""
+    mode = stat.S_IMODE(existing.st_mode) if existing is not None else 0o644
+    mode |= stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
+    temporary = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(content)
+            os.fchmod(handle.fileno(), mode)
+        if probe and not _check_folio_launcher(temporary, content):
+            return False
+        if existing is None:
+            os.link(temporary, path)
+        else:
+            if _shim_version(path.lstat()) != _shim_version(existing):
+                raise FileExistsError(path)
+            temporary.replace(path)
+        return True
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
-def install_wiki_shim(
-    *,
-    bin_dir: Path,
-    python_exe: str | None = None,
-    src_dir: Path | None = None,
-) -> dict[str, Any]:
-    """Install self-contained executable `wiki` and `transfolio` launchers into bin_dir."""
-    target_dir = bin_dir.expanduser().resolve()
-    target_dir.mkdir(parents=True, exist_ok=True)
-    resolved_src = (src_dir or (package_root() / "src")).resolve()
-    resolved_py = python_exe or _default_python_executable()
+def _inspect_checkout_shim(path: Path, src_dir: Path) -> tuple[os.stat_result | None, str | None]:
+    try:
+        info = path.lstat()
+    except (FileNotFoundError, NotADirectoryError):
+        return None, None
+    if stat.S_ISREG(info.st_mode):
+        content = _managed_shim_content(path)
+        if content is not None and _shim_matches_checkout(content, src_dir):
+            return info, content
+    return info, None
 
-    # Validate both target paths before writing either shim so conflicts fail atomically.
-    _ensure_shim_writable(target_dir / "wiki", "wiki")
-    _ensure_shim_writable(target_dir / "transfolio", "transfolio")
 
-    wiki_shim = _install_single_shim(target_dir, "wiki", python_exe=resolved_py, src_dir=resolved_src)
-    transfolio_shim = _install_single_shim(target_dir, "transfolio", python_exe=resolved_py, src_dir=resolved_src)
-    return {
-        "installed": True,
-        "path": str(wiki_shim),
-        "transfolio_path": str(transfolio_shim),
-        "installed_shims": [str(wiki_shim), str(transfolio_shim)],
-        "python_executable": resolved_py,
-        "src_dir": str(resolved_src),
+def _sync_folio_shim(
+    path: Path, src_dir: Path, content: str, *, create: bool, probe: bool,
+) -> tuple[str, bool]:
+    info, existing = _inspect_checkout_shim(path, src_dir)
+    if info is None and not create:
+        return "absent", False
+    if info is not None and existing is None:
+        return "preserved", False
+    try:
+        execute_bits = stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH
+        if info is None or existing != content or (info.st_mode & execute_bits) != execute_bits:
+            usable = _write_shim(path, content, info, probe=probe)
+        else:
+            usable = not probe or _check_folio_launcher(path, content)
+    except FileNotFoundError:
+        return "absent", False
+    except FileExistsError:
+        return "preserved", False
+    if not usable:
+        return ("absent" if info is None else "preserved"), True
+    return ("installed" if info is None else "refreshed"), False
+
+
+def _check_folio_launcher(path: Path, content: str) -> bool:
+    if _managed_shim_content(path) != content or not os.access(path, os.X_OK):
+        return False
+    env = {
+        **os.environ,
+        "PYTHONSAFEPATH": "1",
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "PYTHON_COLORS": "0",
     }
+    env.pop("PYTHONPATH", None)
+    try:
+        result = subprocess.run(
+            [str(path), "--help"],
+            cwd=path.parent,
+            env=env,
+            capture_output=True,
+            timeout=10,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return result.returncode == 0 and result.stdout.startswith(f"usage: {CLI_NAME} ".encode())
+
+
+def _sync_cli_shims(
+    target_dir: Path, src_dir: Path, python_exe: str, *, install: bool = False,
+) -> tuple[dict[str, list[str]], bool]:
+    legacy = [
+        (target_dir / name, _inspect_checkout_shim(target_dir / name, src_dir))
+        for name in LEGACY_CLI_NAMES
+    ]
+    managed_legacy = any(content is not None for _, (_, content) in legacy)
+    folio = target_dir / CLI_NAME
+    content = _render_shim(python_exe, src_dir)
+    status, failed_probe = _sync_folio_shim(
+        folio, src_dir, content, create=install or managed_legacy, probe=managed_legacy,
+    )
+    result: dict[str, list[str]] = {
+        "refreshed": [], "preserved": [], "absent": [], "installed": [], "removed": [],
+    }
+    result[status].append(str(folio))
+    can_retire = status in ("refreshed", "installed")
+
+    for path, (info, legacy_content) in legacy:
+        if info is None:
+            result["absent"].append(str(path))
+        elif not can_retire or legacy_content is None:
+            result["preserved"].append(str(path))
+        else:
+            try:
+                if (
+                    _managed_shim_content(folio) != content
+                    or not os.access(folio, os.X_OK)
+                    or _managed_shim_content(path) != legacy_content
+                    or _shim_version(path.lstat()) != _shim_version(info)
+                ):
+                    result["preserved"].append(str(path))
+                    continue
+                path.unlink()
+            except FileNotFoundError:
+                result["absent"].append(str(path))
+            else:
+                result["removed"].append(str(path))
+    return result, failed_probe
 
 
 def install_cli_shims(
@@ -761,45 +893,32 @@ def install_cli_shims(
     python_exe: str | None = None,
     src_dir: Path | None = None,
 ) -> dict[str, Any]:
-    """Install `wiki` and `transfolio` shims, preserving any non-managed command conflict."""
+    """Install the folio launcher and retire older launchers from the same checkout."""
     target_dir = bin_dir.expanduser().resolve()
     target_dir.mkdir(parents=True, exist_ok=True)
     resolved_src = (src_dir or (package_root() / "src")).resolve()
     resolved_py = python_exe or _default_python_executable()
-
-    installed_by_name: dict[str, Path] = {}
+    shim_path = target_dir / CLI_NAME
+    result, failed_probe = _sync_cli_shims(target_dir, resolved_src, resolved_py, install=True)
+    installed_shims = result["installed"] or result["refreshed"]
     skipped_shims: list[dict[str, str]] = []
-    for name in ("wiki", "transfolio"):
-        try:
-            installed_by_name[name] = _install_single_shim(
-                target_dir,
-                name,
-                python_exe=resolved_py,
-                src_dir=resolved_src,
-            )
-        except WikiError as exc:
-            skipped_shims.append(
-                {
-                    "name": name,
-                    "path": str(target_dir / name),
-                    "reason": exc.message,
-                }
-            )
+    if not installed_shims:
+        skipped_shims.append({
+            "name": CLI_NAME,
+            "path": str(shim_path),
+            "reason": (
+                FOLIO_LAUNCH_FAILED if failed_probe
+                else f"Conflicting command at {shim_path}; refusing to overwrite."
+            ),
+        })
 
-    installed_shims = [str(installed_by_name[n]) for n in ("wiki", "transfolio") if n in installed_by_name]
-    primary_path = (
-        str(installed_by_name["wiki"])
-        if "wiki" in installed_by_name
-        else str(installed_by_name["transfolio"])
-        if "transfolio" in installed_by_name
-        else str(target_dir / "wiki")
-    )
-    transfolio_path = str(installed_by_name["transfolio"]) if "transfolio" in installed_by_name else None
     return {
         "installed": bool(installed_shims),
-        "path": primary_path,
-        "transfolio_path": transfolio_path,
+        "path": str(shim_path),
+        "transfolio_path": None,
         "installed_shims": installed_shims,
+        "removed_shims": result["removed"],
+        "preserved_shims": result["preserved"],
         "skipped_shims": skipped_shims,
         "python_executable": resolved_py,
         "src_dir": str(resolved_src),
@@ -874,66 +993,14 @@ def refresh_managed_shims(
     python_exe: str | None = None,
     src_dir: Path | None = None,
 ) -> dict[str, Any]:
-    """Refresh existing shims for this checkout without creating any new entries."""
+    """Refresh folio or install it to replace this checkout's older launchers."""
     target_dir = bin_dir.expanduser().resolve()
     resolved_src = (src_dir or (package_root() / "src")).resolve()
     resolved_py = python_exe or _default_python_executable()
-    new_content = _render_shim(resolved_py, resolved_src)
-    current_pythonpath = _shim_pythonpath(resolved_src)
-    legacy_pythonpath = f'export PYTHONPATH="{resolved_src}${{PYTHONPATH:+:$PYTHONPATH}}"'
-
-    refreshed: list[str] = []
-    preserved: list[str] = []
-    absent: list[str] = []
-
-    for name in ("wiki", "transfolio"):
-        shim_path = target_dir / name
-        try:
-            info = shim_path.lstat()
-        except (FileNotFoundError, NotADirectoryError):
-            absent.append(str(shim_path))
-            continue
-        if not stat.S_ISREG(info.st_mode):
-            preserved.append(str(shim_path))
-            continue
-        try:
-            content = shim_path.read_text(encoding="utf-8")
-        except UnicodeDecodeError:
-            preserved.append(str(shim_path))
-            continue
-        if not content.startswith(f"#!/bin/sh\n{MANAGED_SHIM_MARKER}\n") or not any(
-            f"\n{line}\n" in content for line in (current_pythonpath, legacy_pythonpath)
-        ):
-            preserved.append(str(shim_path))
-            continue
-
-        mode = stat.S_IMODE(info.st_mode) | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH
-        if content != new_content or mode != stat.S_IMODE(info.st_mode):
-            fd, tmp_name = tempfile.mkstemp(prefix=f".{name}.", dir=target_dir)
-            replacement = Path(tmp_name)
-            try:
-                with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                    handle.write(new_content)
-                    os.fchmod(handle.fileno(), mode)
-                try:
-                    current = shim_path.lstat()
-                except FileNotFoundError:
-                    absent.append(str(shim_path))
-                    continue
-                if (current.st_dev, current.st_ino, current.st_mtime_ns) != (
-                    info.st_dev, info.st_ino, info.st_mtime_ns
-                ):
-                    preserved.append(str(shim_path))
-                    continue
-                replacement.replace(shim_path)
-            finally:
-                replacement.unlink(missing_ok=True)
-        refreshed.append(str(shim_path))
-
+    result, failed_probe = _sync_cli_shims(target_dir, resolved_src, resolved_py)
     return {
-        "refreshed": refreshed,
-        "preserved": preserved,
-        "absent": absent,
+        **result,
+        **({"migration_warning": FOLIO_LAUNCH_FAILED} if failed_probe else {}),
         "bin_dir": str(target_dir),
     }
 
@@ -973,31 +1040,27 @@ def uninstall_knowledge_wiki(
     bin_dir: Path | None = None,
     skills_src_root: Path | None = None,
 ) -> dict[str, Any]:
-    """Remove only managed `wiki` / `transfolio` shims and skill symlinks; never touch any Vault."""
+    """Remove managed folio and legacy shims, skills, and MCP registrations."""
     home = (home_dir or Path.home()).expanduser().resolve()
     target_bin = (bin_dir or (home / ".local" / "bin")).expanduser().resolve()
     src_root = (skills_src_root or (package_root() / "skills")).resolve()
+    src_dir = package_root() / "src"
 
+    mcp_cleanup = unregister_mcp_servers(home_dir=home)
     removed_shim: str | None = None
     preserved_shim: str | None = None
     removed_shims: list[str] = []
     preserved_shims: list[str] = []
-    for name in ("wiki", "transfolio"):
+    for name in CLI_NAMES:
         shim_path = target_bin / name
-        if shim_path.is_file() and not shim_path.is_symlink():
-            text = shim_path.read_text(encoding="utf-8", errors="ignore")
-            if MANAGED_SHIM_MARKER in text:
-                shim_path.unlink()
-                removed_shims.append(str(shim_path))
-                if name == "wiki":
-                    removed_shim = str(shim_path)
-            else:
-                preserved_shims.append(str(shim_path))
-                if name == "wiki":
-                    preserved_shim = str(shim_path)
+        if _is_checkout_shim(shim_path, src_dir):
+            shim_path.unlink()
+            removed_shims.append(str(shim_path))
+            if removed_shim is None and name in (CLI_NAME, "wiki"):
+                removed_shim = str(shim_path)
         elif shim_path.is_symlink() or shim_path.exists():
             preserved_shims.append(str(shim_path))
-            if name == "wiki":
+            if preserved_shim is None and name in (CLI_NAME, "wiki"):
                 preserved_shim = str(shim_path)
 
     removed_skills: list[str] = []
@@ -1020,8 +1083,6 @@ def uninstall_knowledge_wiki(
                     preserved_skills.append(str(dest))
             elif dest.exists():
                 preserved_skills.append(str(dest))
-
-    mcp_cleanup = unregister_mcp_servers(home_dir=home)
 
     return {
         "removed_shim": removed_shim,
@@ -1134,7 +1195,7 @@ def run_interactive_setup(
     elif asr_status_val == "offline":
         asr_mark = _style(f"已配置但未启动 ({asr_doc.get('engine') or 'local'} @ {asr_doc.get('endpoint')})", "33")
     else:
-        asr_mark = _style("未配置（首期可用字幕或手动导入，按需运行 `wiki asr setup`）", "90")
+        asr_mark = _style("未配置（首期可用字幕或手动导入，按需运行 `folio asr setup`）", "90")
     print_fn(f"  - Python:   {doctor['python_version']} [{py_mark}]")
     print_fn(f"  - Git:      {doctor['git_path'] or '未找到'} [{git_mark}]")
     print_fn(f"  - Obsidian: {obs_mark}")
@@ -1146,21 +1207,34 @@ def run_interactive_setup(
             repair_hints={"doctor": doctor},
         )
 
-    # Step 2: Install `wiki` and `transfolio` commands
-    print_fn(_style("\n[2/4] 安装全局 `wiki` / `transfolio` 命令", "1;33"))
+    # Step 2: Install the folio command
+    print_fn(_style("\n[2/4] 安装全局 `folio` 命令", "1;33"))
+    source = (package_root() / "src").resolve()
+    folio_path = target_bin / CLI_NAME
     shim_result: dict[str, Any] = {
         "installed": False,
-        "path": str(target_bin / "wiki"),
+        "path": str(folio_path),
         "transfolio_path": None,
         "installed_shims": [],
+        "removed_shims": [],
+        "preserved_shims": [],
         "skipped_shims": [],
     }
-    if _confirm(f"是否将 `wiki` 与 `transfolio` 命令安装到 {target_bin}？（零依赖可编辑启动器）", default=True, input_fn=input_fn, assume_yes=assume_yes):
+    if not (source / "knowledge_wiki").is_dir() and _is_folio_console_script(folio_path):
+        shim_result["installed"] = True
+        shim_result["preserved_shims"] = [str(folio_path)]
+        print_fn(f"  {_style('✓', '32')} 使用已安装命令: {folio_path}")
+    elif _confirm(f"是否将 `folio` 命令安装到 {target_bin}？（零依赖可编辑启动器）", default=True, input_fn=input_fn, assume_yes=assume_yes):
         shim_result = install_cli_shims(bin_dir=target_bin)
         for installed_path in shim_result["installed_shims"]:
             print_fn(f"  {_style('✓', '32')} 已安装: {installed_path}")
+        for removed_path in shim_result["removed_shims"]:
+            print_fn(f"  {_style('✓', '32')} 已移除旧启动器: {removed_path}")
+        for retained_path in shim_result["preserved_shims"]:
+            if Path(retained_path).name in LEGACY_CLI_NAMES:
+                print_fn(f"  {_style('i', '36')} 已保留旧命令: {retained_path}")
         for skipped in shim_result["skipped_shims"]:
-            print_fn(f"  {_style('!', '33')} 已保留非托管命令 `{skipped['name']}`: {skipped['path']} ({skipped['reason']})")
+            print_fn(f"  {_style('!', '33')} 已跳过命令 `{skipped['name']}`: {skipped['path']} ({skipped['reason']})")
         if shim_result["installed"] and not doctor["bin_dir_in_path"]:
             print_fn(f"  {_style('!', '33')} 提示: {target_bin} 当前不在 PATH 中。")
             print_fn("      当前终端立即生效：")
@@ -1168,16 +1242,21 @@ def run_interactive_setup(
             print_fn("      写入配置永久生效：")
             print_fn(f'        echo \'export PATH="{target_bin}:$PATH"\' >> ~/.zshrc  # 或 ~/.bashrc')
     else:
-        print_fn("  - 已跳过全局命令安装（可继续使用 `python3 -m knowledge_wiki`）")
+        print_fn("  - 已跳过全局命令安装（下方显示源码启动方式）")
 
-    cli_cmd = (
-        "transfolio"
-        if (
-            shim_result.get("installed")
-            and not any(Path(p).name == "wiki" for p in shim_result.get("installed_shims", []))
+    folio_bin = Path(shim_result["path"]) if shim_result["installed"] else None
+    if folio_bin is not None:
+        folio_on_path = shutil.which(CLI_NAME)
+        shadowed = (
+            doctor["bin_dir_in_path"]
+            and folio_on_path
+            and Path(folio_on_path).resolve() != folio_bin.resolve()
         )
-        else "wiki"
-    )
+        cli_cmd = shlex.quote(str(folio_bin)) if shadowed else CLI_NAME
+    else:
+        cli_cmd = shlex.join([_default_python_executable(), "-m", "knowledge_wiki"])
+        if (source / "knowledge_wiki").is_dir():
+            cli_cmd = f"PYTHONPATH={shlex.quote(str(source))} {cli_cmd}"
 
     # Step 3: Install Agent Skills & Local MCP Server
     print_fn(_style("\n[3/4] 接入 Coding Agent（Skills + 本地 MCP 采集服务）", "1;33"))
@@ -1220,7 +1299,7 @@ def run_interactive_setup(
             )
         )
         if not want_mcp:
-            print_fn(f"  - 已跳过 MCP 服务注册（后续可手动执行 `codex mcp add knowledge-wiki -- {cli_cmd} mcp`）")
+            print_fn(f"  - 已跳过 MCP 服务注册（Codex 配置可用 `{cli_cmd} mcp --print-config codex` 生成）")
     print_fn(f"  {_style('i', '36')} 其他客户端（Cursor / Windsurf / Claude Desktop）可运行：{cli_cmd} mcp --print-config <cursor|windsurf|claude-desktop>")
 
     # Step 4: Initialize Vault
@@ -1289,11 +1368,10 @@ def run_interactive_setup(
             vault_result["registered_in_obsidian"] = registered_in_obsidian
 
     if available_mcp and want_mcp:
-        wiki_bin = Path(shim_result["path"]) if shim_result.get("installed") else None
         mcp_result = register_mcp_servers(
             [c["id"] for c in available_mcp],
             home_dir=home,
-            wiki_bin=wiki_bin,
+            folio_bin=folio_bin,
             vault_path=chosen_vault,
         )
         if mcp_result["registered"]:

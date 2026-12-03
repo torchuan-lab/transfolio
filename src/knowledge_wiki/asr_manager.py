@@ -106,12 +106,12 @@ def preset_spec(engine: str) -> dict[str, Any]:
         raise WikiError(
             ErrorCode.INVALID_INPUT,
             "The managed `qwen3-asr` MLX preset requires Apple Silicon macOS. "
-            "On Linux/Intel, use `wiki asr setup --engine whisper` or configure an external vLLM/Qwen3-ASR endpoint via `wiki asr configure`.",
+            "On Linux/Intel, use `folio asr setup --engine whisper` or configure an external vLLM/Qwen3-ASR endpoint via `folio asr configure`.",
             stage="asr_setup",
             repair_hints={
                 "alternatives": [
-                    "wiki asr setup --engine whisper",
-                    'wiki asr configure --endpoint "http://127.0.0.1:8000/v1/audio/transcriptions" --model "Qwen3-ASR-1.7B"',
+                    "folio asr setup --engine whisper",
+                    'folio asr configure --endpoint "http://127.0.0.1:8000/v1/audio/transcriptions" --model "Qwen3-ASR-1.7B"',
                 ]
             },
         )
@@ -168,7 +168,7 @@ def asr_model_download_hints(
         "estimated_download_size": size,
         "cache_dir": cache_dir,
         "hf_endpoint": hf_endpoint,
-        "mirror_hint": 'If HuggingFace downloads are slow or blocked, set HF_ENDPOINT="https://hf-mirror.com" before running `wiki asr start` or `wiki capture`.',
+        "mirror_hint": 'If HuggingFace downloads are slow or blocked, set HF_ENDPOINT="https://hf-mirror.com" before running `folio asr start` or `folio capture`.',
     }
 
 
@@ -318,7 +318,7 @@ def setup_local_asr(
         "vault_configured": vault is not None,
         "asr_config": asr_cfg,
         "download_hints": download_hints,
-        "next_command": "wiki asr start",
+        "next_command": "folio asr start",
     }
 
 
@@ -556,7 +556,7 @@ def _start_local_asr_unlocked(
             f"Managed local ASR environment not found at {asr_venv_dir(pkg_root=pkg_root)}.",
             stage="asr_start",
             repair_hints={
-                "action": f"Run `wiki asr setup --engine {resolved_engine}` first, or point to an external endpoint via `wiki asr configure`.",
+                "action": f"Run `folio asr setup --engine {resolved_engine}` first, or point to an external endpoint via `folio asr configure`.",
             },
         )
 

@@ -12,7 +12,7 @@ TransFolio is designed as a **local-first, auditable personal research wiki**. B
 3. **No Plaintext Secrets on Disk**
    - Vault configs, manifests, logs, and status files only store environment variable names (e.g., `api_key_env`), never API keys, cookies, or auth tokens.
 4. **Local-Only Managed ASR Binding**
-   - Managed local ASR servers (`wiki asr start`) bind strictly to localhost (`127.0.0.1`) and verify process identity before stopping to avoid PID-reuse hazards.
+   - Managed local ASR servers (`folio asr start`) bind strictly to localhost (`127.0.0.1`) and verify process identity before stopping to avoid PID-reuse hazards.
 5. **Cost & Side-Effect Guardrails**
    - Headless auto-digest requires three independent opt-in locks (global `enabled=true`, subscription `mode=digest`, and explicit `--with-digest`) and never auto-publishes to formal `wiki/`.
 6. **Zero-Dependency Core Engine**

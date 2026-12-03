@@ -46,10 +46,12 @@ jobs:
         run: |
           python3 -m venv /tmp/transfolio-wheel-smoke
           /tmp/transfolio-wheel-smoke/bin/python -m pip install dist/*.whl
-          /tmp/transfolio-wheel-smoke/bin/transfolio --help >/dev/null
-          /tmp/transfolio-wheel-smoke/bin/transfolio demo /tmp/transfolio-smoke-vault
-          /tmp/transfolio-wheel-smoke/bin/transfolio --vault /tmp/transfolio-smoke-vault topics
-          /tmp/transfolio-wheel-smoke/bin/transfolio mcp --print-config claude-desktop --uvx
+          test ! -e /tmp/transfolio-wheel-smoke/bin/wiki
+          test ! -e /tmp/transfolio-wheel-smoke/bin/transfolio
+          /tmp/transfolio-wheel-smoke/bin/folio --help >/dev/null
+          /tmp/transfolio-wheel-smoke/bin/folio demo /tmp/transfolio-smoke-vault
+          /tmp/transfolio-wheel-smoke/bin/folio --vault /tmp/transfolio-smoke-vault topics
+          /tmp/transfolio-wheel-smoke/bin/folio mcp --print-config claude-desktop --uvx
       - uses: actions/upload-artifact@v4
         with:
           name: dist

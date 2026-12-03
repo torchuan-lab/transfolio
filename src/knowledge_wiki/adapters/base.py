@@ -71,8 +71,8 @@ def enrich_network_repair_hints(
         )
         out["recommended_actions"] = [
             "Call the `wiki_capture` MCP tool from the `knowledge-wiki` MCP server if available.",
-            "If running inside an Agent without MCP, request escalated execution approval to run `wiki capture` with network access.",
-            f"Or register the MCP server once via `wiki setup` (or run `wiki capture \"{target_url}\"` in a normal host terminal).",
+            "If running inside an Agent without MCP, request escalated execution approval to run `folio capture` with network access.",
+            f"Or register the MCP server once via `folio setup` (or run `folio capture \"{target_url}\"` in a normal host terminal).",
         ]
     return out
 

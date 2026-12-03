@@ -592,6 +592,13 @@ MCP_PROFILES: dict[str, tuple[str, ...]] = {
     "full": tuple(item["name"] for item in TOOL_DEFINITIONS),
 }
 
+_CLI_SUBCOMMANDS = {
+    "asr-status": "asr status",
+    "feed-schedule-status": "feed schedule status",
+    "list-episodes": "episodes",
+    "read-evidence": "evidence",
+}
+
 RESOURCE_DEFINITIONS: list[dict[str, str]] = [
     {"uri": "transfolio://index", "name": "Published Wiki Index", "mimeType": "text/markdown"},
     {"uri": "transfolio://status", "name": "Vault Status Summary", "mimeType": "application/json"},
@@ -640,7 +647,21 @@ class KnowledgeWikiMcpServer:
         cmd_label = name.removeprefix("wiki_").replace("_", "-")
         try:
             if name in {item["name"] for item in TOOL_DEFINITIONS} and name not in self._allowed_tools:
-                raise WikiError(ErrorCode.INVALID_INPUT, f"Tool '{name}' is not enabled by the '{self.profile}' MCP profile.", repair_hints={"active_profile": self.profile, "enable_with_profile": "full", "cli_alternative": f"wiki {cmd_label}"})
+                cli_subcommand = _CLI_SUBCOMMANDS.get(cmd_label, cmd_label.replace("feed-", "feed ", 1))
+                if name == "wiki_feed_schedule":
+                    action = args.get("action")
+                    if action not in ("install", "uninstall"):
+                        action = "status"
+                    cli_subcommand = f"feed schedule {action}"
+                raise WikiError(
+                    ErrorCode.INVALID_INPUT,
+                    f"Tool '{name}' is not enabled by the '{self.profile}' MCP profile.",
+                    repair_hints={
+                        "active_profile": self.profile,
+                        "enable_with_profile": "full",
+                        "cli_alternative": f"folio {cli_subcommand}",
+                    },
+                )
             vault = load_vault(self._resolve_vault(args.get("vault")))
 
             if name == "wiki_capture":
@@ -997,7 +1018,7 @@ class KnowledgeWikiMcpServer:
             content = {
                 "transfolio_qa": f"Answer this question using only published topics: {args[required]}. Use wiki_topics, wiki_search, wiki_show, and wiki_read_evidence; cite verified lines/timestamps, never mix unapproved drafts, and state gaps explicitly.",
                 "transfolio_capture": f"Capture {args[required]} with wiki_capture, then draft a faithful chunked digest and run validate-digest.",
-                "transfolio_dream_check": f"Run wiki prepare {args[required]} --dream; inspect source_diagnostics and citation_diagnostics, then stop for human approval before publish.",
+                "transfolio_dream_check": f"Run folio prepare {args[required]} --dream; inspect source_diagnostics and citation_diagnostics, then stop for human approval before publish.",
             }[name]
             return {"jsonrpc": "2.0", "id": msg_id, "result": {"description": prompt["description"], "messages": [{"role": "user", "content": {"type": "text", "text": content}}]}}
 

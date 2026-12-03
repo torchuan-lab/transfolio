@@ -1,8 +1,8 @@
 ---
 name: digest
 contract_version: "1.0"
-description: Write a faithful, evidence-linked Obsidian reading manuscript in library/<source-id>/<version>/digest.md and verify it with `wiki validate-digest`.
-trigger: Immediately after `wiki capture` or `wiki import` succeeds, or when the user asks to generate/update a reading manuscript for a captured source.
+description: Write a faithful, evidence-linked Obsidian reading manuscript in library/<source-id>/<version>/digest.md and verify it with `folio validate-digest`.
+trigger: Immediately after `folio capture` or `folio import` succeeds, or when the user asks to generate/update a reading manuscript for a captured source.
 ---
 
 # Skill: digest (v1.0)
@@ -16,7 +16,7 @@ Transform a captured source in `sources/<source-id>/<version>/evidence.md` into 
 - Read `sources/<source-id>/<version>/evidence.md` in bounded windows (200 lines / 3–5 minute transcript windows, ~1.5k–3k tokens per chunk with adjacent context) rather than compressing long sources in one pass.
   - Recommended read command (returns exact physical line numbers and pagination):
     ```bash
-    wiki --vault "<vault>" evidence "<source-id>" --version "<version>" --start-line 1 --max-lines 200
+    folio --vault "<vault>" evidence "<source-id>" --version "<version>" --start-line 1 --max-lines 200
     ```
     (Or call the `wiki_read_evidence` MCP tool, or read `<vault>/sources/<source-id>/<version>/evidence.md` directly.)
 - **Long Transcript Incremental Chunked Drafting**:
@@ -52,7 +52,7 @@ Include:
 
 Before presenting the manuscript to the user, run:
 ```bash
-wiki --vault "<vault>" validate-digest "<source-id>" "library/<source-id>/<version>/digest.md" --version "<version>"
+folio --vault "<vault>" validate-digest "<source-id>" "library/<source-id>/<version>/digest.md" --version "<version>"
 ```
 - If `ok: false`, inspect `repair_hints`:
   - `MISSING_SEGMENT` / `BROKEN_LINK`: restore missing segments or fix broken local links.
@@ -65,7 +65,7 @@ wiki --vault "<vault>" validate-digest "<source-id>" "library/<source-id>/<versi
 
 ## Recommended Next Actions (Always Close with Clear Next Steps)
 
-After completing one or more digests (and passing `validate-digest`), briefly check existing published topics via `wiki --vault "<vault>" topics` (or MCP `wiki_topics`) and **always end your response with a concise, context-aware `👉 推荐下一步` menu** so the user can move smoothly into the next stage with a single reply:
+After completing one or more digests (and passing `validate-digest`), briefly check existing published topics via `folio --vault "<vault>" topics` (or MCP `wiki_topics`) and **always end your response with a concise, context-aware `👉 推荐下一步` menu** so the user can move smoothly into the next stage with a single reply:
 
 ```markdown
 👉 **推荐下一步**（直接回复序号或想法即可）：

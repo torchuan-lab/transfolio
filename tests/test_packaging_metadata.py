@@ -31,11 +31,16 @@ class PackagingMetadataTests(unittest.TestCase):
         self.assertLessEqual(len(self.manifest["description"]), 100)
         self.assertEqual(self.manifest["repository"]["url"], "https://github.com/tonylt/transfolio")
         self.assertEqual(self.package["registryType"], "pypi")
+        # VS Code inserts --index-url before the package identifier, which must follow --from.
+        self.assertNotIn("registryBaseUrl", self.package)
         self.assertEqual(self.package["identifier"], "transfolio")
         self.assertEqual(self.package["runtimeHint"], "uvx")
         self.assertEqual(self.package["transport"]["type"], "stdio")
         args = self.package["packageArguments"]
-        self.assertTrue(any(arg.get("type") == "positional" and arg.get("value") == "mcp" for arg in args))
+        runtime = [arg["value"] for arg in self.package["runtimeArguments"] if arg["type"] == "positional"]
+        self.assertEqual(runtime, ["--from"])
+        self.assertEqual([arg["value"] for arg in args if arg["type"] == "positional"], ["folio", "mcp"])
+        self.assertEqual(self.project["scripts"], {"folio": "knowledge_wiki.cli:main"})
         self.assertTrue(any(arg.get("type") == "named" and arg.get("name") == "--profile" and arg.get("choices") == ["reader", "bridge", "full"] for arg in args))
         env = self.package["environmentVariables"]
         vault = next(item for item in env if item["name"] == "TRANSFOLIO_VAULT")

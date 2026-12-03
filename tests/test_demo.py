@@ -21,7 +21,7 @@ class DemoCliTests(unittest.TestCase):
             self.assertFalse(any("--uvx" in cmd for cmd in try_commands))
             pending = result["pending_dream_proposal"]
             expected_publish_cmd = (
-                f'wiki --vault "{vault.resolve()}" publish {pending["proposal_id"]} '
+                f'folio --vault "{vault.resolve()}" publish {pending["proposal_id"]} '
                 f'--revision {pending["revision"]} --seal {pending["seal_sha256"]}'
             )
             self.assertIn(expected_publish_cmd, try_commands)

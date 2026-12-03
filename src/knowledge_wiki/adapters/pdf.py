@@ -184,7 +184,7 @@ def extract_pdf_document(
                 "extractor_tried": extractor,
                 "action": (
                     "Ensure project dependencies are installed (`./install.sh` installs `pypdf`), "
-                    "or OCR/convert the scanned PDF to Markdown and import via `wiki import <file.md> --kind paper`."
+                    "or OCR/convert the scanned PDF to Markdown and import via `folio import <file.md> --kind paper`."
                 ),
             },
         )

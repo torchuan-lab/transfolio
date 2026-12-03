@@ -480,8 +480,8 @@ class YoutubeAdapter:
                     "ask_subscribe": True,
                     "recommended_actions": [
                         "Show the user an interactive list of recent_episodes and let them pick one or more videos to capture.",
-                        "Ask the user whether they want to subscribe and track this YouTube channel via `wiki feed add`.",
-                        "Or re-run `wiki capture <channel-url> --episode \"<title-or-video-id>\"` to capture a specific video directly.",
+                        "Ask the user whether they want to subscribe and track this YouTube channel via `folio feed add`.",
+                        "Or re-run `folio capture <channel-url> --episode \"<title-or-video-id>\"` to capture a specific video directly.",
                     ],
                 },
             )
@@ -561,7 +561,7 @@ class YoutubeAdapter:
                     stage="parse_metadata",
                     partial_artifacts={"source_id": source_id, "video_id": video_id},
                     repair_hints={
-                        "action": f"Import subtitles via `wiki import <sub.vtt|json3> --kind transcript --source-id {source_id}`.",
+                        "action": f"Import subtitles via `folio import <sub.vtt|json3> --kind transcript --source-id {source_id}`.",
                     },
                 )
 
@@ -645,7 +645,7 @@ class YoutubeAdapter:
                     "source_id": source_id,
                     "action": (
                         "Re-run with `--asr qwen3-asr` (with local ASR running) or import subtitles via "
-                        f"`wiki import <sub.vtt|json3> --kind transcript --source-id {source_id}`."
+                        f"`folio import <sub.vtt|json3> --kind transcript --source-id {source_id}`."
                     ),
                 },
             )

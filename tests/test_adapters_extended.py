@@ -341,7 +341,7 @@ class TestExtendedAdapters(unittest.TestCase):
         self.assertTrue(res_uri["reused"])
         self.assertEqual(res_uri["version"], res_cap["version"])
 
-        # Import via `wiki import <file.pdf> --kind paper`.
+        # Import via `folio import <file.pdf> --kind paper`.
         res_imp = import_local_file(self.vault, pdf_path, kind="paper", source_id="imported-pdf-paper")
         self.assertEqual(res_imp["source_id"], "imported-pdf-paper")
         self.assertIn("## Page 1", (self.vault_dir / res_imp["evidence_path"]).read_text(encoding="utf-8"))

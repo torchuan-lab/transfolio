@@ -43,8 +43,7 @@ Issues = "https://github.com/tonylt/transfolio/issues"
 Changelog = "https://github.com/tonylt/transfolio/blob/main/CHANGELOG.md"
 
 [project.scripts]
-transfolio = "knowledge_wiki.cli:main"
-wiki = "knowledge_wiki.cli:main"
+folio = "knowledge_wiki.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

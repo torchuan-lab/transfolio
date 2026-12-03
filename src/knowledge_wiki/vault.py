@@ -89,9 +89,9 @@ git checkout -- wiki .knowledge-wiki/topics
 ## Quick Commands / 常用命令
 
 ```bash
-wiki status       # Read-only overview of sources, topics, and pending proposals
-wiki proposals    # List pending review proposals
-wiki topics       # List published topics from Git HEAD
+folio status       # Read-only overview of sources, topics, and pending proposals
+folio proposals    # List pending review proposals
+folio topics       # List published topics from Git HEAD
 ```
 
 _This guide (`START_HERE.md`) is Git-ignored — feel free to customize or delete it anytime._
@@ -105,7 +105,7 @@ updated: {updated}
 
 # Knowledge Wiki Index
 
-_尚无已发布主题页。通过 `wiki prepare`、`wiki seal` 与 `wiki publish` 发布第一个主题。_
+_尚无已发布主题页。通过 `folio prepare`、`folio seal` 与 `folio publish` 发布第一个主题。_
 """
 
 
@@ -373,7 +373,7 @@ def load_vault(vault_path: Path) -> Vault:
             ErrorCode.VAULT_NOT_INITIALIZED,
             f"Vault is not initialized at {root}",
             repair_hints={
-                "command": f'wiki init "{root}"',
+                "command": f'folio init "{root}"',
                 "resolution_order": "--vault > TRANSFOLIO_VAULT > KW_VAULT > current/parent Vault > ./vault",
                 "hint": "Pass --vault <path>, set export TRANSFOLIO_VAULT=<path>, or run from inside an initialized Vault directory.",
             },
@@ -418,7 +418,7 @@ def init_vault(vault_path: Path, *, attachments_dir: Path | None = None) -> dict
                 f"Target vault directory is not empty: {root}",
                 repair_hints={
                     "existing_entries": non_git_entries[:10],
-                    "action": "Choose an empty or new directory for `wiki init`.",
+                    "action": "Choose an empty or new directory for `folio init`.",
                 },
             )
 

@@ -19,7 +19,7 @@ from typing import Any, Callable
 
 from . import __version__
 from .errors import ErrorCode, WikiError
-from .installer import package_root, refresh_managed_shims, refresh_managed_skills
+from .installer import CLI_NAME, package_root, refresh_managed_shims, refresh_managed_skills
 
 DEFAULT_PYPI_URL = "https://pypi.org/pypi/transfolio/json"
 GIT_TIMEOUT_SECONDS = 30
@@ -266,7 +266,7 @@ def _sync_venv_deps(
         progress_fn(f"Syncing project .venv dependencies ({reason})...")
 
     repair = {
-        "action": "Inspect project .venv, then retry with `transfolio update --sync-deps` or `--skip-deps`.",
+        "action": "Inspect project .venv, then retry with `folio update --sync-deps` or `--skip-deps`.",
     }
     try:
         prefix_proc = runner(
@@ -376,7 +376,7 @@ def _fetch_pypi_latest_version(
             "Failed to query valid PyPI release metadata.",
             stage="check_pypi",
             repair_hints={
-                "action": "Check network connectivity and retry `transfolio update --check`.",
+                "action": "Check network connectivity and retry `folio update --check`.",
             },
         ) from exc
 
@@ -805,8 +805,8 @@ def _run_package_update(
             "Cannot self-update an ephemeral `uvx` environment in place.",
             stage="preflight",
             repair_hints={
-                "command": "uvx --refresh transfolio ...",
-                "action": "Use `uvx --refresh transfolio ...` or install persistently.",
+                "command": "uvx --refresh --from transfolio folio ...",
+                "action": "Use `uvx --refresh --from transfolio folio ...` or install persistently.",
             },
         )
 
@@ -825,7 +825,7 @@ def _run_package_update(
             upgrade_env["UV_TOOL_DIR"] = str(sys_prefix.parent)
         upgrade_cmd = ["uv", "tool", "upgrade", "transfolio"]
     elif install_method == "uvx":
-        upgrade_cmd = ["uvx", "--refresh", "transfolio"]
+        upgrade_cmd = ["uvx", "--refresh", "--from", "transfolio", CLI_NAME]
     else:
         upgrade_env.pop("PYTHONPATH", None)
         upgrade_env.pop("PIP_PYTHON", None)

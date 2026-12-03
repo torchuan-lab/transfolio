@@ -49,7 +49,7 @@ def main() -> int:
             vault = Path(td) / "demo-vault"
             demo = run(vault, "demo", str(vault))
             if not demo.get("ok"):
-                raise AssertionError("wiki demo failed")
+                raise AssertionError("folio demo failed")
             data = demo["data"]
             emit("Act 1 — Demo Vault: local-inference published; podcast digest validated; Dreaming proposal pending.")
             pause()

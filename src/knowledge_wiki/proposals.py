@@ -155,7 +155,7 @@ def load_snapshot(vault: Vault, run_id: str) -> dict[str, Any]:
     snapshot = _read_json(vault.checked_path(directory / "snapshot.json"))
     snapshot_hash = snapshot.pop("snapshot_sha256", None)
     if snapshot.get("run_id") != run_id or snapshot_hash != _json_hash(snapshot):
-        raise WikiError(ErrorCode.STALE_BASELINE, "The snapshot changed. Run wiki prepare again.",
+        raise WikiError(ErrorCode.STALE_BASELINE, "The snapshot changed. Run folio prepare again.",
                         {"stale_reasons": ["snapshot_sha256 changed"]})
     return {**snapshot, "snapshot_sha256": snapshot_hash}
 
@@ -262,7 +262,7 @@ def require_fresh(vault: Vault, baseline: dict[str, Any], sources: list[dict[str
     reasons = stale_reasons(vault, baseline, sources)
     if reasons:
         raise WikiError(
-            ErrorCode.STALE_BASELINE, "The baseline changed. Run wiki prepare again.",
+            ErrorCode.STALE_BASELINE, "The baseline changed. Run folio prepare again.",
             {"stale_reasons": reasons},
         )
 
@@ -323,7 +323,7 @@ def _review_markdown(vault: Vault, proposal: dict[str, Any], candidate: str, sum
     old = _read_markdown(vault, page) if page.is_file() else ""
     deleting = proposal.get("revert_action") == "delete_page"
     formal_diff = _diff(old, candidate, f"wiki/{topic_id}.md", "/dev/null" if deleting else "candidate.md")
-    command = shlex.join(["wiki", "--vault", str(vault.root), "publish", proposal_id, "--revision", str(revision), "--seal", seal])
+    command = shlex.join(["folio", "--vault", str(vault.root), "publish", proposal_id, "--revision", str(revision), "--seal", seal])
     sections = [
         f"# Review {topic_id}", f"- proposal_id: `{proposal_id}`", f"- revision: `{revision}`",
         f"- seal_sha256: `{seal}`", "", "## Publish command", "", f"```bash\n{command}\n```",

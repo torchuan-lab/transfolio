@@ -12,12 +12,15 @@
   "packages": [
     {
       "registryType": "pypi",
-      "registryBaseUrl": "https://pypi.org",
       "identifier": "transfolio",
       "version": "0.1.0",
       "runtimeHint": "uvx",
       "transport": { "type": "stdio" },
+      "runtimeArguments": [
+        { "type": "positional", "value": "--from", "isRequired": true }
+      ],
       "packageArguments": [
+        { "type": "positional", "value": "folio", "isRequired": true },
         { "type": "positional", "value": "mcp", "isRequired": true },
         {
           "type": "named",

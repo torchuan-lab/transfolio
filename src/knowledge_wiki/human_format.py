@@ -69,15 +69,10 @@ def _render_doctor(data: dict[str, Any]) -> str:
         f"  Obsidian:    [{_badge(obs_ok, 'DETECTED', 'NOT DETECTED', warn=True)}]"
     )
 
-    wiki_ok = bool(data.get("wiki_command_installed"))
-    tf_ok = bool(data.get("transfolio_command_installed"))
+    folio_ok = bool(data.get("folio_command_installed"))
     lines.append(
-        f"  wiki shim:   [{_badge(wiki_ok, 'INSTALLED', 'NOT INSTALLED', warn=True)}] "
-        f"{data.get('wiki_command_path') or '-'}"
-    )
-    lines.append(
-        f"  transfolio:  [{_badge(tf_ok, 'INSTALLED', 'NOT INSTALLED', warn=True)}] "
-        f"{data.get('transfolio_command_path') or '-'}"
+        f"  folio:       [{_badge(folio_ok, 'INSTALLED', 'NOT INSTALLED', warn=True)}] "
+        f"{data.get('folio_command_path') or '-'}"
     )
 
     bin_dir = str(data.get("bin_dir") or "")
@@ -108,7 +103,7 @@ def _render_doctor(data: dict[str, Any]) -> str:
             label = eng or "local"
             lines.append(f"  ASR:         [{_badge(False, no='OFFLINE', warn=True)}] (configured: {label} @ {ep})")
         else:
-            lines.append(f"  ASR:         [{_badge(False, no='NOT CONFIGURED', warn=True)}] {_dim('(optional: wiki asr setup)')}")
+            lines.append(f"  ASR:         [{_badge(False, no='NOT CONFIGURED', warn=True)}] {_dim('(optional: folio asr setup)')}")
     else:
         asr_online = bool(data.get("local_qwen_asr_online"))
         lines.append(
@@ -215,7 +210,7 @@ def _render_status(data: dict[str, Any]) -> str:
 def _render_topics(data: dict[str, Any]) -> str:
     topics = data.get("topics") or []
     if not topics:
-        return "No published topics yet. Use `wiki prepare` -> `wiki seal` -> `wiki publish` (or try `wiki demo --human`)."
+        return "No published topics yet. Use `folio prepare` -> `folio seal` -> `folio publish` (or try `folio demo --human`)."
     lines: list[str] = [_heading(f"Published Topics ({len(topics)})"), ""]
     for topic in topics:
         tags = topic.get("tags") or []
@@ -234,7 +229,7 @@ def _render_topics(data: dict[str, Any]) -> str:
 def _render_sources(data: dict[str, Any]) -> str:
     sources = data.get("sources") or []
     if not sources:
-        return "No registered sources yet. Run `wiki capture <url>` or `wiki import <file> --kind <paper|transcript|article>`."
+        return "No registered sources yet. Run `folio capture <url>` or `folio import <file> --kind <paper|transcript|article>`."
     lines: list[str] = [_heading(f"Registered Sources ({len(sources)})"), ""]
     for src in sources:
         ver = src.get("current_version") or "-"
@@ -370,7 +365,7 @@ def _render_review(
 
     if stale:
         reasons = "; ".join(str(r) for r in (card.get("stale_reasons") or []))
-        banner = f"STALE BASELINE: {reasons}" if reasons else "STALE BASELINE: Re-run `wiki prepare` before publishing."
+        banner = f"STALE BASELINE: {reasons}" if reasons else "STALE BASELINE: Re-run `folio prepare` before publishing."
         lines.extend(["", _style(f"  ! {banner}", "1;31")])
 
     warnings = card.get("warnings") or []
@@ -407,8 +402,8 @@ def _render_review(
             else (str(data["vault_path"]) if data.get("vault_path") else None)
         )
         vault_args = ["--vault", resolved_vault] if resolved_vault else []
-        pub_cmd = shlex.join(["wiki", *vault_args, "publish", proposal_id, "--revision", str(revision), "--seal", seal])
-        rej_cmd = shlex.join(["wiki", *vault_args, "reject", proposal_id, "--revision", str(revision), "--reason", "..."])
+        pub_cmd = shlex.join(["folio", *vault_args, "publish", proposal_id, "--revision", str(revision), "--seal", seal])
+        rej_cmd = shlex.join(["folio", *vault_args, "reject", proposal_id, "--revision", str(revision), "--reason", "..."])
         lines.extend(
             [
                 "",
@@ -637,9 +632,19 @@ def _render_update(data: dict[str, Any]) -> str:
         if isinstance(shims_refresh, dict):
             refreshed = shims_refresh.get("refreshed") or []
             preserved = shims_refresh.get("preserved") or []
+            installed = shims_refresh.get("installed") or []
+            removed = shims_refresh.get("removed") or []
             lines.append(
                 f"  - CLI shims:  {len(refreshed)} refreshed, {len(preserved)} preserved"
+                + (f", {len(installed)} installed" if installed else "")
+                + (f", {len(removed)} removed" if removed else "")
             )
+            for path in removed:
+                lines.append(f"    Removed: {path}")
+            if removed:
+                lines.append("    Regenerate MCP configs that used these launchers with `folio mcp --print-config <client>`.")
+            if shims_refresh.get("migration_warning"):
+                lines.append(f"    {shims_refresh['migration_warning']}")
         if isinstance(skills_refresh, dict):
             dirs = skills_refresh.get("refreshed_dirs") or []
             linked = skills_refresh.get("linked") or []
@@ -651,9 +656,9 @@ def _render_update(data: dict[str, Any]) -> str:
     if check_only and data.get("update_available"):
         lines.append("")
         if install_method == "uvx":
-            lines.append("  Next: Run `uvx --refresh transfolio ...`")
+            lines.append("  Next: Run `uvx --refresh --from transfolio folio ...`")
         else:
-            lines.append("  Next: Run: transfolio update --human")
+            lines.append("  Next: Run: folio update --human")
 
     if data.get("note"):
         lines.extend(["", _dim(f"  Note: {data['note']}")])

@@ -20,10 +20,10 @@ body:
     id: reproduce
     attributes:
       label: Steps to reproduce
-      description: Exact `wiki` / `transfolio` command or MCP call, plus input URL/kind (use public or synthetic examples).
+      description: Exact `folio` command or MCP call, plus input URL/kind (use public or synthetic examples).
       placeholder: |
-        1. Run `wiki capture ...`
-        2. Run `wiki seal ...`
+        1. Run `folio capture ...`
+        2. Run `folio seal ...`
         3. Observe error...
     validations:
       required: true
@@ -39,7 +39,7 @@ body:
     id: environment
     attributes:
       label: Environment
-      description: Output of `wiki doctor` (with private paths redacted) or fill in manually.
+      description: Output of `folio doctor` (with private paths redacted) or fill in manually.
       value: |
         - OS: (e.g., macOS 15 Apple Silicon / Ubuntu 24.04 / WSL2)
         - Python version:

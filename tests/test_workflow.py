@@ -183,7 +183,7 @@ class TestWorkflow(unittest.TestCase):
         with self.assertRaises(WikiError) as failure:
             capture_url(self.vault, "ftp://example.test/entry", fetcher=self.fetch)
         self.assertEqual((failure.exception.error_code, failure.exception.stage), ("ADAPTER_UNSUPPORTED", "route"))
-        self.assertIn("wiki import", failure.exception.repair_hints["fallback_command"])
+        self.assertIn("folio import", failure.exception.repair_hints["fallback_command"])
 
         no_transcript_url = "https://example.test/podcast/no-transcript.xml"
         feed = ET.fromstring(self.responses[FEED_URL])

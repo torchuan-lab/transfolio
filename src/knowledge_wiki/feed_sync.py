@@ -302,7 +302,7 @@ def _render_report(
     if failed:
         for item in failed:
             lines.append(
-                f"- {item.get('title','')}: {item.get('error_code','ERROR')}；attempts={item.get('attempts', 1)}。手动重试：`wiki --vault \"{item.get('vault_path','')}\" feed sync {item.get('sub_id','')} --retry-failed`"
+                f"- {item.get('title','')}: {item.get('error_code','ERROR')}；attempts={item.get('attempts', 1)}。手动重试：`folio --vault \"{item.get('vault_path','')}\" feed sync {item.get('sub_id','')} --retry-failed`"
             )
     else:
         lines.append("- 无")
