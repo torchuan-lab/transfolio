@@ -17,6 +17,16 @@ TransFolio turns arXiv papers, YouTube videos, podcasts (RSS / Apple Podcasts / 
 
 ## Why TransFolio?
 
+### How TransFolio Compares
+
+| Capability | TransFolio | Cloud AI Notebooks (e.g. NotebookLM) | Vector-DB RAG | Obsidian AI Plugins |
+|---|---|---|---|---|
+| Local-first / File-as-System | Markdown, JSON and Git in your Vault | Hosted workspace | Depends on deployment | Usually Vault-local |
+| Deterministic Verbatim Citation Gate (`seal`) | Exact excerpt gate before review | Source-grounded answers, no local publish gate | Retrieval similarity | Plugin-dependent |
+| Evidence Drift Detection (`Dreaming`) | Auditable drift proposals | Notebook/source refresh dependent | Re-indexing dependent | Plugin-dependent |
+| Human-Gated Git Publish & Revert | Explicit approval, atomic Git history | Platform workflow | Application-dependent | Plugin-dependent |
+| Agent Ergonomics (`CLI + Skills` + Thin Profiled MCP) | First-class CLI, Skills, profiled MCP | Web workspace | Custom integration | Plugin-dependent |
+
 Most AI note tools and cloud notebooks suffer from three structural flaws: your private files leave your machine, AI summaries silently hallucinate quotes, and old notes rot when new evidence arrives. TransFolio is built on four hard invariants:
 
 1. **File-as-System & 100% Local Privacy** — Every source snapshot, reading manuscript, review diff, and published topic lives as plain Markdown and JSON in your local Obsidian Vault. Zero cloud lock-in, zero opaque vector database as source of truth.
@@ -77,7 +87,43 @@ wiki --vault ./transfolio-demo-vault topics
 wiki --vault ./transfolio-demo-vault show local-inference
 ```
 
+### See Hallucination Blocking in Action
+
+```bash
+python3 scripts/run_demo_walkthrough.py --fast
+```
+
+The walkthrough intentionally changes the source's `98.4 percent` to `99.9 percent`; sealing returns `ok: false`, `error_code: "QUOTE_NOT_FOUND"`, and actionable `repair_hints.closest_lines`.
+
 The demo creates synthetic public-safe evidence, publishes one topic, validates a transcript digest, and leaves a Dreaming proposal pending for review. TransFolio's primary workflow is the CLI plus bundled Skills; MCP is a thin, profiled bridge (`bridge`, `reader`, or `full`) with read-only Resources and Prompts. Vault resolution is `--vault` > `TRANSFOLIO_VAULT` > `KW_VAULT` > current Vault root > `./vault`.
+
+<details>
+<summary>Copy-Paste MCP Client Configs (5 Clients + Token Footprint)</summary>
+
+Measured tool-profile sizes: `bridge` 6 tools (~1,317 tokens), `reader` 7 tools (~1,109 tokens), `full` 24 tools (~3,953 tokens).
+
+**Claude Desktop / Cursor / Windsurf / Claude Code (JSON, `reader` profile):**
+
+```json
+{
+  "mcpServers": {
+    "transfolio": {
+      "command": "uvx",
+      "args": ["transfolio", "mcp", "--profile", "reader"]
+    }
+  }
+}
+```
+
+**Codex CLI (`~/.codex/config.toml`, `bridge` profile):**
+
+```toml
+[mcp_servers.transfolio]
+command = "uvx"
+args = ["transfolio", "mcp", "--profile", "bridge"]
+```
+
+</details>
 
 Generate ready-to-paste client configurations with `wiki mcp --print-config <claude-desktop|cursor|windsurf|codex|claude-code>`; add `--uvx` for the published package command. The Official MCP Registry manifest for `io.github.tonylt/transfolio` is provided in `server.json`. Examples:
 
@@ -343,6 +389,10 @@ PYTHONPATH=src python3 benchmarks/v1/evaluate.py --mode submissions \
 ```
 
 See [tasks](benchmarks/v1/tasks/), [reference](benchmarks/v1/reference/), and the [acceptance runbook](docs/acceptance-runbook.md) for format details.
+
+## Honest Boundaries & Known Limitations
+
+The core uses POSIX `fcntl` file locks (including WSL on Windows); the built-in scheduler is macOS-first, while `feed sync` remains available cross-platform. Search over formal `wiki/` content is deterministic keyword search rather than opaque vector embeddings. See the [Benchmark v1 report](docs/benchmark-v1-report.md), [adapter guide](docs/writing-an-adapter.md), and [demo recording guide](docs/demo-recording-guide.md).
 
 ---
 

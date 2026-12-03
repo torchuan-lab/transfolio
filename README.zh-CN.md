@@ -15,6 +15,16 @@ TransFolio 将 arXiv 论文、YouTube 视频、播客、网页文章与本地 PD
 
 ## 核心特性
 
+### TransFolio 有何不同
+
+| 能力 | TransFolio | 云端 AI 笔记（如 NotebookLM） | 向量数据库 RAG | Obsidian AI 插件 |
+|---|---|---|---|---|
+| 本地优先 / 文件即系统 | Vault 中的 Markdown、JSON 与 Git | 托管工作区 | 取决于部署方式 | 通常在 Vault 本地 |
+| 确定性逐字引文门禁（`seal`） | 审阅前精确核验摘录 | 基于来源回答，无本地发布门禁 | 相似度检索 | 取决于插件 |
+| 证据漂移检测（`Dreaming`） | 可审计的漂移提案 | 取决于平台刷新来源 | 取决于重新索引 | 取决于插件 |
+| 人工门控 Git 发布与撤回 | 显式审批、原子 Git 历史 | 平台工作流 | 取决于应用 | 取决于插件 |
+| Agent 易用性（`CLI + Skills` + 精简分层 MCP） | CLI、Skills、分层 MCP | Web 工作区 | 需自行集成 | 取决于插件 |
+
 - **文件即系统、100% 本地隐私**：所有原始证据、整理稿、待审提案与正式主题页均为本地可读 Markdown / JSON，直接由 Obsidian 打开并由 Git 托管版本历史，无云端锁定。
 - **确定性引文封存（`seal`）**：每条关键结论必须绑定具体来源版本与逐字摘录，由纯 Python 标准库引擎确定性核验并回填精确行号/时间戳；虚构或篡改的引文会触发 `QUOTE_NOT_FOUND` 被直接拦截。
 - **活的知识演化（`Dreaming`）**：加入挑战性新资料或原文变动时，`prepare --dream` 自动检出移行（`ANCHOR_SHIFTED`）、摘录消失（`QUOTE_MISSING`）与来源移除（`SOURCE_REMOVED`），生成带新旧证据对照的修订提案。
@@ -57,7 +67,43 @@ wiki --vault ./transfolio-demo-vault topics
 wiki --vault ./transfolio-demo-vault show local-inference
 ```
 
+### 看看虚构引文如何被拦截
+
+```bash
+python3 scripts/run_demo_walkthrough.py --fast
+```
+
+演示会故意把来源中的 `98.4 percent` 改为 `99.9 percent`；封存返回 `ok: false`、`error_code: "QUOTE_NOT_FOUND"`，并提供可操作的 `repair_hints.closest_lines`。
+
 演示会创建合成的安全样例证据、发布一个主题、验证播客摘要，并留下待人工审阅的 Dreaming 提案。主要工作流是 CLI + 内置 Skills；MCP 是精简的分层桥接（`bridge`、`reader`、`full`），并提供只读 Resources 与 Prompts。Vault 路径优先级：`--vault` > `TRANSFOLIO_VAULT` > `KW_VAULT` > 当前 Vault 根目录 > `./vault`。
+
+<details>
+<summary>可直接复制的 MCP 客户端配置（5 个客户端 + Token 占用）</summary>
+
+实测工具配置大小：`bridge` 6 个工具约 1,317 tokens，`reader` 7 个工具约 1,109 tokens，`full` 24 个工具约 3,953 tokens。
+
+**Claude Desktop / Cursor / Windsurf / Claude Code（JSON，`reader` 配置）：**
+
+```json
+{
+  "mcpServers": {
+    "transfolio": {
+      "command": "uvx",
+      "args": ["transfolio", "mcp", "--profile", "reader"]
+    }
+  }
+}
+```
+
+**Codex CLI（`~/.codex/config.toml`，`bridge` 配置）：**
+
+```toml
+[mcp_servers.transfolio]
+command = "uvx"
+args = ["transfolio", "mcp", "--profile", "bridge"]
+```
+
+</details>
 
 用以下命令生成可粘贴的客户端配置，将客户端替换为 `claude-desktop`、`cursor`、`windsurf`、`codex` 或 `claude-code`；`--uvx` 使用发布包命令。TransFolio 也通过 `server.json` 提供 Official MCP Registry 清单，名称为 `io.github.tonylt/transfolio`：
 
@@ -330,6 +376,10 @@ PYTHONPATH=src python3 benchmarks/v1/evaluate.py --mode submissions \
 ```
 
 提交目录平铺各 [task JSON](benchmarks/v1/tasks/) 的 `artifacts` 所列文件，可用 [reference](benchmarks/v1/reference/) 查看格式。成绩单包含基准版本、模型标签、完整性、总分及每个任务的指标、错误码和失败门控；全通过退出 0，fixture 校验或任务失败退出 1，参数或成绩单写入错误退出 2。
+
+## 诚实边界与已知限制
+
+核心使用 POSIX `fcntl` 文件锁（包括 Windows 上的 WSL）；内置调度器优先支持 macOS，而 `feed sync` CLI 可跨平台运行。正式 `wiki/` 内容使用确定性关键词检索，不采用不透明的向量嵌入。参见 [Benchmark v1 报告](docs/benchmark-v1-report.md)、[适配器开发指南](docs/writing-an-adapter.md) 和[演示录制指南](docs/demo-recording-guide.md)。
 
 ## 开源许可
 

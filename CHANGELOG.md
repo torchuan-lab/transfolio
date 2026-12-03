@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Milestone 4 offline four-act walkthrough (`scripts/run_demo_walkthrough.py`), scorecard Markdown renderer (`scripts/render_benchmark_report.py`), Benchmark v1 report, capture adapter guide, and demo recording guide.
+- README comparison matrix, profiled MCP client configuration/token footprint, and honest boundaries sections in English and Chinese.
 - Milestone 2 CLI-first workflow, synthetic `wiki demo` Vault, profiled MCP tools, read-only Resources and Prompts, and generated client configuration snippets.
 - GitHub Actions CI matrix running unit tests and offline `benchmarks/v1` across Ubuntu/macOS and Python 3.11–3.13.
 - Repository governance and security documentation (`SECURITY.md`, `CONTRIBUTING.md`, `CHANGELOG.md`, GitHub Issue/PR templates).
