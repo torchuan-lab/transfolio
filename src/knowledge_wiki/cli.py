@@ -69,6 +69,7 @@ from .transactions import recover_vault
 from .vault import init_vault, load_vault, resolve_vault_path
 from .demo import create_demo_vault
 from .human_format import render_human_error, render_human_response
+from .updater import run_update
 
 
 def _emit(payload: dict[str, Any]) -> None:
@@ -554,6 +555,42 @@ def build_parser() -> argparse.ArgumentParser:
         help="Directory to check for the `wiki` command (default: ~/.local/bin).",
     )
 
+    p_update = sub.add_parser(
+        "update",
+        help="Check for or apply safe TransFolio updates (Git checkout or package install).",
+    )
+    _add_human_option(p_update)
+    p_update.add_argument(
+        "--check",
+        action="store_true",
+        help="Check for updates without modifying files, dependencies, or shims.",
+    )
+    p_update.add_argument(
+        "--remote",
+        default=None,
+        help="Git remote override for checkout installations.",
+    )
+    p_update.add_argument(
+        "--branch",
+        default=None,
+        help="Git branch override for checkout installations.",
+    )
+    p_update.add_argument(
+        "--skip-deps",
+        action="store_true",
+        help="Skip syncing project .venv dependencies after updating.",
+    )
+    p_update.add_argument(
+        "--sync-deps",
+        action="store_true",
+        help="Force syncing project .venv dependencies even if pyproject.toml is unchanged.",
+    )
+    p_update.add_argument(
+        "--bin-dir",
+        default=None,
+        help="Directory containing managed `wiki` / `transfolio` shims to refresh (default: ~/.local/bin).",
+    )
+
     p_setup = sub.add_parser(
         "setup",
         help="Interactive installer for `wiki` command, Agent Skills, and Vault init.",
@@ -781,6 +818,20 @@ def main(argv: list[str] | None = None) -> int:
                 else None
             )
             _emit_result(cmd, run_doctor(bin_dir=bin_dir, vault_path=doctor_vault), human=human)
+            return 0
+
+        if cmd == "update":
+            bin_dir = Path(args.bin_dir) if args.bin_dir else None
+            data = run_update(
+                check_only=args.check,
+                remote=args.remote,
+                branch=args.branch,
+                skip_deps=args.skip_deps,
+                sync_deps=args.sync_deps,
+                bin_dir=bin_dir,
+                progress_fn=_stderr_progress,
+            )
+            _emit_result(cmd, data, human=human)
             return 0
 
         if cmd == "mcp":

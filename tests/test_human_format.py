@@ -324,6 +324,111 @@ class TestHumanFormat(unittest.TestCase):
         self.assertTrue(pub_payload["ok"])
         self.assertEqual(pub_payload["command"], "publish")
 
+    def test_human_update_rendering(self) -> None:
+        # 1. Git updated payload
+        git_updated = render_human_response(
+            "update",
+            {
+                "install_method": "git",
+                "status": "updated",
+                "updated": True,
+                "check_only": False,
+                "branch": "main",
+                "remote": "origin",
+                "remote_branch": "main",
+                "previous_version": "0.1.0",
+                "new_version": "0.2.0",
+                "previous_commit": "1111111aaaaaaa",
+                "new_commit": "2222222bbbbbbb",
+                "applied_commits": [
+                    {"sha": "2222222", "subject": "feat(cli): add update command"},
+                ],
+                "deps_sync": {"status": "synced", "reason": "pyproject.toml changed"},
+                "shims_refresh": {"refreshed": ["/tmp/bin/wiki"], "preserved": [], "absent": []},
+                "skills_refresh": {
+                    "refreshed_dirs": ["/tmp/.codex/skills"],
+                    "linked": ["/tmp/.codex/skills/knowledge-wiki-capture"],
+                    "skipped": [],
+                },
+                "note": "User Vaults, notes, attachments, and .venv-asr were not modified.",
+            },
+        )
+        self.assertIn("TransFolio Update", git_updated)
+        self.assertIn("UPDATED", git_updated)
+        self.assertIn("0.1.0 -> 0.2.0", git_updated)
+        self.assertIn("1111111 -> 2222222", git_updated)
+        self.assertIn("Applied Commits (1)", git_updated)
+        self.assertIn("feat(cli): add update command", git_updated)
+        self.assertIn("Environment Sync", git_updated)
+        self.assertIn("1 refreshed", git_updated)
+        self.assertIn("User Vaults", git_updated)
+
+        # 2. Git check update_available with dirty warning and incoming commits
+        git_check = render_human_response(
+            "update",
+            {
+                "install_method": "git",
+                "status": "update_available",
+                "updated": False,
+                "check_only": True,
+                "update_available": True,
+                "dirty": True,
+                "dirty_count": 2,
+                "branch": "main",
+                "remote": "origin",
+                "remote_branch": "main",
+                "current_version": "0.1.0",
+                "current_commit": "1111111aaaaaaa",
+                "remote_commit": "3333333ccccccc",
+                "ahead_count": 0,
+                "behind_count": 2,
+                "incoming_commits": [
+                    {"sha": "3333333", "subject": "fix(seal): tighten check"},
+                    {"sha": "2222222", "subject": "docs: update README"},
+                ],
+            },
+        )
+        self.assertIn("TransFolio Update Check", git_check)
+        self.assertIn("UPDATE AVAILABLE", git_check)
+        self.assertIn("2 uncommitted change(s)", git_check)
+        self.assertIn("Incoming Commits (2)", git_check)
+        self.assertIn("fix(seal): tighten check", git_check)
+        self.assertIn("Run: transfolio update --human", git_check)
+
+        # 3. Package install up_to_date and updated
+        pkg_up_to_date = render_human_response(
+            "update",
+            {
+                "install_method": "pipx",
+                "status": "up_to_date",
+                "updated": False,
+                "check_only": False,
+                "current_version": "0.2.0",
+                "latest_version": "0.2.0",
+                "upgrade_command": "pipx upgrade transfolio",
+                "note": "User Vaults, notes, attachments, and .venv-asr were not modified.",
+            },
+        )
+        self.assertIn("UP TO DATE", pkg_up_to_date)
+        self.assertIn("pipx", pkg_up_to_date)
+        self.assertIn("0.2.0 (latest: 0.2.0)", pkg_up_to_date)
+
+        pkg_updated = render_human_response(
+            "update",
+            {
+                "install_method": "uv_tool",
+                "status": "updated",
+                "updated": True,
+                "check_only": False,
+                "previous_version": "0.1.0",
+                "new_version": "0.2.0",
+                "upgrade_command": "uv tool upgrade transfolio",
+            },
+        )
+        self.assertIn("UPDATED", pkg_updated)
+        self.assertIn("uv_tool", pkg_updated)
+        self.assertIn("0.1.0 -> 0.2.0", pkg_updated)
+
 
 if __name__ == "__main__":
     unittest.main()

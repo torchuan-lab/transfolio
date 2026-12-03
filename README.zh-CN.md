@@ -73,6 +73,7 @@ pipx install transfolio
 
 常用维护命令：
 - `wiki doctor --human`：只读离线体检（检查 Python、Obsidian、当前 Vault 的 ASR 配置、Skills 与 MCP 状态）。
+- `transfolio update --human`（或 `transfolio update --check --human`）：安全检查或更新 TransFolio（支持 Git fast-forward 或 `pipx`/`uv`/`pip` 升级；绝不修改任何 Vault 或 `.venv-asr`）。
 - `wiki agent`：一键启动 Codex 或 Claude Code，自动挂载本地 MCP 与当前 Vault。
 - `./install.sh --uninstall`：无损卸载本工具创建的命令、Skill 软链接与 MCP 注册（**绝不删除任何 Vault 或笔记**）。
 
@@ -271,6 +272,7 @@ wiki feed digest-config --disable
 | --- | --- |
 | `init` | `[vault] [--attachments <dir>]`（默认 `./vault`） |
 | `doctor` | `[--bin-dir <dir>] [--human]`（只读离线体检与当前 Vault ASR 状态检查） |
+| `update` | `[--check] [--remote <name>] [--branch <name>] [--skip-deps\|--sync-deps] [--bin-dir <dir>] [--human]`（安全检查或更新 TransFolio） |
 | `capture` | `<url-or-pdf> [--asr <auto\|none\|qwen3-asr\|whisper>] [--asr-endpoint <url>] [--lang <tag>] [--download-media] [--episode <hint>]` |
 | `import` | `<path> --kind <paper\|transcript\|article> [--title <title>] [--source-id <id>] [--url <url>] [--lang <tag>] [--public-safe]` |
 | `sources` / `evidence` | 列出已登记来源 / 分窗查看带行号的 `evidence.md`（`--start-line`、`--max-lines`） |

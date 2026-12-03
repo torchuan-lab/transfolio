@@ -537,6 +537,130 @@ def _render_feed_schedule_config(data: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def _render_update(data: dict[str, Any]) -> str:
+    check_only = bool(data.get("check_only"))
+    heading = "TransFolio Update Check" if check_only else "TransFolio Update"
+    status = str(data.get("status") or "unknown")
+    install_method = str(data.get("install_method") or "unknown")
+
+    if status == "updated":
+        badge = _badge(True, "UPDATED")
+    elif status == "update_available":
+        badge = _badge(False, no="UPDATE AVAILABLE", warn=True)
+    elif status == "up_to_date":
+        badge = _badge(True, "UP TO DATE")
+    elif status == "ahead":
+        badge = _badge(True, "AHEAD")
+    elif status == "diverged":
+        badge = _badge(False, no="DIVERGED", warn=False)
+    else:
+        badge = _style(status.upper(), "33")
+
+    lines: list[str] = [
+        _heading(heading),
+        f"  Status:   [{badge}]",
+        f"  Method:   {install_method}",
+    ]
+
+    if install_method == "git":
+        branch = data.get("branch") or "(detached HEAD)"
+        remote = data.get("remote") or "-"
+        remote_branch = data.get("remote_branch") or "-"
+        lines.append(f"  Branch:   {branch} <- {remote}/{remote_branch}")
+
+        if data.get("updated"):
+            prev_ver = str(data.get("previous_version") or "-")
+            new_ver = str(data.get("new_version") or "-")
+            prev_sha = str(data.get("previous_commit") or "")[:7] or "-"
+            new_sha = str(data.get("new_commit") or "")[:7] or "-"
+            ver_part = f"{prev_ver} -> {new_ver}" if prev_ver != new_ver else new_ver
+            lines.append(f"  Version:  {ver_part} ({prev_sha} -> {new_sha})")
+        else:
+            cur_ver = str(data.get("current_version") or data.get("new_version") or "-")
+            cur_sha = str(data.get("current_commit") or data.get("new_commit") or "")[:7] or "-"
+            rem_sha = str(data.get("remote_commit") or "")[:7]
+            ahead = int(data.get("ahead_count") or 0)
+            behind = int(data.get("behind_count") or 0)
+            sha_part = f"{cur_sha} -> {rem_sha}" if (rem_sha and rem_sha != cur_sha) else cur_sha
+            delta_bits: list[str] = []
+            if behind:
+                delta_bits.append(f"{behind} behind")
+            if ahead:
+                delta_bits.append(f"{ahead} ahead")
+            delta_str = f", {', '.join(delta_bits)}" if delta_bits else ""
+            lines.append(f"  Version:  {cur_ver} ({sha_part}{delta_str})")
+
+        if data.get("dirty"):
+            dirty_count = int(data.get("dirty_count") or 0)
+            lines.append(
+                _style(
+                    f"  ! Warning: Working tree has {dirty_count} uncommitted change(s); commit or stash before updating.",
+                    "1;33",
+                )
+            )
+    else:
+        if data.get("updated"):
+            prev_ver = str(data.get("previous_version") or "-")
+            new_ver = str(data.get("new_version") or "-")
+            lines.append(f"  Version:  {prev_ver} -> {new_ver}")
+        else:
+            cur_ver = str(data.get("current_version") or data.get("new_version") or "-")
+            latest_ver = str(data.get("latest_version") or "-")
+            lines.append(f"  Version:  {cur_ver} (latest: {latest_ver})")
+        if data.get("upgrade_command"):
+            lines.append(f"  Command:  {data['upgrade_command']}")
+
+    commits = data.get("applied_commits") if data.get("updated") else data.get("incoming_commits")
+    if isinstance(commits, list) and commits:
+        section_title = (
+            f"Applied Commits ({len(commits)})"
+            if data.get("updated")
+            else f"Incoming Commits ({len(commits)})"
+        )
+        lines.extend(["", _section(section_title)])
+        for commit in commits:
+            if isinstance(commit, dict):
+                lines.append(
+                    f"  - {commit.get('sha', '?')} {commit.get('subject', '')}".rstrip()
+                )
+
+    deps_sync = data.get("deps_sync")
+    shims_refresh = data.get("shims_refresh")
+    skills_refresh = data.get("skills_refresh")
+    if any(isinstance(x, dict) for x in (deps_sync, shims_refresh, skills_refresh)):
+        lines.extend(["", _section("Environment Sync")])
+        if isinstance(deps_sync, dict):
+            ds_status = deps_sync.get("status", "-")
+            ds_reason = deps_sync.get("reason")
+            reason_part = f" ({ds_reason})" if ds_reason else ""
+            lines.append(f"  - .venv deps: {ds_status}{reason_part}")
+        if isinstance(shims_refresh, dict):
+            refreshed = shims_refresh.get("refreshed") or []
+            preserved = shims_refresh.get("preserved") or []
+            lines.append(
+                f"  - CLI shims:  {len(refreshed)} refreshed, {len(preserved)} preserved"
+            )
+        if isinstance(skills_refresh, dict):
+            dirs = skills_refresh.get("refreshed_dirs") or []
+            linked = skills_refresh.get("linked") or []
+            skipped = skills_refresh.get("skipped") or []
+            lines.append(
+                f"  - Skills:     {len(linked)} linked across {len(dirs)} dir(s), {len(skipped)} skipped"
+            )
+
+    if check_only and data.get("update_available"):
+        lines.append("")
+        if install_method == "uvx":
+            lines.append("  Next: Run `uvx --refresh transfolio ...`")
+        else:
+            lines.append("  Next: Run: transfolio update --human")
+
+    if data.get("note"):
+        lines.extend(["", _dim(f"  Note: {data['note']}")])
+
+    return "\n".join(lines)
+
+
 def _render_generic(command: str, data: dict[str, Any]) -> str:
     lines: list[str] = [_heading(f"TransFolio: {command}")]
     for key, value in data.items():
@@ -558,6 +682,8 @@ def render_human_response(
     """Render a successful CLI response payload in human-readable terminal format."""
     if command == "doctor":
         return _render_doctor(data)
+    if command == "update":
+        return _render_update(data)
     if command == "status":
         return _render_status(data)
     if command == "topics":

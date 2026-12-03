@@ -7,11 +7,13 @@ import importlib.util
 import json
 import os
 import platform
+import shlex
 import shutil
 import socket
 import stat
 import subprocess
 import sys
+import tempfile
 import tomllib
 from pathlib import Path
 from typing import Any, Callable
@@ -670,13 +672,17 @@ def run_doctor(
     }
 
 
+def _shim_pythonpath(src_dir: Path) -> str:
+    return f'export PYTHONPATH={shlex.quote(str(src_dir))}"${{PYTHONPATH:+:$PYTHONPATH}}"'
+
+
 def _render_shim(python_exe: str, src_dir: Path) -> str:
     return (
         "#!/bin/sh\n"
         f"{MANAGED_SHIM_MARKER}\n"
         'export KW_WIKI_BIN="$0"\n'
-        f'export PYTHONPATH="{src_dir}${{PYTHONPATH:+:$PYTHONPATH}}"\n'
-        f'exec "{python_exe}" -m knowledge_wiki "$@"\n'
+        f"{_shim_pythonpath(src_dir)}\n"
+        f'exec {shlex.quote(python_exe)} -m knowledge_wiki "$@"\n'
     )
 
 
@@ -807,35 +813,158 @@ def install_skills_to_dirs(
 ) -> dict[str, Any]:
     """Symlink prefixed Knowledge Wiki skills into chosen Agent skill directories without clobbering."""
     src_root = (skills_src_root or (package_root() / "skills")).resolve()
+    roots = [root.expanduser().resolve() for root in skill_roots]
+    for root in roots:
+        root.mkdir(parents=True, exist_ok=True)
+    return _link_skills(roots, src_root)
+
+
+def _skill_link_target(path: Path) -> Path | None:
+    if path.is_symlink():
+        try:
+            return path.resolve()
+        except (OSError, RuntimeError):
+            pass
+    return None
+
+
+def _link_skills(skill_roots: list[Path], src_root: Path) -> dict[str, Any]:
     linked: list[str] = []
     skipped: list[dict[str, str]] = []
 
     for root in skill_roots:
-        resolved_root = root.expanduser().resolve()
-        resolved_root.mkdir(parents=True, exist_ok=True)
         for link_name, subdir in SKILL_MAP:
             target = src_root / subdir
             if not target.is_dir():
                 continue
-            dest = resolved_root / link_name
+            target_location = target.resolve()
+            if not target_location.is_relative_to(src_root):
+                continue
+            dest = root / link_name
             if dest.is_symlink():
-                if dest.resolve() == target:
+                existing_target = _skill_link_target(dest)
+                if existing_target == target_location:
                     linked.append(str(dest))
                     continue
                 # Only update symlinks pointing inside our own skills root.
-                if str(dest.resolve()).startswith(str(src_root)):
-                    dest.unlink()
-                    dest.symlink_to(target)
-                    linked.append(str(dest))
-                else:
-                    skipped.append({"path": str(dest), "reason": "Existing symlink points elsewhere; preserved."})
+                if existing_target is not None and existing_target.is_relative_to(src_root):
+                    with tempfile.TemporaryDirectory(prefix=".transfolio-skill-", dir=root) as tmp:
+                        replacement = Path(tmp) / link_name
+                        replacement.symlink_to(target)
+                        if _skill_link_target(dest) == existing_target:
+                            replacement.replace(dest)
+                            linked.append(str(dest))
+                            continue
+                skipped.append({"path": str(dest), "reason": "Existing symlink points elsewhere; preserved."})
             elif dest.exists():
                 skipped.append({"path": str(dest), "reason": "Existing non-symlink directory/file; preserved."})
             else:
-                dest.symlink_to(target)
-                linked.append(str(dest))
+                try:
+                    dest.symlink_to(target)
+                    linked.append(str(dest))
+                except FileExistsError:
+                    skipped.append({"path": str(dest), "reason": "Skill destination already exists; preserved."})
 
     return {"linked": linked, "skipped": skipped}
+
+
+def refresh_managed_shims(
+    *,
+    bin_dir: Path,
+    python_exe: str | None = None,
+    src_dir: Path | None = None,
+) -> dict[str, Any]:
+    """Refresh existing shims for this checkout without creating any new entries."""
+    target_dir = bin_dir.expanduser().resolve()
+    resolved_src = (src_dir or (package_root() / "src")).resolve()
+    resolved_py = python_exe or _default_python_executable()
+    new_content = _render_shim(resolved_py, resolved_src)
+    current_pythonpath = _shim_pythonpath(resolved_src)
+    legacy_pythonpath = f'export PYTHONPATH="{resolved_src}${{PYTHONPATH:+:$PYTHONPATH}}"'
+
+    refreshed: list[str] = []
+    preserved: list[str] = []
+    absent: list[str] = []
+
+    for name in ("wiki", "transfolio"):
+        shim_path = target_dir / name
+        try:
+            info = shim_path.lstat()
+        except (FileNotFoundError, NotADirectoryError):
+            absent.append(str(shim_path))
+            continue
+        if not stat.S_ISREG(info.st_mode):
+            preserved.append(str(shim_path))
+            continue
+        try:
+            content = shim_path.read_text(encoding="utf-8")
+        except UnicodeDecodeError:
+            preserved.append(str(shim_path))
+            continue
+        if not content.startswith(f"#!/bin/sh\n{MANAGED_SHIM_MARKER}\n") or not any(
+            f"\n{line}\n" in content for line in (current_pythonpath, legacy_pythonpath)
+        ):
+            preserved.append(str(shim_path))
+            continue
+
+        mode = stat.S_IMODE(info.st_mode) | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH
+        if content != new_content or mode != stat.S_IMODE(info.st_mode):
+            fd, tmp_name = tempfile.mkstemp(prefix=f".{name}.", dir=target_dir)
+            replacement = Path(tmp_name)
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                    handle.write(new_content)
+                    os.fchmod(handle.fileno(), mode)
+                try:
+                    current = shim_path.lstat()
+                except FileNotFoundError:
+                    absent.append(str(shim_path))
+                    continue
+                if (current.st_dev, current.st_ino, current.st_mtime_ns) != (
+                    info.st_dev, info.st_ino, info.st_mtime_ns
+                ):
+                    preserved.append(str(shim_path))
+                    continue
+                replacement.replace(shim_path)
+            finally:
+                replacement.unlink(missing_ok=True)
+        refreshed.append(str(shim_path))
+
+    return {
+        "refreshed": refreshed,
+        "preserved": preserved,
+        "absent": absent,
+        "bin_dir": str(target_dir),
+    }
+
+
+def refresh_managed_skills(
+    *,
+    home_dir: Path | None = None,
+    skills_src_root: Path | None = None,
+) -> dict[str, Any]:
+    """Refresh Agent skill directories that already contain at least one managed skill symlink."""
+    home = (home_dir or Path.home()).expanduser().resolve()
+    source = (skills_src_root or (package_root() / "skills")).expanduser()
+    if source.is_symlink() or not source.is_dir():
+        return {"refreshed_dirs": [], "linked": [], "skipped": []}
+    src_root = source.resolve()
+
+    managed_roots: list[Path] = []
+    for _, rel in AGENT_SKILL_ROOTS:
+        root = home / rel
+        if not root.is_dir() or root.resolve() != root:
+            continue
+        if any(
+            target is not None and target.is_relative_to(src_root)
+            for target in (_skill_link_target(root / link_name) for link_name, _ in SKILL_MAP)
+        ):
+            managed_roots.append(root)
+
+    return {
+        "refreshed_dirs": [str(r) for r in managed_roots],
+        **_link_skills(managed_roots, src_root),
+    }
 
 
 def uninstall_knowledge_wiki(

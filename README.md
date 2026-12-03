@@ -75,6 +75,7 @@ pipx install transfolio
 
 Useful maintenance commands:
 - `wiki doctor --human` — offline, read-only health check (Python, Obsidian, active Vault ASR config, Skills, MCP clients).
+- `transfolio update --human` (or `transfolio update --check --human`) — check for or apply safe TransFolio updates (Git fast-forward or `pipx`/`uv`/`pip` upgrade; never modifies Vaults or `.venv-asr`).
 - `wiki agent` — one-click launch of Codex or Claude Code with local MCP and your Vault pre-mounted.
 - `./install.sh --uninstall` — cleanly removes managed `wiki`/`transfolio` shims, skill symlinks, and MCP registration (**never deletes any Vault or notes**).
 
@@ -273,6 +274,7 @@ wiki feed digest-config --disable
 | --- | --- |
 | `init` | `[vault] [--attachments <dir>]` (defaults to `./vault`) |
 | `doctor` | `[--bin-dir <dir>] [--human]` — offline, read-only environment & active Vault ASR check |
+| `update` | `[--check] [--remote <name>] [--branch <name>] [--skip-deps\|--sync-deps] [--bin-dir <dir>] [--human]` — check for or apply safe TransFolio updates |
 | `capture` | `<url-or-pdf> [--asr <auto\|none\|qwen3-asr\|whisper>] [--asr-endpoint <url>] [--lang <tag>] [--download-media] [--episode <hint>]` |
 | `import` | `<path> --kind <paper\|transcript\|article> [--title <title>] [--source-id <id>] [--url <url>] [--lang <tag>] [--public-safe]` |
 | `sources` / `evidence` | List registered sources / read line-numbered `evidence.md` window (`--start-line`, `--max-lines`) |
