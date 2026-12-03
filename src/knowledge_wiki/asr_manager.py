@@ -12,7 +12,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 from urllib.error import URLError
 from urllib.parse import urlparse
 from urllib.request import urlopen
@@ -100,6 +100,7 @@ def preset_spec(engine: str) -> dict[str, Any]:
                 "packages": ["mlx-audio", "soundfile", "av"],
                 "import_check": "mlx_audio",
                 "default_model": DEFAULT_QWEN_ASR_MODEL,
+                "estimated_download_size": "~2.0 GB",
                 "platform_note": "Apple Silicon MLX (mlx-audio + Qwen3-ASR)",
             }
         raise WikiError(
@@ -121,6 +122,7 @@ def preset_spec(engine: str) -> dict[str, Any]:
                 "packages": ["mlx-whisper"],
                 "import_check": "mlx_whisper",
                 "default_model": DEFAULT_WHISPER_ASR_MODEL,
+                "estimated_download_size": "~1.6 GB",
                 "platform_note": "Apple Silicon MLX (mlx-whisper + whisper-large-v3-turbo)",
             }
         return {
@@ -128,6 +130,7 @@ def preset_spec(engine: str) -> dict[str, Any]:
             "packages": ["faster-whisper"],
             "import_check": "faster_whisper",
             "default_model": "large-v3-turbo",
+            "estimated_download_size": "~1.6 GB",
             "platform_note": "Cross-platform CTranslate2 (faster-whisper + large-v3-turbo)",
         }
     raise WikiError(
@@ -136,6 +139,37 @@ def preset_spec(engine: str) -> dict[str, Any]:
         stage="asr_setup",
         repair_hints={"supported_engines": ["qwen3-asr", "whisper"]},
     )
+
+
+def asr_model_download_hints(
+    engine: str,
+    model: str,
+    *,
+    estimated_size: str | None = None,
+) -> dict[str, Any]:
+    """Return estimated first-run model download size, HuggingFace cache dir, and mirror hint."""
+    size = estimated_size
+    if not size:
+        try:
+            size = str(preset_spec(engine).get("estimated_download_size") or "")
+        except WikiError:
+            size = ""
+    if not size:
+        size = "~1.5-2.0 GB"
+    cache_dir = (
+        os.environ.get("HF_HUB_CACHE")
+        or os.environ.get("HUGGINGFACE_HUB_CACHE")
+        or str((Path.home() / ".cache" / "huggingface" / "hub").expanduser())
+    )
+    hf_endpoint = os.environ.get("HF_ENDPOINT", "").strip() or "https://huggingface.co"
+    return {
+        "engine": engine,
+        "model": model,
+        "estimated_download_size": size,
+        "cache_dir": cache_dir,
+        "hf_endpoint": hf_endpoint,
+        "mirror_hint": 'If HuggingFace downloads are slow or blocked, set HF_ENDPOINT="https://hf-mirror.com" before running `wiki asr start` or `wiki capture`.',
+    }
 
 
 def _pid_alive(pid: int) -> bool:
@@ -207,6 +241,7 @@ def setup_local_asr(
     idle_timeout: int = DEFAULT_ASR_IDLE_TIMEOUT,
     pkg_root: Path | None = None,
     install_deps: bool = True,
+    progress_fn: Callable[[str], None] | None = None,
 ) -> dict[str, Any]:
     """Create isolated `.venv-asr/`, install chosen preset engine, and persist Vault ASR config."""
     spec = preset_spec(engine)
@@ -217,6 +252,8 @@ def setup_local_asr(
 
     if install_deps:
         if not vpy.is_file():
+            if progress_fn is not None:
+                progress_fn(f"[transfolio] [1/3] Creating isolated ASR virtualenv at {vdir}...")
             subprocess.run([sys.executable, "-m", "venv", str(vdir)], check=True, timeout=120)
         check_proc = subprocess.run(
             [str(vpy), "-c", f"import {spec['import_check']}"],
@@ -225,6 +262,10 @@ def setup_local_asr(
             timeout=10,
         )
         if check_proc.returncode != 0:
+            if progress_fn is not None:
+                progress_fn(
+                    f"[transfolio] [2/3] Installing {', '.join(spec['packages'])} into .venv-asr (this may take 1-5 minutes)..."
+                )
             pip_proc = subprocess.run(
                 [str(vpy), "-m", "pip", "install", "--disable-pip-version-check", *spec["packages"]],
                 capture_output=True,
@@ -253,6 +294,18 @@ def setup_local_asr(
         "port": port,
         "configured_at": utc_now_iso(),
     }
+    download_hints = asr_model_download_hints(
+        engine,
+        chosen_model,
+        estimated_size=spec.get("estimated_download_size"),
+    )
+    if progress_fn is not None:
+        progress_fn(f"[transfolio] [3/3] Configured local ASR ({engine} / {chosen_model}).")
+        progress_fn(
+            f"[transfolio] Model weights ({download_hints['estimated_download_size']}) download on first run to "
+            f"{download_hints['cache_dir']} (HF_ENDPOINT={download_hints['hf_endpoint']}; "
+            f"set HF_ENDPOINT=https://hf-mirror.com if HuggingFace is slow)."
+        )
     if vault is not None:
         write_vault_asr_config(vault, asr_cfg)
 
@@ -264,6 +317,7 @@ def setup_local_asr(
         "asr_venv": str(vdir),
         "vault_configured": vault is not None,
         "asr_config": asr_cfg,
+        "download_hints": download_hints,
         "next_command": "wiki asr start",
     }
 
@@ -485,6 +539,7 @@ def _start_local_asr_unlocked(
     foreground: bool = False,
     pkg_root: Path | None = None,
     wait_seconds: float = 15.0,
+    progress_fn: Callable[[str], None] | None = None,
 ) -> dict[str, Any]:
     """Start the managed local ASR server inside `.venv-asr/`."""
     vault_cfg = read_vault_asr_config(vault) if vault is not None else None
@@ -531,7 +586,20 @@ def _start_local_asr_unlocked(
         str(asr_status_file(pkg_root=pkg_root)),
     ]
 
+    download_hints = asr_model_download_hints(
+        resolved_engine,
+        resolved_model,
+        estimated_size=spec.get("estimated_download_size"),
+    )
+    if progress_fn is not None:
+        progress_fn(f"[transfolio] Starting local ASR server ({resolved_engine} / {resolved_model}) on {endpoint}...")
+
     if foreground:
+        if progress_fn is not None:
+            progress_fn(
+                f"[transfolio] First transcription loads weights into {download_hints['cache_dir']} "
+                f"(set HF_ENDPOINT=https://hf-mirror.com if HuggingFace is slow)."
+            )
         proc = subprocess.run(cmd, env=env, check=False)
         return {"foreground": True, "returncode": proc.returncode, "endpoint": endpoint}
 
@@ -548,6 +616,9 @@ def _start_local_asr_unlocked(
             stderr=log_f,
             start_new_session=True,
         )
+
+    if progress_fn is not None:
+        progress_fn("[transfolio] Waiting for local ASR /health...")
 
     deadline = time.monotonic() + wait_seconds
     health: dict[str, Any] | None = None
@@ -584,6 +655,12 @@ def _start_local_asr_unlocked(
         "started_at": utc_now_iso(),
     }
     atomic_write_json(asr_state_file(pkg_root=pkg_root), state_doc)
+    if progress_fn is not None:
+        progress_fn(f"[transfolio] Local ASR server ready (pid={child.pid}).")
+        progress_fn(
+            f"[transfolio] First transcription loads weights into {download_hints['cache_dir']} "
+            f"(set HF_ENDPOINT=https://hf-mirror.com if HuggingFace is slow)."
+        )
     return {"already_running": False, **state_doc, "health": health}
 
 
@@ -591,7 +668,7 @@ def start_local_asr(
     *, vault: Vault | None = None, engine: str | None = None, model: str | None = None,
     host: str = "127.0.0.1", port: int | None = None, chunk_seconds: int = 300,
     idle_timeout: int | None = None, foreground: bool = False, pkg_root: Path | None = None,
-    wait_seconds: float = 15.0,
+    wait_seconds: float = 15.0, progress_fn: Callable[[str], None] | None = None,
 ) -> dict[str, Any]:
     vault_cfg = read_vault_asr_config(vault) if vault is not None else None
     resolved_engine = engine or (str(vault_cfg.get("engine")) if vault_cfg and vault_cfg.get("engine") in ("qwen3-asr", "whisper") else "qwen3-asr")
@@ -627,10 +704,10 @@ def start_local_asr(
             if not managed:
                 raise WikiError(ErrorCode.ASR_FAILED, f"ASR endpoint {endpoint} is occupied by another service; refusing to stop it.", stage="asr_start")
             stop_local_asr(pkg_root=pkg_root)
-            result = _start_local_asr_unlocked(vault=vault, engine=resolved_engine, model=resolved_model, host=host, port=resolved_port, chunk_seconds=chunk_seconds, idle_timeout=timeout, foreground=False, pkg_root=pkg_root, wait_seconds=wait_seconds)
+            result = _start_local_asr_unlocked(vault=vault, engine=resolved_engine, model=resolved_model, host=host, port=resolved_port, chunk_seconds=chunk_seconds, idle_timeout=timeout, foreground=False, pkg_root=pkg_root, wait_seconds=wait_seconds, progress_fn=progress_fn)
             result["restarted_for_config_change"] = True
             return result
-        return _start_local_asr_unlocked(vault=vault, engine=resolved_engine, model=resolved_model, host=host, port=resolved_port, chunk_seconds=chunk_seconds, idle_timeout=timeout, foreground=foreground, pkg_root=pkg_root, wait_seconds=wait_seconds)
+        return _start_local_asr_unlocked(vault=vault, engine=resolved_engine, model=resolved_model, host=host, port=resolved_port, chunk_seconds=chunk_seconds, idle_timeout=timeout, foreground=foreground, pkg_root=pkg_root, wait_seconds=wait_seconds, progress_fn=progress_fn)
 
     if foreground:
         return launch()
@@ -685,6 +762,9 @@ def restart_local_asr(
     *, vault: Vault | None = None, engine: str | None = None, model: str | None = None,
     host: str = "127.0.0.1", port: int | None = None, chunk_seconds: int = 300,
     idle_timeout: int | None = None, pkg_root: Path | None = None,
+    progress_fn: Callable[[str], None] | None = None,
 ) -> dict[str, Any]:
+    if progress_fn is not None:
+        progress_fn("[transfolio] Restarting local ASR server...")
     stop_local_asr(pkg_root=pkg_root)
-    return start_local_asr(vault=vault, engine=engine, model=model, host=host, port=port, chunk_seconds=chunk_seconds, idle_timeout=idle_timeout, pkg_root=pkg_root)
+    return start_local_asr(vault=vault, engine=engine, model=model, host=host, port=port, chunk_seconds=chunk_seconds, idle_timeout=idle_timeout, pkg_root=pkg_root, progress_fn=progress_fn)

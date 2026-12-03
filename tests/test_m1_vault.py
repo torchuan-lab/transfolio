@@ -11,18 +11,26 @@ import unittest
 from pathlib import Path
 
 from knowledge_wiki.errors import ErrorCode, WikiError
-from knowledge_wiki.vault import init_vault, load_vault, run_git
+from knowledge_wiki.vault import check_formal_tree_clean, init_vault, load_vault, resolve_vault_path, run_git
 
 SRC_DIR = Path(__file__).resolve().parents[1] / "src"
 
 
-def _run_cli(args: list[str], *, env_override: dict[str, str] | None = None) -> tuple[int, dict]:
+def _run_cli(
+    args: list[str],
+    *,
+    env_override: dict[str, str] | None = None,
+    cwd: Path | None = None,
+) -> tuple[int, dict]:
     env = dict(os.environ)
     env["PYTHONPATH"] = str(SRC_DIR)
+    env.pop("TRANSFOLIO_VAULT", None)
+    env.pop("KW_VAULT", None)
     if env_override:
         env.update(env_override)
     proc = subprocess.run(
         [sys.executable, "-m", "knowledge_wiki", *args],
+        cwd=str(cwd) if cwd is not None else None,
         capture_output=True,
         text=True,
         env=env,
@@ -111,6 +119,74 @@ class TestVaultInit(unittest.TestCase):
             with self.assertRaises(WikiError) as ctx:
                 load_vault(Path(tmp))
             self.assertEqual(ctx.exception.error_code, ErrorCode.VAULT_NOT_INITIALIZED)
+            hints = ctx.exception.repair_hints
+            self.assertIn("command", hints)
+            self.assertIn("resolution_order", hints)
+            self.assertIn("hint", hints)
+
+    def test_resolve_vault_path_walks_up_from_nested_subdirectories(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            env = self._configure_git_env(tmp_path / "home")
+            vault_dir = tmp_path / "nested-vault"
+            code, _ = _run_cli(["init", str(vault_dir)], env_override=env)
+            self.assertEqual(code, 0)
+
+            wiki_sub = vault_dir / "wiki"
+            deep_src_sub = vault_dir / "sources" / "demo-paper" / "v1"
+            deep_src_sub.mkdir(parents=True, exist_ok=True)
+
+            old_transfolio = os.environ.pop("TRANSFOLIO_VAULT", None)
+            old_kw = os.environ.pop("KW_VAULT", None)
+            try:
+                self.assertEqual(resolve_vault_path(cwd=vault_dir), vault_dir.resolve())
+                self.assertEqual(resolve_vault_path(cwd=wiki_sub), vault_dir.resolve())
+                self.assertEqual(resolve_vault_path(cwd=deep_src_sub), vault_dir.resolve())
+            finally:
+                if old_transfolio is not None:
+                    os.environ["TRANSFOLIO_VAULT"] = old_transfolio
+                if old_kw is not None:
+                    os.environ["KW_VAULT"] = old_kw
+
+            # CLI `topics` works when cwd is `vault/wiki/` without --vault or env vars.
+            code_topics, payload_topics = _run_cli(["topics"], env_override=env, cwd=wiki_sub)
+            self.assertEqual(code_topics, 0)
+            self.assertTrue(payload_topics["ok"])
+            self.assertEqual(payload_topics["data"]["count"], 0)
+
+    def test_init_creates_gitignored_start_here_and_dirty_formal_tree_hints(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            env = self._configure_git_env(tmp_path / "home")
+            vault_dir = tmp_path / "guided-vault"
+
+            code, payload = _run_cli(["init", str(vault_dir)], env_override=env)
+            self.assertEqual(code, 0)
+            self.assertEqual(payload["data"]["start_here_path"], "START_HERE.md")
+
+            start_here = vault_dir / "START_HERE.md"
+            self.assertTrue(start_here.is_file())
+            content = start_here.read_text(encoding="utf-8")
+            self.assertIn("[[wiki/_index", content)
+            self.assertIn("wiki/", content)
+
+            # Editing START_HERE.md must leave git status completely clean.
+            start_here.write_text(content + "\nCustom user note.\n", encoding="utf-8")
+            status = run_git(vault_dir, ["status", "--porcelain"]).stdout.strip()
+            self.assertEqual(status, "")
+
+            # Dirtying wiki/ raises GIT_DIRTY_CONFLICT with actionable repair_hints.
+            vault = load_vault(vault_dir)
+            (vault_dir / "wiki" / "_index.md").write_text("accidental obsidian edit\n", encoding="utf-8")
+            with self.assertRaises(WikiError) as ctx:
+                check_formal_tree_clean(vault)
+            self.assertEqual(ctx.exception.error_code, ErrorCode.GIT_DIRTY_CONFLICT)
+            hints = ctx.exception.repair_hints
+            self.assertIn("changes", hints)
+            self.assertIn("action", hints)
+            self.assertIn("example_commands", hints)
+            self.assertTrue(any("git diff" in c or "diff -- wiki" in c for c in hints["example_commands"]))
+            self.assertTrue(any("checkout -- wiki" in c for c in hints["example_commands"]))
 
 
 if __name__ == "__main__":

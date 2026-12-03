@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import json
 import os
+import socket
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 
+from knowledge_wiki.asr import write_vault_asr_config
 from knowledge_wiki.errors import ErrorCode, WikiError
 from knowledge_wiki.installer import (
     install_skills_to_dirs,
@@ -17,6 +19,7 @@ from knowledge_wiki.installer import (
     run_interactive_setup,
     uninstall_knowledge_wiki,
 )
+from knowledge_wiki.vault import init_vault, load_vault
 
 PKG_ROOT = Path(__file__).resolve().parents[1]
 
@@ -236,6 +239,11 @@ class TestInstaller(unittest.TestCase):
             self.assertTrue(expected_attach.is_dir())
             self.assertFalse(res["vault"]["registered_in_obsidian"])
             self.assertFalse(res["vault"]["opened_obsidian"])
+            setup_output = "\n".join(logs)
+            self.assertIn("wiki demo", setup_output)
+            self.assertIn("wiki agent", setup_output)
+            self.assertIn("wiki mcp --print-config", setup_output)
+            self.assertIn("TRANSFOLIO_VAULT", setup_output)
 
             # Verify running `wiki topics` from work_dir auto-resolves ./vault without --vault or KW_VAULT.
             run_env = self._git_env(fake_home)
@@ -264,6 +272,194 @@ class TestInstaller(unittest.TestCase):
             )
             self.assertEqual(proc_init.returncode, 0, proc_init.stderr)
             self.assertTrue((work_dir2 / "vault" / ".knowledge-wiki" / "config.json").is_file())
+
+    def test_dual_shims_install_execute_doctor_and_uninstall(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fake_home = root / "home"
+            bin_dir = fake_home / ".local" / "bin"
+            vault_dir = root / "dual-vault"
+            env = self._git_env(fake_home)
+            env.pop("PYTHONPATH", None)
+
+            res = install_wiki_shim(bin_dir=bin_dir)
+            wiki_shim = bin_dir / "wiki"
+            transfolio_shim = bin_dir / "transfolio"
+            self.assertTrue(res["installed"])
+            self.assertEqual(res["path"], str(wiki_shim.resolve()))
+            self.assertEqual(res["transfolio_path"], str(transfolio_shim.resolve()))
+            self.assertEqual(res["installed_shims"], [str(wiki_shim.resolve()), str(transfolio_shim.resolve())])
+            self.assertTrue(wiki_shim.is_file())
+            self.assertTrue(transfolio_shim.is_file())
+
+            report = run_doctor(home_dir=fake_home, bin_dir=bin_dir)
+            self.assertTrue(report["wiki_command_installed"])
+            self.assertEqual(report["wiki_command_path"], str(wiki_shim.resolve()))
+            self.assertTrue(report["transfolio_command_installed"])
+            self.assertEqual(report["transfolio_command_path"], str(transfolio_shim.resolve()))
+
+            # Both `wiki` and `transfolio` shims execute cleanly without PYTHONPATH.
+            p_init = subprocess.run(
+                [str(transfolio_shim), "init", str(vault_dir)],
+                capture_output=True,
+                text=True,
+                env=env,
+                timeout=30,
+            )
+            self.assertEqual(p_init.returncode, 0, p_init.stderr)
+            self.assertTrue(json.loads(p_init.stdout)["ok"])
+
+            for shim_bin in (wiki_shim, transfolio_shim):
+                p_topics = subprocess.run(
+                    [str(shim_bin), "--vault", str(vault_dir), "topics"],
+                    capture_output=True,
+                    text=True,
+                    env=env,
+                    timeout=30,
+                )
+                self.assertEqual(p_topics.returncode, 0, p_topics.stderr)
+                self.assertEqual(json.loads(p_topics.stdout)["data"]["count"], 0)
+
+            # Uninstall removes both managed shims cleanly.
+            uninst = uninstall_knowledge_wiki(home_dir=fake_home, bin_dir=bin_dir)
+            self.assertEqual(uninst["removed_shim"], str(wiki_shim.resolve()))
+            self.assertEqual(
+                uninst["removed_shims"],
+                [str(wiki_shim.resolve()), str(transfolio_shim.resolve())],
+            )
+            self.assertEqual(uninst["preserved_shims"], [])
+            self.assertFalse(wiki_shim.exists())
+            self.assertFalse(transfolio_shim.exists())
+
+    def test_interactive_setup_falls_back_to_transfolio_when_foreign_wiki_exists_and_prints_guidance(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fake_home = root / "home"
+            work_dir = root / "workspace"
+            work_dir.mkdir()
+            bin_dir = fake_home / ".local" / "bin"
+            bin_dir.mkdir(parents=True)
+            foreign_wiki = bin_dir / "wiki"
+            foreign_wiki.write_text("#!/bin/sh\necho foreign-wiki\n", encoding="utf-8")
+
+            env = self._git_env(fake_home)
+            old_env = dict(os.environ)
+            logs: list[str] = []
+            try:
+                os.environ.update(env)
+                res = run_interactive_setup(
+                    home_dir=fake_home,
+                    cwd=work_dir,
+                    bin_dir=bin_dir,
+                    assume_yes=True,
+                    open_obsidian=False,
+                    configure_mcp=False,
+                    print_fn=logs.append,
+                )
+            finally:
+                os.environ.clear()
+                os.environ.update(old_env)
+
+            transfolio_shim = bin_dir / "transfolio"
+            self.assertTrue(res["shim"]["installed"])
+            self.assertEqual(res["shim"]["path"], str(transfolio_shim.resolve()))
+            self.assertEqual(res["shim"]["transfolio_path"], str(transfolio_shim.resolve()))
+            self.assertEqual(res["shim"]["installed_shims"], [str(transfolio_shim.resolve())])
+            self.assertEqual(len(res["shim"]["skipped_shims"]), 1)
+            self.assertEqual(res["shim"]["skipped_shims"][0]["name"], "wiki")
+            self.assertEqual(foreign_wiki.read_text(encoding="utf-8"), "#!/bin/sh\necho foreign-wiki\n")
+            self.assertTrue(transfolio_shim.is_file())
+
+            output = "\n".join(logs)
+            self.assertIn("transfolio demo", output)
+            self.assertIn("transfolio agent", output)
+            self.assertIn("transfolio mcp --print-config", output)
+            self.assertIn("TRANSFOLIO_VAULT", output)
+            self.assertNotIn("wiki demo", output)
+            self.assertNotIn("wiki agent", output)
+            self.assertNotIn("wiki mcp --print-config", output)
+
+            # Uninstall removes managed `transfolio` while preserving foreign `wiki`.
+            uninst = uninstall_knowledge_wiki(home_dir=fake_home, bin_dir=bin_dir)
+            self.assertIsNone(uninst["removed_shim"])
+            self.assertEqual(uninst["preserved_shim"], str(foreign_wiki.resolve()))
+            self.assertEqual(uninst["removed_shims"], [str(transfolio_shim.resolve())])
+            self.assertEqual(uninst["preserved_shims"], [str(foreign_wiki.resolve())])
+            self.assertTrue(foreign_wiki.is_file())
+            self.assertFalse(transfolio_shim.exists())
+
+    def test_doctor_inspects_vault_asr_local_and_remote_without_leaking_secrets(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fake_home = root / "home"
+            vault_dir = root / "asr-vault"
+            env = self._git_env(fake_home)
+            old_env = dict(os.environ)
+            try:
+                os.environ.update(env)
+                init_vault(vault_dir, attachments_dir=root / "attachments")
+                vault = load_vault(vault_dir)
+
+                # 1. Local custom-port loopback ASR: online while listening, offline once closed.
+                listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                listener.bind(("127.0.0.1", 0))
+                listener.listen(1)
+                port = listener.getsockname()[1]
+                try:
+                    write_vault_asr_config(
+                        vault,
+                        {
+                            "backend": "openai-compatible",
+                            "engine": "whisper",
+                            "endpoint": f"http://127.0.0.1:{port}/v1/audio/transcriptions",
+                            "model": "whisper-large-v3-turbo",
+                            "api_key_env": None,
+                            "managed_local": True,
+                        },
+                    )
+                    report_online = run_doctor(home_dir=fake_home, bin_dir=fake_home / ".local" / "bin", vault_path=vault_dir)
+                    self.assertTrue(report_online["asr"]["configured"])
+                    self.assertEqual(report_online["asr"]["status"], "online")
+                    self.assertTrue(report_online["asr"]["reachable"])
+                    self.assertEqual(report_online["asr"]["engine"], "whisper")
+                finally:
+                    listener.close()
+
+                report_offline = run_doctor(home_dir=fake_home, bin_dir=fake_home / ".local" / "bin", vault_path=vault_dir)
+                self.assertTrue(report_offline["asr"]["configured"])
+                self.assertEqual(report_offline["asr"]["status"], "offline")
+                self.assertFalse(report_offline["asr"]["reachable"])
+
+                # 2. Remote endpoint: offline-safe (reachable=None), checks api_key_env presence only, never leaks secret.
+                secret_env_name = "TRANSFOLIO_TEST_ASR_SECRET_KEY"
+                secret_value = "sk-super-secret-value-never-leak-987654"
+                os.environ.pop(secret_env_name, None)
+                write_vault_asr_config(
+                    vault,
+                    {
+                        "backend": "openai-compatible",
+                        "engine": "openai-compatible",
+                        "endpoint": "https://asr.example.invalid/v1/audio/transcriptions",
+                        "model": "whisper-1",
+                        "api_key_env": secret_env_name,
+                        "managed_local": False,
+                    },
+                )
+                report_unset = run_doctor(home_dir=fake_home, bin_dir=fake_home / ".local" / "bin", vault_path=vault_dir)
+                self.assertEqual(report_unset["asr"]["status"], "configured_remote")
+                self.assertIsNone(report_unset["asr"]["reachable"])
+                self.assertEqual(report_unset["asr"]["api_key_env"], secret_env_name)
+                self.assertFalse(report_unset["asr"]["api_key_env_set"])
+
+                os.environ[secret_env_name] = secret_value
+                report_set = run_doctor(home_dir=fake_home, bin_dir=fake_home / ".local" / "bin", vault_path=vault_dir)
+                self.assertEqual(report_set["asr"]["status"], "configured_remote")
+                self.assertIsNone(report_set["asr"]["reachable"])
+                self.assertTrue(report_set["asr"]["api_key_env_set"])
+                self.assertNotIn(secret_value, json.dumps(report_set))
+            finally:
+                os.environ.clear()
+                os.environ.update(old_env)
 
 
 if __name__ == "__main__":

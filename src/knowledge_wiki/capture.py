@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import re
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from . import CONTRACT_VERSION
 from .adapters import (
@@ -188,6 +188,7 @@ def capture_url(
     episode_hint: str | None = None,
     adapters: tuple[SourceAdapter, ...] = DEFAULT_ADAPTERS,
     fetcher: HttpFetcher | None = None,
+    progress_fn: Callable[[str], None] | None = None,
 ) -> dict[str, Any]:
     """Route a URL through matching source adapter and persist into the Vault."""
     selected: SourceAdapter | None = None
@@ -206,6 +207,10 @@ def capture_url(
                 "fallback_command": "wiki import <local-file> --kind <paper|transcript|article>",
             },
         )
+
+    if progress_fn is not None:
+        progress_fn(f"[transfolio] [1/3] Routing via {selected.name}: {url}")
+        progress_fn("[transfolio] [2/3] Fetching and extracting evidence...")
 
     try:
         payload = selected.capture(
@@ -248,6 +253,9 @@ def capture_url(
 
     result = _persist_capture_payload(vault, payload)
     result["adapter"] = selected.name
+    if progress_fn is not None:
+        status_label = "reused" if result.get("reused") else "new"
+        progress_fn(f"[transfolio] [3/3] Saved {result['source_id']}@{result['version']} ({status_label})")
 
     # Attach non-intrusive subscription discovery hint for multi-episode feeds (Podcast RSS / Xiaoyuzhou show / YouTube channel).
     feed_discovery: dict[str, Any] | None = None

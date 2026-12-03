@@ -1,0 +1,634 @@
+"""Human-readable terminal formatters for `--human` CLI output (pure stdlib)."""
+
+from __future__ import annotations
+
+import json
+import os
+import shlex
+import sys
+from pathlib import Path
+from typing import Any, TextIO
+
+from .asr_manager import format_asr_status_panel
+from .errors import WikiError
+
+
+def _use_color(stream: TextIO | None = None) -> bool:
+    target = stream or sys.stdout
+    return bool(getattr(target, "isatty", lambda: False)()) and os.environ.get("NO_COLOR") is None
+
+
+def _style(text: str, code: str, *, stream: TextIO | None = None) -> str:
+    if not _use_color(stream):
+        return text
+    return f"\033[{code}m{text}\033[0m"
+
+
+def _badge(ok: bool, yes: str = "OK", no: str = "MISSING", *, warn: bool = False) -> str:
+    if ok:
+        return _style(yes, "32")
+    return _style(no, "33" if warn else "31")
+
+
+def _heading(title: str) -> str:
+    return _style(title, "1;36")
+
+
+def _section(title: str) -> str:
+    return _style(title, "1;33")
+
+
+def _dim(text: str) -> str:
+    return _style(text, "90")
+
+
+def _render_doctor(data: dict[str, Any]) -> str:
+    lines: list[str] = [_heading("TransFolio Environment Doctor"), ""]
+
+    py_ok = bool(data.get("python_ok"))
+    lines.append(
+        f"  Python:      {data.get('python_version', '?')} [{_badge(py_ok, 'OK', 'NEED >=3.11')}] "
+        f"{_dim(str(data.get('python_executable') or ''))}"
+    )
+
+    git_ok = bool(data.get("git_available"))
+    author_ok = bool(data.get("git_author_configured"))
+    author = data.get("git_author") or {}
+    author_desc = (
+        f"{author.get('name')} <{author.get('email')}>"
+        if author_ok
+        else "not configured"
+    )
+    lines.append(
+        f"  Git:         {data.get('git_path') or 'not found'} [{_badge(git_ok)}] "
+        f"(author: {author_desc} [{_badge(author_ok, 'OK', 'UNSET', warn=True)}])"
+    )
+
+    obs_ok = bool(data.get("obsidian_detected"))
+    lines.append(
+        f"  Obsidian:    [{_badge(obs_ok, 'DETECTED', 'NOT DETECTED', warn=True)}]"
+    )
+
+    wiki_ok = bool(data.get("wiki_command_installed"))
+    tf_ok = bool(data.get("transfolio_command_installed"))
+    lines.append(
+        f"  wiki shim:   [{_badge(wiki_ok, 'INSTALLED', 'NOT INSTALLED', warn=True)}] "
+        f"{data.get('wiki_command_path') or '-'}"
+    )
+    lines.append(
+        f"  transfolio:  [{_badge(tf_ok, 'INSTALLED', 'NOT INSTALLED', warn=True)}] "
+        f"{data.get('transfolio_command_path') or '-'}"
+    )
+
+    bin_dir = str(data.get("bin_dir") or "")
+    in_path = bool(data.get("bin_dir_in_path"))
+    lines.append(
+        f"  PATH check:  {bin_dir or '-'} [{_badge(in_path, 'IN PATH', 'NOT IN PATH', warn=True)}]"
+    )
+    if bin_dir and not in_path:
+        lines.append(f'    Hint: export PATH="{bin_dir}:$PATH"')
+
+    asr_info = data.get("asr")
+    if isinstance(asr_info, dict):
+        asr_status_val = asr_info.get("status")
+        ep = str(asr_info.get("endpoint") or "127.0.0.1:8000")
+        eng = str(asr_info.get("engine") or "").strip()
+        if asr_status_val == "online":
+            detail = f"{eng} @ {ep}" if eng else ep
+            lines.append(f"  ASR:         [{_badge(True, f'ONLINE ({detail})')}]")
+        elif asr_status_val == "configured_remote":
+            env_name = asr_info.get("api_key_env")
+            env_part = ""
+            if env_name:
+                env_state = "SET" if asr_info.get("api_key_env_set") else "UNSET"
+                env_part = f", api_key_env={env_name} [{env_state}]"
+            label = eng or "openai-compatible"
+            lines.append(f"  ASR:         [{_badge(True, 'CONFIGURED')}] (remote {label} @ {ep}{env_part})")
+        elif asr_status_val == "offline":
+            label = eng or "local"
+            lines.append(f"  ASR:         [{_badge(False, no='OFFLINE', warn=True)}] (configured: {label} @ {ep})")
+        else:
+            lines.append(f"  ASR:         [{_badge(False, no='NOT CONFIGURED', warn=True)}] {_dim('(optional: wiki asr setup)')}")
+    else:
+        asr_online = bool(data.get("local_qwen_asr_online"))
+        lines.append(
+            f"  Local ASR:   [{_badge(asr_online, 'ONLINE (127.0.0.1:8000)', 'OFFLINE', warn=True)}]"
+        )
+
+    deps = data.get("managed_dependencies") or {}
+    if isinstance(deps, dict):
+        lines.extend(["", _section("Managed Dependencies")])
+        label_map = {"pypdf": "pypdf", "trafilatura": "trafilatura", "yt_dlp": "yt-dlp"}
+        for key, label in label_map.items():
+            ver = deps.get(key)
+            status = _badge(ver is not None, f"v{ver}", "fallback (stdlib)", warn=True)
+            lines.append(f"  - {label:12s} [{status}]")
+
+    skill_dirs = data.get("agent_skill_dirs") or []
+    if skill_dirs:
+        lines.extend(["", _section("Agent Skill Directories")])
+        for entry in skill_dirs:
+            exists = bool(entry.get("exists"))
+            installed = entry.get("installed_skills") or []
+            skill_summary = f"{len(installed)} linked" if installed else "none linked"
+            lines.append(
+                f"  - {entry.get('label', entry.get('path'))}: "
+                f"[{_badge(exists, 'exists', 'absent', warn=True)}] ({skill_summary})"
+            )
+
+    mcp_clients = data.get("mcp_clients") or []
+    if mcp_clients:
+        lines.extend(["", _section("MCP Clients")])
+        for client in mcp_clients:
+            cli_ok = bool(client.get("cli_available"))
+            reg = bool(client.get("registered"))
+            managed = bool(client.get("managed"))
+            reg_label = "registered (managed)" if (reg and managed) else ("registered (custom)" if reg else "not registered")
+            lines.append(
+                f"  - {client.get('label', client.get('id'))}: "
+                f"CLI [{_badge(cli_ok, 'FOUND', 'MISSING', warn=True)}] | {reg_label}"
+            )
+
+    return "\n".join(lines)
+
+
+def _render_status(data: dict[str, Any]) -> str:
+    head = str(data.get("git_head") or "")
+    short_head = head[:12] if head else "-"
+    lines: list[str] = [
+        _heading("TransFolio Vault Status"),
+        f"  Vault:    {data.get('vault_path', '-')}",
+        f"  Git HEAD: {short_head}",
+        (
+            f"  Summary:  {data.get('sources_count', 0)} sources | "
+            f"{data.get('topics_count', 0)} published topics | "
+            f"{data.get('pending_proposals_count', 0)} pending proposals | "
+            f"{data.get('subscriptions_count', 0)} subscriptions"
+        ),
+    ]
+
+    sources = data.get("sources") or []
+    lines.extend(["", _section(f"Sources ({len(sources)})")])
+    if not sources:
+        lines.append("  (none)")
+    else:
+        for src in sources:
+            ver = src.get("current_version") or "-"
+            status = src.get("status") or "-"
+            title = src.get("title") or ""
+            lines.append(f"  - {src.get('source_id')} [{src.get('kind', '?')} | {ver} | {status}] {title}".rstrip())
+
+    topics = data.get("topics") or []
+    lines.extend(["", _section(f"Published Topics ({len(topics)})")])
+    if not topics:
+        lines.append("  (none)")
+    else:
+        for topic in topics:
+            count = topic.get("source_count", 0)
+            lines.append(f"  - {topic.get('topic_id')}: {topic.get('title', '')} ({count} sources)")
+
+    proposals = data.get("pending_proposals") or []
+    lines.extend(["", _section(f"Pending Proposals ({len(proposals)})")])
+    if not proposals:
+        lines.append("  (none)")
+    else:
+        for prop in proposals:
+            stale_mark = " [STALE]" if prop.get("stale") else ""
+            lines.append(
+                f"  - {prop.get('proposal_id')} | topic={prop.get('topic_id')} | "
+                f"r{prop.get('revision', '?')} | {prop.get('operation', 'ingest')}{stale_mark}"
+            )
+
+    subs = data.get("subscriptions") or []
+    lines.extend(["", _section(f"Subscriptions ({len(subs)})")])
+    if not subs:
+        lines.append("  (none)")
+    else:
+        for sub in subs:
+            lines.append(
+                f"  - {sub.get('sub_id')} [{sub.get('kind', '?')}] {sub.get('name') or ''}".rstrip()
+            )
+
+    return "\n".join(lines)
+
+
+def _render_topics(data: dict[str, Any]) -> str:
+    topics = data.get("topics") or []
+    if not topics:
+        return "No published topics yet. Use `wiki prepare` -> `wiki seal` -> `wiki publish` (or try `wiki demo --human`)."
+    lines: list[str] = [_heading(f"Published Topics ({len(topics)})"), ""]
+    for topic in topics:
+        tags = topic.get("tags") or []
+        tag_str = f"  tags: {', '.join(tags)}" if tags else ""
+        lines.append(
+            f"  - {_style(str(topic.get('topic_id', '')), '1')}: {topic.get('title', '')} "
+            f"({topic.get('source_count', 0)} sources)"
+        )
+        if tag_str:
+            lines.append(f"  {_dim(tag_str.strip())}")
+        if topic.get("summary"):
+            lines.append(f"    {topic['summary']}")
+    return "\n".join(lines)
+
+
+def _render_sources(data: dict[str, Any]) -> str:
+    sources = data.get("sources") or []
+    if not sources:
+        return "No registered sources yet. Run `wiki capture <url>` or `wiki import <file> --kind <paper|transcript|article>`."
+    lines: list[str] = [_heading(f"Registered Sources ({len(sources)})"), ""]
+    for src in sources:
+        ver = src.get("current_version") or "-"
+        status = src.get("status") or "-"
+        kind = src.get("kind") or "?"
+        title = src.get("title") or ""
+        lines.append(
+            f"  - {_style(str(src.get('source_id', '')), '1')} "
+            f"[{kind} | {ver} | {status}]"
+            + (f"  {title}" if title else "")
+        )
+    return "\n".join(lines)
+
+
+def _render_show(data: dict[str, Any]) -> str:
+    fm = data.get("frontmatter") or {}
+    topic_id = str(data.get("topic_id") or "")
+    title = str(fm.get("title") or topic_id)
+    head = str(data.get("git_head") or "")
+    sources = data.get("sources") or []
+    citations = data.get("verified_citations") or []
+
+    lines: list[str] = [
+        _heading(f"# {title}"),
+        _dim(
+            f"topic_id: {topic_id} | git_head: {head[:12] if head else '-'} | "
+            f"sources: {len(sources)} | verified_citations: {len(citations)}"
+        ),
+    ]
+    tags = fm.get("tags")
+    if isinstance(tags, list) and tags:
+        lines.append(_dim(f"tags: {', '.join(str(t) for t in tags)}"))
+    if fm.get("summary"):
+        lines.append(_dim(f"summary: {fm['summary']}"))
+
+    body = str(data.get("body") or "").strip()
+    if body:
+        lines.extend(["", body])
+
+    if sources:
+        lines.extend(["", _section(f"Bound Sources ({len(sources)})")])
+        for src in sources:
+            sid = src.get("source_id", "?")
+            ver = src.get("version", "?")
+            ev_path = src.get("evidence_path", "")
+            lines.append(f"  - {sid} ({ver})" + (f" -> {ev_path}" if ev_path else ""))
+
+    return "\n".join(lines)
+
+
+def _render_search(data: dict[str, Any]) -> str:
+    hits = data.get("hits") or []
+    if not hits:
+        return "No matching published topics found."
+    lines: list[str] = [_heading(f"Search Results ({len(hits)})"), ""]
+    for idx, hit in enumerate(hits, start=1):
+        tags = hit.get("tags") or []
+        tag_str = f" [{', '.join(str(t) for t in tags)}]" if tags else ""
+        lines.append(
+            f"  {idx}. {_style(str(hit.get('topic_id', '')), '1')} — {hit.get('title', '')}{tag_str} "
+            f"(score: {hit.get('score', 0)})"
+        )
+        if hit.get("summary"):
+            lines.append(f"     {hit['summary']}")
+        for match in hit.get("matches") or []:
+            lines.append(f"     L{match.get('line', '?')}: {match.get('preview', '')}")
+    return "\n".join(lines)
+
+
+def _render_proposals(data: dict[str, Any]) -> str:
+    proposals = data.get("proposals") or []
+    status_filter = data.get("status_filter", "pending")
+    if not proposals:
+        return f"No proposals found (filter: status={status_filter})."
+    lines: list[str] = [_heading(f"Proposals ({len(proposals)}, status={status_filter})"), ""]
+    for prop in proposals:
+        stale_mark = " [STALE]" if prop.get("stale") else ""
+        lines.append(
+            f"  - {_style(str(prop.get('proposal_id', '')), '1')} | "
+            f"topic={prop.get('topic_id')} | r{prop.get('revision', '?')} | "
+            f"{prop.get('status', '?')} | {prop.get('operation', 'ingest')}{stale_mark}"
+        )
+        if prop.get("review_md_path"):
+            lines.append(f"    review: {prop['review_md_path']}")
+        if prop.get("summary_first_line"):
+            lines.append(f"    summary: {prop['summary_first_line']}")
+    return "\n".join(lines)
+
+
+def _render_review(
+    data: dict[str, Any],
+    *,
+    vault_path: Path | str | None = None,
+) -> str:
+    card = data.get("review_card")
+    if not isinstance(card, dict):
+        card = {
+            "proposal_id": data.get("proposal_id"),
+            "topic_id": data.get("topic_id"),
+            "title": data.get("topic_id"),
+            "operation": data.get("operation", "ingest"),
+            "revision": data.get("revision"),
+            "status": data.get("status", "pending"),
+            "stale": bool(data.get("stale")),
+            "stale_reasons": data.get("stale_reasons") or [],
+            "source_count": len(data.get("target_sources") or []),
+            "citation_count": len(data.get("verified_citations") or []),
+            "summary_excerpt": "",
+            "citations_preview": [],
+            "warnings": [],
+            "review_md_path": data.get("review_md_path"),
+            "seal_sha256": data.get("seal_sha256", ""),
+            "seal_short": str(data.get("seal_sha256") or "")[:12],
+        }
+
+    title = card.get("title") or card.get("topic_id") or "Proposal"
+    operation = card.get("operation") or "ingest"
+    revision = card.get("revision", "?")
+    status = card.get("status") or "pending"
+    stale = bool(card.get("stale"))
+    proposal_id = str(card.get("proposal_id") or data.get("proposal_id") or "")
+    seal = str(card.get("seal_sha256") or data.get("seal_sha256") or "")
+
+    lines: list[str] = [
+        _heading(f"Review Card: {title} [{operation} | r{revision} | {status}]"),
+        f"  Proposal:  {proposal_id} (topic: {card.get('topic_id', '-')})",
+        (
+            f"  Counts:    {card.get('source_count', 0)} sources | "
+            f"{card.get('citation_count', 0)} verified citations | "
+            f"seal: {card.get('seal_short') or seal[:12] or '-'}"
+        ),
+    ]
+
+    if stale:
+        reasons = "; ".join(str(r) for r in (card.get("stale_reasons") or []))
+        banner = f"STALE BASELINE: {reasons}" if reasons else "STALE BASELINE: Re-run `wiki prepare` before publishing."
+        lines.extend(["", _style(f"  ! {banner}", "1;31")])
+
+    warnings = card.get("warnings") or []
+    if warnings:
+        lines.extend(["", _section("Warnings")])
+        for warning in warnings:
+            lines.append(f"  ! {warning}")
+
+    summary_excerpt = str(card.get("summary_excerpt") or "").strip()
+    if summary_excerpt:
+        lines.extend(["", _section("Summary")])
+        for line in summary_excerpt.splitlines():
+            lines.append(f"  {line}")
+
+    citations = card.get("citations_preview") or []
+    if citations:
+        lines.extend(["", _section(f"Verified Citations Preview ({len(citations)})")])
+        for cit in citations:
+            cid = cit.get("citation_id", "?")
+            sid = cit.get("source_id", "?")
+            line_span = cit.get("lines", "")
+            ts = f" ({cit['timestamp']})" if cit.get("timestamp") else ""
+            excerpt = cit.get("excerpt", "")
+            lines.append(f'  - [{cid}] {sid} {line_span}{ts}: "{excerpt}"')
+
+    review_md = card.get("review_md_path") or data.get("review_md_path")
+    if review_md:
+        lines.extend(["", f"  Review Note: {review_md}"])
+
+    if status == "pending" and not stale and proposal_id and seal:
+        resolved_vault = (
+            str(Path(vault_path).expanduser().resolve())
+            if vault_path is not None
+            else (str(data["vault_path"]) if data.get("vault_path") else None)
+        )
+        vault_args = ["--vault", resolved_vault] if resolved_vault else []
+        pub_cmd = shlex.join(["wiki", *vault_args, "publish", proposal_id, "--revision", str(revision), "--seal", seal])
+        rej_cmd = shlex.join(["wiki", *vault_args, "reject", proposal_id, "--revision", str(revision), "--reason", "..."])
+        lines.extend(
+            [
+                "",
+                _section("Next Actions"),
+                f"  Approve & Publish: {pub_cmd}",
+                f"  Reject:            {rej_cmd}",
+            ]
+        )
+
+    return "\n".join(lines)
+
+
+def _render_demo(data: dict[str, Any]) -> str:
+    lines: list[str] = [
+        _heading("TransFolio Demo Vault Ready"),
+        f"  Vault Path:    {data.get('vault_path', '-')}",
+        f"  Obsidian Open: {data.get('obsidian_open_path', '-')}",
+    ]
+
+    sources = data.get("sources") or []
+    if sources:
+        lines.extend(["", _section(f"Created Sources ({len(sources)})")])
+        for src in sources:
+            lines.append(
+                f"  - {src.get('source_id')} [{src.get('kind', '?')} | {src.get('version', '?')}]"
+            )
+
+    digest = data.get("digest") or {}
+    if digest:
+        cov = digest.get("coverage_ratio")
+        cov_str = f", coverage={cov}" if cov is not None else ""
+        lines.extend(
+            [
+                "",
+                _section("Validated Digest"),
+                f"  - {digest.get('path', '-')} (valid={digest.get('valid')}{cov_str})",
+            ]
+        )
+
+    pub = data.get("published_topic") or {}
+    if pub:
+        lines.extend(
+            [
+                "",
+                _section("Published Topic"),
+                f"  - {pub.get('topic_id')}: {pub.get('title', '')} ({pub.get('citation_count', 0)} verified citations)",
+                f"    path: {pub.get('path', '-')} | commit: {str(pub.get('git_head') or '')[:12]}",
+            ]
+        )
+
+    pending = data.get("pending_dream_proposal") or {}
+    if pending:
+        lines.extend(
+            [
+                "",
+                _section("Pending Dreaming Proposal"),
+                f"  - {pending.get('proposal_id')} (r{pending.get('revision', '?')}, status={pending.get('dream_status', '-')})",
+                f"    review: {pending.get('review_md_path', '-')}",
+            ]
+        )
+
+    try_cmds = data.get("try_commands") or []
+    if try_cmds:
+        lines.extend(["", _section("Try Next")])
+        for idx, cmd in enumerate(try_cmds, start=1):
+            lines.append(f"  {idx}. {cmd}")
+
+    return "\n".join(lines)
+
+
+def _render_mcp_config(data: dict[str, Any]) -> str:
+    lines: list[str] = [
+        _heading(f"MCP Config ({data.get('client', '-')})"),
+        f"  Profile:     {data.get('profile', '-')}",
+        f"  Format:      {data.get('format', '-')}",
+        f"  Config Path: {data.get('config_path_hint', '-')}",
+        "",
+        str(data.get("snippet") or "").rstrip(),
+    ]
+    return "\n".join(lines)
+
+
+def _render_asr_setup(data: dict[str, Any]) -> str:
+    lines: list[str] = [
+        _heading("TransFolio Local ASR Setup"),
+        f"  Engine:      {data.get('engine', '-')}",
+        f"  Model:       {data.get('model', '-')}",
+        f"  Endpoint:    {data.get('endpoint', '-')}",
+        f"  Platform:    {data.get('platform_note', '-')}",
+        f"  ASR Venv:    {data.get('asr_venv', '-')}",
+        f"  Vault Saved: {'yes' if data.get('vault_configured') else 'no'}",
+    ]
+    hints = data.get("download_hints")
+    if isinstance(hints, dict):
+        lines.extend(
+            [
+                "",
+                _section("Model Download Hints"),
+                f"  Estimated Size: {hints.get('estimated_download_size', '-')}",
+                f"  Cache Dir:      {hints.get('cache_dir', '-')}",
+                f"  HF_ENDPOINT:    {hints.get('hf_endpoint', '-')}",
+            ]
+        )
+        if hints.get("mirror_hint"):
+            lines.append(f"  Mirror Hint:    {hints['mirror_hint']}")
+    if data.get("next_command"):
+        lines.extend(["", f"  Next: {data['next_command']}"])
+    return "\n".join(lines)
+
+
+def _render_feed_schedule_config(data: dict[str, Any]) -> str:
+    lines: list[str] = [
+        _heading(f"Feed Schedule Config ({data.get('target', '-')})"),
+        f"  Job ID:  {data.get('job_id', '-')}",
+        f"  Vault:   {data.get('vault_path', '-')}",
+    ]
+    if data.get("service_path"):
+        lines.append(f"  Service: {data['service_path']}")
+    if data.get("timer_path"):
+        lines.append(f"  Timer:   {data['timer_path']}")
+    if data.get("schedule_expression"):
+        lines.append(f"  Cron:    {data['schedule_expression']}")
+    if data.get("note"):
+        lines.append(f"  Note:    {data['note']}")
+    lines.extend(["", str(data.get("snippet") or "").rstrip()])
+    return "\n".join(lines)
+
+
+def _render_generic(command: str, data: dict[str, Any]) -> str:
+    lines: list[str] = [_heading(f"TransFolio: {command}")]
+    for key, value in data.items():
+        if isinstance(value, (dict, list)):
+            formatted = json.dumps(value, ensure_ascii=False, indent=2)
+            indented = "\n".join(f"    {line}" for line in formatted.splitlines())
+            lines.append(f"  {key}:\n{indented}")
+        else:
+            lines.append(f"  {key}: {value}")
+    return "\n".join(lines)
+
+
+def render_human_response(
+    command: str,
+    data: dict[str, Any],
+    *,
+    vault_path: Path | str | None = None,
+) -> str:
+    """Render a successful CLI response payload in human-readable terminal format."""
+    if command == "doctor":
+        return _render_doctor(data)
+    if command == "status":
+        return _render_status(data)
+    if command == "topics":
+        return _render_topics(data)
+    if command == "sources":
+        return _render_sources(data)
+    if command == "show":
+        return _render_show(data)
+    if command == "search":
+        return _render_search(data)
+    if command == "proposals":
+        return _render_proposals(data)
+    if command == "review":
+        return _render_review(data, vault_path=vault_path)
+    if command == "demo":
+        return _render_demo(data)
+    if command == "asr-setup":
+        return _render_asr_setup(data)
+    if command == "asr-status":
+        return format_asr_status_panel(data)
+    if command == "feed-schedule" and "snippet" in data:
+        return _render_feed_schedule_config(data)
+    if command == "mcp" and "snippet" in data:
+        return _render_mcp_config(data)
+    return _render_generic(command, data)
+
+
+def render_human_error(command: str, exc: WikiError) -> str:
+    """Render a WikiError cleanly for human terminal inspection."""
+    err_stream = sys.stderr
+    header = _style(f"Error [{exc.error_code}]", "1;31", stream=err_stream)
+    lines: list[str] = [f"{header} ({command}): {exc.message}"]
+    if exc.stage:
+        lines.append(f"  Stage: {exc.stage}")
+
+    hints = exc.repair_hints or {}
+    if hints:
+        handled: set[str] = set()
+        for key, label in (
+            ("action", "Action"),
+            ("hint", "Hint"),
+            ("command", "Command"),
+            ("resolution_order", "Resolution Order"),
+        ):
+            if key in hints and hints[key]:
+                lines.append(f"  {label}: {hints[key]}")
+                handled.add(key)
+
+        if "example_commands" in hints and isinstance(hints["example_commands"], list):
+            lines.append("  Example Commands:")
+            for cmd in hints["example_commands"]:
+                lines.append(f"    {cmd}")
+            handled.add("example_commands")
+
+        if "closest_lines" in hints and isinstance(hints["closest_lines"], list):
+            lines.append("  Closest Lines:")
+            for item in hints["closest_lines"]:
+                if isinstance(item, dict):
+                    lines.append(f"    L{item.get('line', '?')}: {item.get('preview', '')}")
+                else:
+                    lines.append(f"    {item}")
+            handled.add("closest_lines")
+
+        remaining = {k: v for k, v in hints.items() if k not in handled and v not in (None, "", [], {})}
+        if remaining:
+            lines.append("  Details:")
+            for key, value in remaining.items():
+                if isinstance(value, (dict, list)):
+                    formatted = json.dumps(value, ensure_ascii=False)
+                    lines.append(f"    {key}: {formatted}")
+                else:
+                    lines.append(f"    {key}: {value}")
+
+    return "\n".join(lines)

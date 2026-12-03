@@ -15,10 +15,11 @@ import sys
 import tomllib
 from pathlib import Path
 from typing import Any, Callable
-from urllib.parse import quote
+from urllib.parse import quote, urlparse
 
+from .asr import DEFAULT_ASR_ENDPOINT, read_vault_asr_config
 from .errors import ErrorCode, WikiError
-from .vault import check_git_author, init_vault, run_git
+from .vault import check_git_author, init_vault, load_vault, run_git
 
 MANAGED_SHIM_MARKER = "# managed-by: knowledge-wiki"
 MCP_SERVER_NAME = "knowledge-wiki"
@@ -194,6 +195,7 @@ def register_mcp_servers(
     python_exe: str | None = None,
     src_dir: Path | None = None,
     mcp_profile: str = "bridge",
+    vault_path: Path | None = None,
 ) -> dict[str, Any]:
     """Register the local `wiki mcp` stdio server with selected Agent CLIs (Codex / Claude Code)."""
     from .mcp_server import MCP_PROFILES
@@ -202,13 +204,15 @@ def register_mcp_servers(
     home = (home_dir or Path.home()).expanduser().resolve()
     resolved_src = (src_dir or (package_root() / "src")).resolve()
     resolved_py = python_exe or sys.executable
+    resolved_vault = vault_path.expanduser().resolve() if vault_path is not None else None
+    vault_args = ["--vault", str(resolved_vault)] if resolved_vault is not None else []
     env = _agent_cli_env(home)
 
     if wiki_bin is not None and wiki_bin.is_file():
-        mcp_cmd = [str(wiki_bin.resolve()), "mcp"]
+        mcp_cmd = [str(wiki_bin.resolve()), *vault_args, "mcp"]
         extra_env_args: list[str] = []
     else:
-        mcp_cmd = [resolved_py, "-m", "knowledge_wiki", "mcp"]
+        mcp_cmd = [resolved_py, "-m", "knowledge_wiki", *vault_args, "mcp"]
         extra_env_args = ["--env", f"PYTHONPATH={resolved_src}"]
     mcp_cmd.extend(["--profile", mcp_profile])
 
@@ -267,7 +271,10 @@ def register_mcp_servers(
         else:
             skipped.append({"client": cid, "reason": "Unsupported MCP client id."})
 
-    return {"registered": registered, "skipped": skipped, "errors": errors}
+    result: dict[str, Any] = {"registered": registered, "skipped": skipped, "errors": errors}
+    if resolved_vault is not None:
+        result["vault_path"] = str(resolved_vault)
+    return result
 
 
 def unregister_mcp_servers(*, home_dir: Path | None = None) -> dict[str, Any]:
@@ -329,16 +336,18 @@ def _resolve_self_wiki_mcp_command(
     env_bin = os.environ.get("KW_WIKI_BIN", "").strip()
     if env_bin:
         pe = Path(env_bin).expanduser()
-        if pe.name == "wiki" and pe.is_file():
+        if pe.name in {"wiki", "transfolio"} and pe.is_file():
             candidates.append(pe.resolve())
     if argv0:
         p0 = Path(argv0).expanduser()
-        if p0.name == "wiki" and p0.is_file():
+        if p0.name in {"wiki", "transfolio"} and p0.is_file():
             candidates.append(p0.resolve())
     target_bin = (bin_dir or (home / ".local" / "bin")).expanduser().resolve()
-    shim = target_bin / "wiki"
-    if shim.is_file() and MANAGED_SHIM_MARKER in shim.read_text(encoding="utf-8", errors="ignore"):
-        candidates.append(shim.resolve())
+    for name in ("wiki", "transfolio"):
+        shim = target_bin / name
+        if shim.is_file() and not shim.is_symlink() and MANAGED_SHIM_MARKER in shim.read_text(encoding="utf-8", errors="ignore"):
+            candidates.append(shim.resolve())
+            break
 
     if candidates:
         return [str(candidates[0]), *( ["--vault", str(vault_path)] if vault_path else []), "mcp", *( ["--profile", mcp_profile] if mcp_profile else [])], {}
@@ -513,7 +522,75 @@ def launch_agent(
     return int(proc.returncode)
 
 
-def run_doctor(*, home_dir: Path | None = None, bin_dir: Path | None = None) -> dict[str, Any]:
+def _inspect_doctor_asr(
+    vault_path: Path | None,
+    *,
+    local_default_online: bool,
+) -> dict[str, Any]:
+    """Read-only, offline-safe inspection of the active Vault's ASR configuration."""
+    resolved_vault: Path | None = None
+    has_vault_config = False
+    cfg: dict[str, Any] | None = None
+
+    if vault_path is not None:
+        try:
+            resolved_vault = vault_path.expanduser().resolve()
+            has_vault_config = (resolved_vault / ".knowledge-wiki" / "config.json").is_file()
+            if has_vault_config:
+                cfg = read_vault_asr_config(load_vault(resolved_vault))
+        except (WikiError, OSError, ValueError):
+            cfg = None
+
+    if isinstance(cfg, dict) and cfg.get("endpoint"):
+        endpoint = str(cfg["endpoint"]).strip()
+        parsed = urlparse(endpoint)
+        host = (parsed.hostname or "").lower()
+        is_loopback = host in {"127.0.0.1", "localhost", "::1"}
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+        api_key_env_raw = cfg.get("api_key_env")
+        api_key_env = str(api_key_env_raw).strip() if api_key_env_raw else None
+        api_key_env_set = bool(os.environ.get(api_key_env)) if api_key_env else None
+        if is_loopback:
+            probe_host = "127.0.0.1" if host == "localhost" else host
+            reachable: bool | None = _check_tcp_port(probe_host, port)
+            status = "online" if reachable else "offline"
+        else:
+            # Never make outbound network calls in `doctor`.
+            reachable = None
+            status = "configured_remote"
+        return {
+            "configured": True,
+            "vault_path": str(resolved_vault) if resolved_vault is not None else None,
+            "engine": cfg.get("engine"),
+            "model": cfg.get("model"),
+            "endpoint": endpoint,
+            "managed_local": bool(cfg.get("managed_local")),
+            "api_key_env": api_key_env,
+            "api_key_env_set": api_key_env_set,
+            "reachable": reachable,
+            "status": status,
+        }
+
+    return {
+        "configured": False,
+        "vault_path": str(resolved_vault) if (resolved_vault is not None and has_vault_config) else None,
+        "engine": None,
+        "model": None,
+        "endpoint": DEFAULT_ASR_ENDPOINT,
+        "managed_local": False,
+        "api_key_env": None,
+        "api_key_env_set": None,
+        "reachable": local_default_online,
+        "status": "online" if local_default_online else "not_configured",
+    }
+
+
+def run_doctor(
+    *,
+    home_dir: Path | None = None,
+    bin_dir: Path | None = None,
+    vault_path: Path | None = None,
+) -> dict[str, Any]:
     """Inspect local prerequisites without mutating any files."""
     home = (home_dir or Path.home()).expanduser().resolve()
     target_bin = (bin_dir or (home / ".local" / "bin")).expanduser().resolve()
@@ -531,7 +608,13 @@ def run_doctor(*, home_dir: Path | None = None, bin_dir: Path | None = None) -> 
     path_entries = [Path(p).expanduser().resolve() for p in os.environ.get("PATH", "").split(os.pathsep) if p]
     bin_in_path = target_bin in path_entries
     shim_path = target_bin / "wiki"
-    shim_installed = shim_path.is_file() and MANAGED_SHIM_MARKER in shim_path.read_text(encoding="utf-8", errors="ignore")
+    shim_installed = shim_path.is_file() and not shim_path.is_symlink() and MANAGED_SHIM_MARKER in shim_path.read_text(encoding="utf-8", errors="ignore")
+    transfolio_shim_path = target_bin / "transfolio"
+    transfolio_shim_installed = (
+        transfolio_shim_path.is_file()
+        and not transfolio_shim_path.is_symlink()
+        and MANAGED_SHIM_MARKER in transfolio_shim_path.read_text(encoding="utf-8", errors="ignore")
+    )
 
     detected_agents: list[dict[str, Any]] = []
     for label, rel in AGENT_SKILL_ROOTS:
@@ -550,6 +633,9 @@ def run_doctor(*, home_dir: Path | None = None, bin_dir: Path | None = None) -> 
             }
         )
 
+    local_default_online = _check_tcp_port("127.0.0.1", 8000)
+    asr_info = _inspect_doctor_asr(vault_path, local_default_online=local_default_online)
+
     return {
         "python_version": platform.python_version(),
         "python_ok": sys.version_info >= (3, 11),
@@ -564,7 +650,10 @@ def run_doctor(*, home_dir: Path | None = None, bin_dir: Path | None = None) -> 
         "bin_dir_in_path": bin_in_path,
         "wiki_command_installed": shim_installed,
         "wiki_command_path": str(shim_path) if shim_installed else shutil.which("wiki"),
-        "local_qwen_asr_online": _check_tcp_port("127.0.0.1", 8000),
+        "transfolio_command_installed": transfolio_shim_installed,
+        "transfolio_command_path": str(transfolio_shim_path) if transfolio_shim_installed else shutil.which("transfolio"),
+        "local_qwen_asr_online": local_default_online,
+        "asr": asr_info,
         "managed_dependencies": {
             pkg: (
                 importlib.metadata.version(dist)
@@ -598,19 +687,8 @@ def _default_python_executable() -> str:
     return sys.executable
 
 
-def install_wiki_shim(
-    *,
-    bin_dir: Path,
-    python_exe: str | None = None,
-    src_dir: Path | None = None,
-) -> dict[str, Any]:
-    """Install a self-contained executable `wiki` launcher into bin_dir."""
-    target_dir = bin_dir.expanduser().resolve()
-    target_dir.mkdir(parents=True, exist_ok=True)
-    shim_path = target_dir / "wiki"
-    resolved_src = (src_dir or (package_root() / "src")).resolve()
-    resolved_py = python_exe or _default_python_executable()
-
+def _ensure_shim_writable(shim_path: Path, name: str) -> None:
+    """Refuse to overwrite an existing non-managed command or symlink."""
     if shim_path.exists() or shim_path.is_symlink():
         if shim_path.is_symlink() or not shim_path.is_file():
             raise WikiError(
@@ -622,16 +700,101 @@ def install_wiki_shim(
         if MANAGED_SHIM_MARKER not in existing_text:
             raise WikiError(
                 ErrorCode.INVALID_INPUT,
-                f"Existing non-managed `wiki` command found at {shim_path}; refusing to overwrite.",
+                f"Existing non-managed `{name}` command found at {shim_path}; refusing to overwrite.",
                 repair_hints={"path": str(shim_path)},
             )
 
-    shim_path.write_text(_render_shim(resolved_py, resolved_src), encoding="utf-8")
+
+def _install_single_shim(
+    target_dir: Path,
+    name: str,
+    *,
+    python_exe: str,
+    src_dir: Path,
+) -> Path:
+    """Install a single self-contained executable launcher shim into target_dir."""
+    shim_path = target_dir / name
+    _ensure_shim_writable(shim_path, name)
+    shim_path.write_text(_render_shim(python_exe, src_dir), encoding="utf-8")
     current_mode = shim_path.stat().st_mode
     shim_path.chmod(current_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    return shim_path
+
+
+def install_wiki_shim(
+    *,
+    bin_dir: Path,
+    python_exe: str | None = None,
+    src_dir: Path | None = None,
+) -> dict[str, Any]:
+    """Install self-contained executable `wiki` and `transfolio` launchers into bin_dir."""
+    target_dir = bin_dir.expanduser().resolve()
+    target_dir.mkdir(parents=True, exist_ok=True)
+    resolved_src = (src_dir or (package_root() / "src")).resolve()
+    resolved_py = python_exe or _default_python_executable()
+
+    # Validate both target paths before writing either shim so conflicts fail atomically.
+    _ensure_shim_writable(target_dir / "wiki", "wiki")
+    _ensure_shim_writable(target_dir / "transfolio", "transfolio")
+
+    wiki_shim = _install_single_shim(target_dir, "wiki", python_exe=resolved_py, src_dir=resolved_src)
+    transfolio_shim = _install_single_shim(target_dir, "transfolio", python_exe=resolved_py, src_dir=resolved_src)
     return {
         "installed": True,
-        "path": str(shim_path),
+        "path": str(wiki_shim),
+        "transfolio_path": str(transfolio_shim),
+        "installed_shims": [str(wiki_shim), str(transfolio_shim)],
+        "python_executable": resolved_py,
+        "src_dir": str(resolved_src),
+    }
+
+
+def install_cli_shims(
+    *,
+    bin_dir: Path,
+    python_exe: str | None = None,
+    src_dir: Path | None = None,
+) -> dict[str, Any]:
+    """Install `wiki` and `transfolio` shims, preserving any non-managed command conflict."""
+    target_dir = bin_dir.expanduser().resolve()
+    target_dir.mkdir(parents=True, exist_ok=True)
+    resolved_src = (src_dir or (package_root() / "src")).resolve()
+    resolved_py = python_exe or _default_python_executable()
+
+    installed_by_name: dict[str, Path] = {}
+    skipped_shims: list[dict[str, str]] = []
+    for name in ("wiki", "transfolio"):
+        try:
+            installed_by_name[name] = _install_single_shim(
+                target_dir,
+                name,
+                python_exe=resolved_py,
+                src_dir=resolved_src,
+            )
+        except WikiError as exc:
+            skipped_shims.append(
+                {
+                    "name": name,
+                    "path": str(target_dir / name),
+                    "reason": exc.message,
+                }
+            )
+
+    installed_shims = [str(installed_by_name[n]) for n in ("wiki", "transfolio") if n in installed_by_name]
+    primary_path = (
+        str(installed_by_name["wiki"])
+        if "wiki" in installed_by_name
+        else str(installed_by_name["transfolio"])
+        if "transfolio" in installed_by_name
+        else str(target_dir / "wiki")
+    )
+    transfolio_path = str(installed_by_name["transfolio"]) if "transfolio" in installed_by_name else None
+    return {
+        "installed": bool(installed_shims),
+        "path": primary_path,
+        "transfolio_path": transfolio_path,
+        "installed_shims": installed_shims,
+        "skipped_shims": skipped_shims,
         "python_executable": resolved_py,
         "src_dir": str(resolved_src),
     }
@@ -681,21 +844,32 @@ def uninstall_knowledge_wiki(
     bin_dir: Path | None = None,
     skills_src_root: Path | None = None,
 ) -> dict[str, Any]:
-    """Remove only managed `wiki` shim and skill symlinks; never touch any Vault."""
+    """Remove only managed `wiki` / `transfolio` shims and skill symlinks; never touch any Vault."""
     home = (home_dir or Path.home()).expanduser().resolve()
     target_bin = (bin_dir or (home / ".local" / "bin")).expanduser().resolve()
     src_root = (skills_src_root or (package_root() / "skills")).resolve()
 
     removed_shim: str | None = None
     preserved_shim: str | None = None
-    shim_path = target_bin / "wiki"
-    if shim_path.is_file() and not shim_path.is_symlink():
-        text = shim_path.read_text(encoding="utf-8", errors="ignore")
-        if MANAGED_SHIM_MARKER in text:
-            shim_path.unlink()
-            removed_shim = str(shim_path)
-        else:
-            preserved_shim = str(shim_path)
+    removed_shims: list[str] = []
+    preserved_shims: list[str] = []
+    for name in ("wiki", "transfolio"):
+        shim_path = target_bin / name
+        if shim_path.is_file() and not shim_path.is_symlink():
+            text = shim_path.read_text(encoding="utf-8", errors="ignore")
+            if MANAGED_SHIM_MARKER in text:
+                shim_path.unlink()
+                removed_shims.append(str(shim_path))
+                if name == "wiki":
+                    removed_shim = str(shim_path)
+            else:
+                preserved_shims.append(str(shim_path))
+                if name == "wiki":
+                    preserved_shim = str(shim_path)
+        elif shim_path.is_symlink() or shim_path.exists():
+            preserved_shims.append(str(shim_path))
+            if name == "wiki":
+                preserved_shim = str(shim_path)
 
     removed_skills: list[str] = []
     preserved_skills: list[str] = []
@@ -723,6 +897,8 @@ def uninstall_knowledge_wiki(
     return {
         "removed_shim": removed_shim,
         "preserved_shim": preserved_shim,
+        "removed_shims": removed_shims,
+        "preserved_shims": preserved_shims,
         "removed_skills": removed_skills,
         "preserved_skills": preserved_skills,
         "removed_mcp": mcp_cleanup["removed_mcp"],
@@ -802,19 +978,38 @@ def run_interactive_setup(
     work_dir = (cwd or Path.cwd()).expanduser().resolve()
     target_bin = (bin_dir or (home / ".local" / "bin")).expanduser().resolve()
 
-    print_fn(_style("\n=== Knowledge Wiki 交互式安装向导 ===", "1;36"))
-    doctor = run_doctor(home_dir=home, bin_dir=target_bin)
+    print_fn(_style("\n=== TransFolio 交互式安装向导 ===", "1;36"))
+    candidate_vault = (vault_path or default_vault_path(work_dir)).expanduser().resolve()
+    doctor_vault = candidate_vault if (candidate_vault / ".knowledge-wiki" / "config.json").is_file() else None
+    doctor = run_doctor(home_dir=home, bin_dir=target_bin, vault_path=doctor_vault)
 
     # Step 1: Doctor summary
     print_fn(_style("\n[1/4] 环境体检", "1;33"))
     py_mark = _style("OK", "32") if doctor["python_ok"] else _style("FAIL", "31")
     git_mark = _style("OK", "32") if doctor["git_available"] else _style("FAIL", "31")
     obs_mark = _style("已检测到", "32") if doctor["obsidian_detected"] else _style("未检测到（可稍后安装）", "33")
-    asr_mark = _style("在线 (127.0.0.1:8000)", "32") if doctor["local_qwen_asr_online"] else _style("未启动（首期可用字幕或手动导入）", "90")
+    asr_doc = doctor.get("asr") or {}
+    asr_status_val = asr_doc.get("status")
+    if asr_status_val == "online":
+        ep_label = asr_doc.get("endpoint") or "127.0.0.1:8000"
+        eng_label = f"{asr_doc['engine']} @ " if asr_doc.get("engine") else ""
+        asr_mark = _style(f"在线 ({eng_label}{ep_label})", "32")
+    elif asr_status_val == "configured_remote":
+        env_name = asr_doc.get("api_key_env")
+        env_note = (
+            f", {env_name}={'已设置' if asr_doc.get('api_key_env_set') else '未设置'}"
+            if env_name
+            else ""
+        )
+        asr_mark = _style(f"已配置远程端点 ({asr_doc.get('endpoint')}{env_note})", "32")
+    elif asr_status_val == "offline":
+        asr_mark = _style(f"已配置但未启动 ({asr_doc.get('engine') or 'local'} @ {asr_doc.get('endpoint')})", "33")
+    else:
+        asr_mark = _style("未配置（首期可用字幕或手动导入，按需运行 `wiki asr setup`）", "90")
     print_fn(f"  - Python:   {doctor['python_version']} [{py_mark}]")
     print_fn(f"  - Git:      {doctor['git_path'] or '未找到'} [{git_mark}]")
     print_fn(f"  - Obsidian: {obs_mark}")
-    print_fn(f"  - 本地 ASR: {asr_mark}")
+    print_fn(f"  - 语音 ASR: {asr_mark}")
     if not doctor["python_ok"] or not doctor["git_available"]:
         raise WikiError(
             ErrorCode.INVALID_INPUT,
@@ -822,17 +1017,38 @@ def run_interactive_setup(
             repair_hints={"doctor": doctor},
         )
 
-    # Step 2: Install `wiki` command
-    print_fn(_style("\n[2/4] 安装全局 `wiki` 命令", "1;33"))
-    shim_result: dict[str, Any] = {"installed": False, "path": str(target_bin / "wiki")}
-    if _confirm(f"是否将 `wiki` 命令安装到 {target_bin / 'wiki'}？（零依赖可编辑启动器）", default=True, input_fn=input_fn, assume_yes=assume_yes):
-        shim_result = install_wiki_shim(bin_dir=target_bin)
-        print_fn(f"  {_style('✓', '32')} 已安装: {shim_result['path']}")
-        if not doctor["bin_dir_in_path"]:
-            print_fn(f"  {_style('!', '33')} 提示: {target_bin} 当前不在 PATH 中，可在 ~/.zshrc 加入:")
-            print_fn(f'      export PATH="{target_bin}:$PATH"')
+    # Step 2: Install `wiki` and `transfolio` commands
+    print_fn(_style("\n[2/4] 安装全局 `wiki` / `transfolio` 命令", "1;33"))
+    shim_result: dict[str, Any] = {
+        "installed": False,
+        "path": str(target_bin / "wiki"),
+        "transfolio_path": None,
+        "installed_shims": [],
+        "skipped_shims": [],
+    }
+    if _confirm(f"是否将 `wiki` 与 `transfolio` 命令安装到 {target_bin}？（零依赖可编辑启动器）", default=True, input_fn=input_fn, assume_yes=assume_yes):
+        shim_result = install_cli_shims(bin_dir=target_bin)
+        for installed_path in shim_result["installed_shims"]:
+            print_fn(f"  {_style('✓', '32')} 已安装: {installed_path}")
+        for skipped in shim_result["skipped_shims"]:
+            print_fn(f"  {_style('!', '33')} 已保留非托管命令 `{skipped['name']}`: {skipped['path']} ({skipped['reason']})")
+        if shim_result["installed"] and not doctor["bin_dir_in_path"]:
+            print_fn(f"  {_style('!', '33')} 提示: {target_bin} 当前不在 PATH 中。")
+            print_fn("      当前终端立即生效：")
+            print_fn(f'        export PATH="{target_bin}:$PATH"')
+            print_fn("      写入配置永久生效：")
+            print_fn(f'        echo \'export PATH="{target_bin}:$PATH"\' >> ~/.zshrc  # 或 ~/.bashrc')
     else:
         print_fn("  - 已跳过全局命令安装（可继续使用 `python3 -m knowledge_wiki`）")
+
+    cli_cmd = (
+        "transfolio"
+        if (
+            shim_result.get("installed")
+            and not any(Path(p).name == "wiki" for p in shim_result.get("installed_shims", []))
+        )
+        else "wiki"
+    )
 
     # Step 3: Install Agent Skills & Local MCP Server
     print_fn(_style("\n[3/4] 接入 Coding Agent（Skills + 本地 MCP 采集服务）", "1;33"))
@@ -861,6 +1077,7 @@ def run_interactive_setup(
 
     available_mcp = [c for c in doctor["mcp_clients"] if c["cli_available"]]
     mcp_result: dict[str, Any] = {"registered": [], "skipped": [], "errors": []}
+    want_mcp = False
     if available_mcp:
         names_str = ", ".join(c["label"] for c in available_mcp)
         want_mcp = (
@@ -873,28 +1090,17 @@ def run_interactive_setup(
                 assume_yes=assume_yes,
             )
         )
-        if want_mcp:
-            wiki_bin = Path(shim_result["path"]) if shim_result.get("installed") else None
-            mcp_result = register_mcp_servers(
-                [c["id"] for c in available_mcp],
-                home_dir=home,
-                wiki_bin=wiki_bin,
-            )
-            if mcp_result["registered"]:
-                print_fn(f"  {_style('✓', '32')} 已注册 MCP 服务 `{MCP_SERVER_NAME}` 到: {', '.join(mcp_result['registered'])}")
-            for skipped in mcp_result["skipped"]:
-                print_fn(f"  {_style('!', '33')} 已跳过 MCP ({skipped['client']}): {skipped['reason']}")
-            for err in mcp_result["errors"]:
-                print_fn(f"  {_style('!', '31')} MCP 注册失败 ({err['client']}): {err['error']}")
-        else:
-            print_fn("  - 已跳过 MCP 服务注册（后续可手动执行 `codex mcp add knowledge-wiki -- wiki mcp`）")
+        if not want_mcp:
+            print_fn(f"  - 已跳过 MCP 服务注册（后续可手动执行 `codex mcp add knowledge-wiki -- {cli_cmd} mcp`）")
+    print_fn(f"  {_style('i', '36')} 其他客户端（Cursor / Windsurf / Claude Desktop）可运行：{cli_cmd} mcp --print-config <cursor|windsurf|claude-desktop>")
 
     # Step 4: Initialize Vault
     print_fn(_style("\n[4/4] 初始化个人研究 Vault", "1;33"))
     default_vault = str(vault_path or default_vault_path(work_dir))
     vault_result: dict[str, Any] | None = None
+    chosen_vault: Path | None = None
     should_init = vault_path is not None or _confirm(
-        "是否现在初始化（或检查）一个专用 Knowledge Wiki Vault？",
+        "是否现在初始化（或检查）一个专用 TransFolio Vault？",
         default=True,
         input_fn=input_fn,
         assume_yes=assume_yes,
@@ -953,16 +1159,47 @@ def run_interactive_setup(
             vault_result["opened_obsidian"] = opened_obsidian
             vault_result["registered_in_obsidian"] = registered_in_obsidian
 
+    if available_mcp and want_mcp:
+        wiki_bin = Path(shim_result["path"]) if shim_result.get("installed") else None
+        mcp_result = register_mcp_servers(
+            [c["id"] for c in available_mcp],
+            home_dir=home,
+            wiki_bin=wiki_bin,
+            vault_path=chosen_vault,
+        )
+        if mcp_result["registered"]:
+            vault_note = f"（已自动绑定 Vault: {chosen_vault}）" if chosen_vault is not None else ""
+            print_fn(f"  {_style('✓', '32')} 已注册 MCP 服务 `{MCP_SERVER_NAME}` 到: {', '.join(mcp_result['registered'])}{vault_note}")
+        for skipped in mcp_result["skipped"]:
+            print_fn(f"  {_style('!', '33')} 已跳过 MCP ({skipped['client']}): {skipped['reason']}")
+        for err in mcp_result["errors"]:
+            print_fn(f"  {_style('!', '31')} MCP 注册失败 ({err['client']}): {err['error']}")
+
     # Summary & quick-start tips
     print_fn(_style("\n=== 安装完成 ===", "1;32"))
+    if shim_result.get("installed") and not doctor["bin_dir_in_path"]:
+        cmd_label = " / ".join(f"`{Path(p).name}`" for p in shim_result.get("installed_shims", [])) or f"`{cli_cmd}`"
+        print_fn(_style(f"⚠ 先在当前终端执行以下命令，让 {cmd_label} 立即生效：", "1;33"))
+        print_fn(f'  export PATH="{target_bin}:$PATH"')
+        print_fn(f'  # 永久生效：echo \'export PATH="{target_bin}:$PATH"\' >> ~/.zshrc  # 或 ~/.bashrc\n')
+
     vault_display = vault_result["vault_path"] if vault_result else str(default_vault_path(work_dir))
-    print_fn("你可以直接在终端设置默认 Vault（可选）：")
-    print_fn(f'  export KW_VAULT="{vault_display}"')
-    print_fn("\n立即可用的命令示例：")
-    print_fn(f'  wiki --vault "{vault_display}" capture https://arxiv.org/abs/2505.17612')
-    print_fn(f'  wiki --vault "{vault_display}" topics')
-    print_fn("\n在 Codex / Claude Code / Pi 中直接说：")
-    print_fn(f'  「请使用 knowledge-wiki 技能（Vault: {vault_display}），帮我采集并整理 https://arxiv.org/abs/2505.17612」')
+    print_fn("可在终端设置默认 Vault（可选，同样兼容 KW_VAULT）：")
+    print_fn(f'  export TRANSFOLIO_VAULT="{vault_display}"')
+
+    print_fn("\n下一步快速上手：")
+    print_fn("  路径 A · 通过 AI Agent 体验完整工作流（推荐）：")
+    print_fn(f'    {cli_cmd} agent  # 自动挂载本地 MCP 与 Vault（或传 --vault "{vault_display}"）')
+    print_fn("    进入后直接粘贴：")
+    print_fn(f'    「请使用 TransFolio 技能（Vault: {vault_display}），采集 https://arxiv.org/abs/2505.17612，生成并校验整理稿，封存审稿卡片后等我批准再发布。」')
+    print_fn("  路径 B · 30 秒本地完整演示（无需联网/无需 Agent）：")
+    print_fn(f"    {cli_cmd} demo --human")
+    print_fn("    （自动创建带论文、播客、已发布主题与待审 Dreaming 提案的演示 Vault；任意查询命令都可加 `--human` 获得终端友好输出，如 "
+             f"`{cli_cmd} status --human`）")
+    print_fn("  路径 C · 按需开启本地语音转录（播客/无字幕视频）：")
+    print_fn(f"    {cli_cmd} asr setup")
+    print_fn(f"    （Apple Silicon 默认 Qwen3-ASR，其他平台可用 `{cli_cmd} asr setup --engine whisper`）")
+
     print_fn("\n随时可无损卸载（绝不删 Vault）：")
     print_fn(f'  "{package_root() / "install.sh"}" --uninstall\n')
 

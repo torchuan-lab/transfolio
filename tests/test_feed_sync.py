@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import subprocess
+import sys
 import os
 import tempfile
 import unittest
@@ -668,6 +669,114 @@ class TestFeedSync(unittest.TestCase):
         self.assertFalse(response["isError"])
         response = server.call_tool("wiki_feed_schedule_status", {})
         self.assertFalse(response["isError"])
+
+    def test_feed_schedule_print_config_systemd_and_cron_are_readonly(self):
+        src_dir = Path(__file__).resolve().parents[1] / "src"
+        env = dict(os.environ)
+        env["PYTHONPATH"] = str(src_dir)
+        env["HOME"] = str(self.home)
+
+        def snapshot_tree() -> set[str]:
+            return {str(p.relative_to(self.root)) for p in self.root.rglob("*")}
+
+        before = snapshot_tree()
+
+        # 1. systemd daily with nighttime flags
+        proc_sys = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "knowledge_wiki",
+                "--vault",
+                str(self.vault.root),
+                "feed",
+                "schedule",
+                "print-config",
+                "systemd",
+                "--at",
+                "00:30",
+                "--window",
+                "00:00-06:00",
+                "--include-backfill",
+                "--with-digest",
+            ],
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=20,
+            check=False,
+        )
+        self.assertEqual(proc_sys.returncode, 0, proc_sys.stderr)
+        sys_data = json.loads(proc_sys.stdout)["data"]
+        self.assertEqual(sys_data["target"], "systemd")
+        self.assertIn('Environment="PYTHONPATH=', sys_data["service_unit"])
+        self.assertIn('Environment="PYTHONUTF8=1"', sys_data["service_unit"])
+        self.assertIn("--window 00:00-06:00", sys_data["service_unit"])
+        self.assertIn("--include-backfill", sys_data["service_unit"])
+        self.assertIn("--with-digest", sys_data["service_unit"])
+        self.assertIn("OnCalendar=*-*-* 00:30:00", sys_data["timer_unit"])
+        self.assertIn("systemctl --user enable --now", sys_data["enable_command"])
+
+        # 2. cron daily & interval (--every 6h)
+        proc_cron_daily = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "knowledge_wiki",
+                "--vault",
+                str(self.vault.root),
+                "feed",
+                "schedule",
+                "print-config",
+                "cron",
+                "--at",
+                "00:30",
+                "--window",
+                "00:00-06:00",
+                "--include-backfill",
+                "--with-digest",
+            ],
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=20,
+            check=False,
+        )
+        self.assertEqual(proc_cron_daily.returncode, 0, proc_cron_daily.stderr)
+        cron_daily = json.loads(proc_cron_daily.stdout)["data"]
+        self.assertEqual(cron_daily["schedule_expression"], "30 0 * * *")
+        self.assertIn("PYTHONPATH=", cron_daily["crontab_line"])
+        self.assertIn("PYTHONUTF8=1", cron_daily["crontab_line"])
+        self.assertIn("--with-digest", cron_daily["crontab_line"])
+
+        proc_cron_every = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "knowledge_wiki",
+                "--vault",
+                str(self.vault.root),
+                "feed",
+                "schedule",
+                "print-config",
+                "cron",
+                "--every",
+                "6h",
+            ],
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=20,
+            check=False,
+        )
+        self.assertEqual(proc_cron_every.returncode, 0, proc_cron_every.stderr)
+        cron_every = json.loads(proc_cron_every.stdout)["data"]
+        self.assertEqual(cron_every["schedule_expression"], "0 */6 * * *")
+        self.assertIn("PYTHONPATH=", cron_every["crontab_line"])
+        self.assertIn("PYTHONUTF8=1", cron_every["crontab_line"])
+
+        # Strictly read-only: zero files created or modified on disk.
+        self.assertEqual(snapshot_tree(), before)
 
 
 if __name__ == "__main__":

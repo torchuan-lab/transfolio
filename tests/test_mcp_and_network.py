@@ -10,6 +10,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 from urllib.error import URLError
@@ -363,6 +364,30 @@ class TestMcpAndNetworkDiagnostics(unittest.TestCase):
 
             rem = unregister_mcp_servers(home_dir=fake_home)
             self.assertEqual(rem["removed_mcp"], ["codex"])
+
+            # Verify vault_path binding writes `--vault <vault_dir>` into Codex config, stays managed, and removes cleanly.
+            vault_dir = self._init_temp_vault(root / "bound")
+            reg_bound = register_mcp_servers(
+                ["codex"],
+                home_dir=fake_home,
+                wiki_bin=Path(shim["path"]),
+                vault_path=vault_dir,
+            )
+            self.assertEqual(reg_bound["registered"], ["codex"])
+            self.assertEqual(reg_bound["vault_path"], str(vault_dir.resolve()))
+            cfg_data = tomllib.loads((fake_home / ".codex" / "config.toml").read_text(encoding="utf-8"))
+            entry = cfg_data["mcp_servers"]["knowledge-wiki"]
+            self.assertIn("--vault", entry["args"])
+            self.assertIn(str(vault_dir.resolve()), entry["args"])
+            self.assertLess(entry["args"].index("--vault"), entry["args"].index("mcp"))
+
+            doc_bound = run_doctor(home_dir=fake_home, bin_dir=bin_dir)
+            codex_bound = next(c for c in doc_bound["mcp_clients"] if c["id"] == "codex")
+            self.assertTrue(codex_bound["registered"])
+            self.assertTrue(codex_bound["managed"])
+
+            rem_bound = unregister_mcp_servers(home_dir=fake_home)
+            self.assertEqual(rem_bound["removed_mcp"], ["codex"])
 
             # Non-managed user MCP entry named knowledge-wiki must be preserved.
             (fake_home / ".codex" / "config.toml").write_text(

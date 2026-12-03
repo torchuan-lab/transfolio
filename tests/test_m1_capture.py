@@ -337,6 +337,69 @@ class TestM1Capture(unittest.TestCase):
         self.assertEqual(len(reg["versions"]), 2)
         self.assertEqual(reg["current_version"], r2["version"])
 
+    def test_capture_progress_callback_and_cli_quiet_mode(self) -> None:
+        # 1. Python API progress_fn emits all three stages without altering result payload.
+        messages: list[str] = []
+
+        def fake_fetcher(url: str, _timeout: int) -> bytes:
+            if "export.arxiv.org" in url:
+                return SAMPLE_ARXIV_ATOM
+            if "/html/" in url:
+                return SAMPLE_ARXIV_HTML
+            raise RuntimeError(f"Unexpected URL: {url}")
+
+        res = capture_url(
+            self.vault,
+            "https://arxiv.org/abs/2505.17612",
+            fetcher=fake_fetcher,
+            progress_fn=messages.append,
+        )
+        self.assertEqual(res["source_id"], "arxiv-2505.17612")
+        self.assertEqual(len(messages), 3)
+        self.assertIn("[1/3] Routing via arxiv:", messages[0])
+        self.assertIn("[2/3] Fetching and extracting evidence...", messages[1])
+        self.assertIn(f"[3/3] Saved {res['source_id']}@{res['version']} (new)", messages[2])
+
+        # 2. CLI local PDF capture emits stage progress on stderr while keeping stdout clean JSON,
+        # and TRANSFOLIO_QUIET=1 silences stderr progress.
+        pdf_file = self.tmp_path / "sample.pdf"
+        pdf_file.write_bytes(
+            b"%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\n"
+            b"2 0 obj\n<< /Length 44 >>\nstream\nBT (Deterministic progress test text) Tj ET\nendstream\nendobj\n"
+            b"%%EOF\n"
+        )
+        env = dict(os.environ)
+        env["PYTHONPATH"] = str(SRC_DIR)
+        env.pop("TRANSFOLIO_QUIET", None)
+        proc = subprocess.run(
+            [sys.executable, "-m", "knowledge_wiki", "--vault", str(self.vault_dir), "capture", str(pdf_file)],
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=30,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        payload = json.loads(proc.stdout)
+        self.assertTrue(payload["ok"])
+        self.assertIn("[transfolio] [1/3] Routing via local-pdf:", proc.stderr)
+        self.assertIn("[transfolio] [3/3] Saved ", proc.stderr)
+
+        env_quiet = dict(env)
+        env_quiet["TRANSFOLIO_QUIET"] = "1"
+        proc_quiet = subprocess.run(
+            [sys.executable, "-m", "knowledge_wiki", "--vault", str(self.vault_dir), "capture", str(pdf_file)],
+            capture_output=True,
+            text=True,
+            env=env_quiet,
+            timeout=30,
+            check=False,
+        )
+        self.assertEqual(proc_quiet.returncode, 0, proc_quiet.stderr)
+        payload_quiet = json.loads(proc_quiet.stdout)
+        self.assertTrue(payload_quiet["ok"])
+        self.assertEqual(proc_quiet.stderr.strip(), "")
+
 
 if __name__ == "__main__":
     unittest.main()

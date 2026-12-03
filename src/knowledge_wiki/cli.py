@@ -40,6 +40,7 @@ from .auto_digest import read_auto_digest_config, configure_auto_digest
 from .feed_scheduler import (
     install_feed_schedule,
     feed_schedule_status,
+    render_feed_schedule_config,
     uninstall_feed_schedule,
     parse_every_interval,
     parse_daily_time,
@@ -67,10 +68,46 @@ from .query import list_topics, search_wiki, show_topic, vault_status
 from .transactions import recover_vault
 from .vault import init_vault, load_vault, resolve_vault_path
 from .demo import create_demo_vault
+from .human_format import render_human_error, render_human_response
 
 
 def _emit(payload: dict[str, Any]) -> None:
     sys.stdout.write(json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
+
+
+def _emit_result(
+    command: str,
+    data: dict[str, Any],
+    *,
+    human: bool = False,
+    vault_path: Path | None = None,
+) -> None:
+    if human:
+        sys.stdout.write(render_human_response(command, data, vault_path=vault_path) + "\n")
+        return
+    _emit(ok_response(command, data))
+
+
+def _emit_error(command: str, exc: WikiError, *, human: bool = False) -> None:
+    if human:
+        sys.stderr.write(render_human_error(command, exc) + "\n")
+        return
+    _emit(error_response(command, exc))
+
+
+def _stderr_progress(msg: str) -> None:
+    if os.environ.get("TRANSFOLIO_QUIET", "").strip().lower() in {"1", "true", "yes"}:
+        return
+    print(msg, file=sys.stderr, flush=True)
+
+
+def _add_human_option(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--human",
+        action="store_true",
+        default=argparse.SUPPRESS,
+        help="Render human-readable terminal output instead of JSON.",
+    )
 
 
 def _resolve_vault_arg(vault_opt: str | None) -> Path:
@@ -85,7 +122,13 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--vault",
         default=None,
-        help="Path to the Vault (defaults to TRANSFOLIO_VAULT, KW_VAULT, current Vault root, or ./vault).",
+        help="Path to the Vault (defaults to TRANSFOLIO_VAULT, KW_VAULT, current/parent Vault root, or ./vault).",
+    )
+    parser.add_argument(
+        "--human",
+        action="store_true",
+        default=False,
+        help="Render human-readable terminal output instead of JSON.",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -93,6 +136,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_init = sub.add_parser(
         "init", help="Initialize a dedicated Vault and Git repository."
     )
+    _add_human_option(p_init)
     p_init.add_argument(
         "target_vault",
         nargs="?",
@@ -110,6 +154,7 @@ def build_parser() -> argparse.ArgumentParser:
         "capture",
         help="Capture an arXiv paper, YouTube video, podcast (RSS / Apple / Xiaoyuzhou), web article, or local PDF into sources/.",
     )
+    _add_human_option(p_cap)
     p_cap.add_argument(
         "url",
         help="Source URL (arXiv, YouTube, RSS/Apple/Xiaoyuzhou podcast, web article/PDF) or local .pdf path.",
@@ -148,6 +193,7 @@ def build_parser() -> argparse.ArgumentParser:
         "import",
         help="Import an existing local PDF, Markdown, HTML, subtitle, or transcript file.",
     )
+    _add_human_option(p_imp)
     p_imp.add_argument("path", help="Local file path to import.")
     p_imp.add_argument(
         "--kind",
@@ -176,6 +222,7 @@ def build_parser() -> argparse.ArgumentParser:
         "validate-digest",
         help="Validate a library digest's links and segment coverage.",
     )
+    _add_human_option(p_val)
     p_val.add_argument("source_id", help="Registered source ID.")
     p_val.add_argument(
         "digest_path", help="Vault-relative or absolute path to digest Markdown."
@@ -187,13 +234,15 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     # wiki sources (read-only list)
-    sub.add_parser("sources", help="List registered sources in the Vault (read-only).")
+    p_sources = sub.add_parser("sources", help="List registered sources in the Vault (read-only).")
+    _add_human_option(p_sources)
 
     # wiki evidence <source-id> (read-only chunked reader with line numbers)
     p_ev = sub.add_parser(
         "evidence",
         help="Read a line-numbered window of a source's evidence.md (read-only).",
     )
+    _add_human_option(p_ev)
     p_ev.add_argument("source_id", help="Registered source ID.")
     p_ev.add_argument(
         "--version",
@@ -218,6 +267,7 @@ def build_parser() -> argparse.ArgumentParser:
         "episodes",
         help="List recent videos/episodes from a YouTube channel/playlist or Podcast feed (read-only).",
     )
+    _add_human_option(p_eps)
     p_eps.add_argument(
         "url",
         help="YouTube channel/playlist URL, Podcast RSS feed URL, or Apple Podcasts show URL.",
@@ -240,6 +290,7 @@ def build_parser() -> argparse.ArgumentParser:
         "add",
         help="Add a subscription for a YouTube channel, podcast feed, or research topic.",
     )
+    _add_human_option(p_fadd)
     p_fadd.add_argument(
         "url",
         nargs="?",
@@ -275,18 +326,21 @@ def build_parser() -> argparse.ArgumentParser:
     p_fadd.add_argument("--exclude-keywords", default=None)
     p_fadd.add_argument("--backfill-limit", type=int, default=None)
 
-    feed_sub.add_parser("list", help="List all subscriptions in the Vault (read-only).")
+    p_flist = feed_sub.add_parser("list", help="List all subscriptions in the Vault (read-only).")
+    _add_human_option(p_flist)
 
     p_frem = feed_sub.add_parser(
         "remove",
         help="Unsubscribe from a feed (never deletes captured sources or wiki pages).",
     )
+    _add_human_option(p_frem)
     p_frem.add_argument("sub_id", help="Subscription ID to remove.")
 
     p_fchk = feed_sub.add_parser(
         "check",
         help="Check one or all subscriptions for new uncaptured videos, episodes, or papers.",
     )
+    _add_human_option(p_fchk)
     p_fchk.add_argument(
         "sub_id",
         nargs="?",
@@ -307,6 +361,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_policy = feed_sub.add_parser(
         "policy", help="Update subscription automation policy."
     )
+    _add_human_option(p_policy)
     p_policy.add_argument("sub_id")
     p_policy.add_argument("--mode", choices=["notify", "capture", "digest"])
     p_policy.add_argument("--auto-since")
@@ -317,6 +372,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_sync = feed_sub.add_parser(
         "sync", help="Discover and capture eligible subscription updates."
     )
+    _add_human_option(p_sync)
     p_sync.add_argument("sub_id", nargs="?", default=None)
     p_sync.add_argument("--limit", type=int, default=10)
     p_sync.add_argument("--max-items", type=int, default=3)
@@ -336,6 +392,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_dcfg = feed_sub.add_parser(
         "digest-config", help="Inspect or configure guarded automatic digests."
     )
+    _add_human_option(p_dcfg)
     dcfg_switch = p_dcfg.add_mutually_exclusive_group()
     dcfg_switch.add_argument("--enable", action="store_true")
     dcfg_switch.add_argument("--disable", action="store_true")
@@ -350,6 +407,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sched_sub = p_sched.add_subparsers(dest="schedule_action", required=True)
     p_inst = sched_sub.add_parser("install")
+    _add_human_option(p_inst)
     p_inst.add_argument("--every")
     p_inst.add_argument("--at")
     p_inst.add_argument("--max-items", type=int, default=3)
@@ -365,13 +423,35 @@ def build_parser() -> argparse.ArgumentParser:
         "--digest-backend", choices=["auto", "codex", "claude", "command"], default=None
     )
     p_stat = sched_sub.add_parser("status")
+    _add_human_option(p_stat)
     p_stat.add_argument("--lines", type=int, default=10)
     p_un = sched_sub.add_parser("uninstall")
+    _add_human_option(p_un)
     p_un.add_argument("--no-unload", action="store_true")
+    p_fprint = sched_sub.add_parser(
+        "print-config",
+        help="Render ready-to-paste systemd user unit or crontab config (read-only).",
+    )
+    _add_human_option(p_fprint)
+    p_fprint.add_argument("target", choices=["systemd", "cron"])
+    p_fprint.add_argument("--every")
+    p_fprint.add_argument("--at")
+    p_fprint.add_argument("--max-items", type=int, default=3)
+    p_fprint.add_argument("--max-asr-minutes", type=int, default=180)
+    p_fprint.add_argument("--asr", default="auto")
+    for flag in ("window",):
+        p_fprint.add_argument("--" + flag)
+    for flag in ("include-backfill", "ac-only", "prevent-sleep", "with-digest"):
+        p_fprint.add_argument("--" + flag, action="store_true")
+    p_fprint.add_argument("--max-digests", type=int, default=None)
+    p_fprint.add_argument(
+        "--digest-backend", choices=["auto", "codex", "claude", "command"], default=None
+    )
 
     prepare = sub.add_parser(
         "prepare", help="Snapshot a topic and its authorized sources."
     )
+    _add_human_option(prepare)
     prepare.add_argument("topic")
     prepare.add_argument(
         "--dream",
@@ -393,8 +473,10 @@ def build_parser() -> argparse.ArgumentParser:
     prepare.add_argument("--title")
 
     seal = sub.add_parser("seal", help="Verify and seal a candidate for review.")
+    _add_human_option(seal)
     seal.add_argument("run_id")
     amend = sub.add_parser("amend", help="Verify and seal a replacement revision.")
+    _add_human_option(amend)
     amend.add_argument("proposal_id")
     amend.add_argument("--revision", type=int, required=True)
     for draft in (seal, amend):
@@ -405,12 +487,14 @@ def build_parser() -> argparse.ArgumentParser:
     review = sub.add_parser(
         "review", help="Read a sealed revision and its baseline status."
     )
+    _add_human_option(review)
     review.add_argument("proposal_id")
     review.add_argument("--revision", type=int)
 
     proposals_p = sub.add_parser(
         "proposals", help="List proposals in the Vault (read-only)."
     )
+    _add_human_option(proposals_p)
     proposals_p.add_argument(
         "--status",
         default="pending",
@@ -419,17 +503,20 @@ def build_parser() -> argparse.ArgumentParser:
     )
     proposals_p.add_argument("--topic", default=None, help="Optional topic ID filter.")
 
-    sub.add_parser(
+    p_status = sub.add_parser(
         "status",
         help="Show a read-only overview of sources, published topics, and pending proposals.",
     )
+    _add_human_option(p_status)
 
     publish = sub.add_parser("publish", help="Publish an explicitly approved revision.")
+    _add_human_option(publish)
     publish.add_argument("proposal_id")
     publish.add_argument("--revision", type=int, required=True)
     publish.add_argument("--seal", required=True)
 
     reject = sub.add_parser("reject", help="Reject a pending revision.")
+    _add_human_option(reject)
     reject.add_argument("proposal_id")
     reject.add_argument("--revision", type=int, required=True)
     reject.add_argument("--reason")
@@ -437,16 +524,21 @@ def build_parser() -> argparse.ArgumentParser:
     revert = sub.add_parser(
         "revert", help="Prepare a review proposal to revert one formal topic commit."
     )
+    _add_human_option(revert)
     revert.add_argument("commit")
     revert.add_argument("--reason")
-    sub.add_parser("recover", help="Reconcile interrupted publication transactions.")
+    p_recover = sub.add_parser("recover", help="Reconcile interrupted publication transactions.")
+    _add_human_option(p_recover)
 
-    sub.add_parser("topics", help="List published topics.")
+    p_topics = sub.add_parser("topics", help="List published topics.")
+    _add_human_option(p_topics)
     show = sub.add_parser(
         "show", help="Read a published topic and its verified evidence."
     )
+    _add_human_option(show)
     show.add_argument("topic")
     search = sub.add_parser("search", help="Search published topics.")
+    _add_human_option(search)
     search.add_argument("query")
     search.add_argument("--limit", type=int, default=10)
 
@@ -455,6 +547,7 @@ def build_parser() -> argparse.ArgumentParser:
         "doctor",
         help="Inspect Python, Git, Obsidian, local ASR, and installed skills (read-only).",
     )
+    _add_human_option(p_doc)
     p_doc.add_argument(
         "--bin-dir",
         default=None,
@@ -504,6 +597,7 @@ def build_parser() -> argparse.ArgumentParser:
         "setup",
         help="Install isolated .venv-asr preset (qwen3-asr or whisper) and save Vault config.",
     )
+    _add_human_option(p_asetup)
     p_asetup.add_argument(
         "--engine",
         default="qwen3-asr",
@@ -533,6 +627,7 @@ def build_parser() -> argparse.ArgumentParser:
         "configure",
         help="Configure any local or cloud OpenAI-compatible /v1/audio/transcriptions endpoint.",
     )
+    _add_human_option(p_acfg)
     p_acfg.add_argument(
         "--endpoint", required=True, help="Full /v1/audio/transcriptions HTTP(S) URL."
     )
@@ -555,7 +650,8 @@ def build_parser() -> argparse.ArgumentParser:
         help="Auto-start managed local daemon if endpoint is localhost.",
     )
 
-    asr_sub.add_parser("disable", help="Clear Vault default ASR configuration.")
+    p_adisable = asr_sub.add_parser("disable", help="Clear Vault default ASR configuration.")
+    _add_human_option(p_adisable)
 
     def add_asr_start_options(
         parser: argparse.ArgumentParser, *, foreground: bool
@@ -598,16 +694,19 @@ def build_parser() -> argparse.ArgumentParser:
     p_astart = asr_sub.add_parser(
         "start", help="Start the managed local ASR HTTP server."
     )
+    _add_human_option(p_astart)
     add_asr_start_options(p_astart, foreground=True)
     p_arestart = asr_sub.add_parser(
         "restart", help="Restart the managed local ASR HTTP server."
     )
+    _add_human_option(p_arestart)
     add_asr_start_options(p_arestart, foreground=False)
 
     p_astatus = asr_sub.add_parser(
         "status",
         help="Inspect Vault ASR config, .venv-asr engines, and daemon /health (read-only).",
     )
+    _add_human_option(p_astatus)
     p_astatus.add_argument(
         "--lines", type=int, default=8, help="Recent log lines to include (default: 8)."
     )
@@ -620,13 +719,15 @@ def build_parser() -> argparse.ArgumentParser:
     p_alogs = asr_sub.add_parser("logs", help="Show local ASR server log tail.")
     p_alogs.add_argument("--lines", type=int, default=30)
     p_alogs.add_argument("-f", "--follow", action="store_true")
-    asr_sub.add_parser("stop", help="Stop the managed local ASR daemon.")
+    p_astop = asr_sub.add_parser("stop", help="Stop the managed local ASR daemon.")
+    _add_human_option(p_astop)
 
     # wiki mcp (local stdio MCP server)
     p_mcp = sub.add_parser(
         "mcp",
         help="Run the zero-dependency local MCP stdio server for Coding Agents (Codex, Claude Code, etc.).",
     )
+    _add_human_option(p_mcp)
     p_mcp.add_argument("--profile", choices=["bridge", "reader", "full"], default=None)
     p_mcp.add_argument("--print-config", choices=["claude-desktop", "cursor", "windsurf", "codex", "claude-code"], default=None)
     p_mcp.add_argument("--uvx", action="store_true")
@@ -657,6 +758,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     p_demo = sub.add_parser("demo", help="Create a synthetic, public-safe demonstration Vault.")
+    _add_human_option(p_demo)
     p_demo.add_argument("path", nargs="?", default="./transfolio-demo-vault")
     p_demo.add_argument("--force", action="store_true")
 
@@ -667,22 +769,39 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     cmd = args.command
+    human = bool(getattr(args, "human", False))
 
     try:
         if cmd == "doctor":
             bin_dir = Path(args.bin_dir) if args.bin_dir else None
-            _emit(ok_response(cmd, run_doctor(bin_dir=bin_dir)))
+            resolved_vault = _resolve_vault_arg(args.vault)
+            doctor_vault = (
+                resolved_vault
+                if (resolved_vault / ".knowledge-wiki" / "config.json").is_file()
+                else None
+            )
+            _emit_result(cmd, run_doctor(bin_dir=bin_dir, vault_path=doctor_vault), human=human)
             return 0
 
         if cmd == "mcp":
             default_vault = Path(args.vault) if args.vault else None
             if args.print_config:
-                _emit(ok_response("mcp", render_mcp_client_config(args.print_config, profile=args.profile, vault_path=Path(args.vault) if args.vault else None, use_uvx=args.uvx, argv0=sys.argv[0])))
+                _emit_result(
+                    "mcp",
+                    render_mcp_client_config(
+                        args.print_config,
+                        profile=args.profile,
+                        vault_path=Path(args.vault) if args.vault else None,
+                        use_uvx=args.uvx,
+                        argv0=sys.argv[0],
+                    ),
+                    human=human,
+                )
                 return 0
             return serve_stdio(default_vault=default_vault, profile=args.profile or "full")
 
         if cmd == "demo":
-            _emit(ok_response(cmd, create_demo_vault(Path(args.path), force=args.force)))
+            _emit_result(cmd, create_demo_vault(Path(args.path), force=args.force), human=human)
             return 0
 
         if cmd == "agent":
@@ -698,7 +817,7 @@ def main(argv: list[str] | None = None) -> int:
                     argv0=sys.argv[0],
                     mcp_profile=args.mcp_profile,
                 )
-                _emit(ok_response(cmd, plan))
+                _emit_result(cmd, plan, human=human)
                 return 0
             return launch_agent(
                 vault_path=resolved_vault,
@@ -715,15 +834,18 @@ def main(argv: list[str] | None = None) -> int:
                 if args.json_output:
                     _emit(ok_response(cmd, data))
                 else:
-                    print("Knowledge Wiki 卸载完成（未触碰任何 Vault 数据）：")
-                    if data["removed_shim"]:
-                        print(f"  - 已移除命令: {data['removed_shim']}")
+                    print("TransFolio 卸载完成（未触碰任何 Vault 数据）：")
+                    removed_shims = data.get("removed_shims") or (
+                        [data["removed_shim"]] if data.get("removed_shim") else []
+                    )
+                    for item in removed_shims:
+                        print(f"  - 已移除命令: {item}")
                     for item in data["removed_skills"]:
                         print(f"  - 已移除 Skill 软链接: {item}")
                     for item in data.get("removed_mcp", []):
                         print(f"  - 已注销 MCP 服务: {item} (knowledge-wiki)")
                     if (
-                        not data["removed_shim"]
+                        not removed_shims
                         and not data["removed_skills"]
                         and not data.get("removed_mcp")
                     ):
@@ -757,6 +879,7 @@ def main(argv: list[str] | None = None) -> int:
                     port=args.port,
                     auto_start=args.auto_start,
                     idle_timeout=args.idle_timeout,
+                    progress_fn=_stderr_progress,
                 )
             elif action == "configure":
                 target_v = load_vault(resolved_vault_path)
@@ -781,6 +904,7 @@ def main(argv: list[str] | None = None) -> int:
                     chunk_seconds=args.chunk_seconds,
                     idle_timeout=args.idle_timeout,
                     foreground=args.foreground,
+                    progress_fn=_stderr_progress,
                 )
             elif action == "restart":
                 data = restart_local_asr(
@@ -791,6 +915,7 @@ def main(argv: list[str] | None = None) -> int:
                     port=args.port,
                     chunk_seconds=args.chunk_seconds,
                     idle_timeout=args.idle_timeout,
+                    progress_fn=_stderr_progress,
                 )
             elif action == "status":
                 data = asr_status(vault=maybe_vault, log_lines=args.lines)
@@ -809,13 +934,13 @@ def main(argv: list[str] | None = None) -> int:
                 raise WikiError(
                     ErrorCode.INVALID_INPUT, f"Unknown asr action: {action}"
                 )
-            _emit(ok_response(f"asr-{action}", data))
+            _emit_result(f"asr-{action}", data, human=human)
             return 0
 
         if cmd == "init":
             attachments = Path(args.attachments) if args.attachments else None
             data = init_vault(Path(args.target_vault), attachments_dir=attachments)
-            _emit(ok_response(cmd, data))
+            _emit_result(cmd, data, human=human)
             return 0
 
         vault = load_vault(_resolve_vault_arg(args.vault))
@@ -834,8 +959,9 @@ def main(argv: list[str] | None = None) -> int:
                 language=args.lang,
                 download_media=args.download_media,
                 episode_hint=args.episode,
+                progress_fn=_stderr_progress,
             )
-            _emit(ok_response(cmd, data))
+            _emit_result(cmd, data, human=human)
             return 0
 
         if cmd == "import":
@@ -849,7 +975,7 @@ def main(argv: list[str] | None = None) -> int:
                 language=args.lang,
                 public_safe=args.public_safe,
             )
-            _emit(ok_response(cmd, data))
+            _emit_result(cmd, data, human=human)
             return 0
 
         if cmd == "validate-digest":
@@ -871,14 +997,14 @@ def main(argv: list[str] | None = None) -> int:
                     },
                     partial_artifacts=report,
                 )
-            _emit(ok_response(cmd, report))
+            _emit_result(cmd, report, human=human)
             return 0
 
         if cmd == "sources":
             items = []
             for reg_file in sorted(vault.source_registry_dir.glob("*.json")):
                 items.append(json.loads(reg_file.read_text(encoding="utf-8")))
-            _emit(ok_response(cmd, {"count": len(items), "sources": items}))
+            _emit_result(cmd, {"count": len(items), "sources": items}, human=human)
             return 0
 
         if cmd == "evidence":
@@ -889,12 +1015,12 @@ def main(argv: list[str] | None = None) -> int:
                 start_line=args.start_line,
                 max_lines=args.max_lines,
             )
-            _emit(ok_response(cmd, data))
+            _emit_result(cmd, data, human=human)
             return 0
 
         if cmd == "episodes":
             data = list_episodes(vault, args.url, limit=args.limit)
-            _emit(ok_response(cmd, data))
+            _emit_result(cmd, data, human=human)
             return 0
 
         if cmd == "feed":
@@ -1036,13 +1162,30 @@ def main(argv: list[str] | None = None) -> int:
                     )
                 elif args.schedule_action == "status":
                     data = feed_schedule_status(vault, log_lines=args.lines)
+                elif args.schedule_action == "print-config":
+                    data = render_feed_schedule_config(
+                        vault,
+                        target=args.target,
+                        every=args.every or (None if args.at else "6h"),
+                        at=args.at,
+                        max_items=args.max_items,
+                        max_asr_minutes=args.max_asr_minutes,
+                        asr_name=args.asr,
+                        window=args.window,
+                        include_backfill=args.include_backfill,
+                        ac_only=args.ac_only,
+                        prevent_sleep=args.prevent_sleep,
+                        with_digest=args.with_digest,
+                        max_digests=args.max_digests,
+                        digest_backend=args.digest_backend,
+                    )
                 else:
                     data = uninstall_feed_schedule(vault, unload=not args.no_unload)
             else:
                 raise WikiError(
                     ErrorCode.INVALID_INPUT, f"Unknown feed action: {action}"
                 )
-            _emit(ok_response(f"feed-{action}", data))
+            _emit_result(f"feed-{action}", data, human=human)
             return 0
 
         if cmd == "prepare":
@@ -1103,14 +1246,14 @@ def main(argv: list[str] | None = None) -> int:
             data = {"count": len(hits), "hits": hits}
         else:
             raise WikiError(ErrorCode.INVALID_INPUT, f"Unknown command: {cmd}")
-        _emit(ok_response(cmd, data))
+        _emit_result(cmd, data, human=human, vault_path=vault.root)
         return 0
     except WikiError as exc:
-        _emit(error_response(cmd, exc))
+        _emit_error(cmd, exc, human=human)
         return exc.exit_code
     except (OSError, UnicodeError) as exc:
         error = WikiError(ErrorCode.INVALID_INPUT, str(exc))
-        _emit(error_response(cmd, error))
+        _emit_error(cmd, error, human=human)
         return error.exit_code
 
 

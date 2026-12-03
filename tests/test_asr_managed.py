@@ -220,26 +220,56 @@ class TestManagedAsr(unittest.TestCase):
     def test_idle_watchdog_waits_for_active_transcription_and_cleans_own_state(self) -> None:
         state_file = self.root / "server.json"
         state_file.write_text(json.dumps({"pid": os.getpid()}), encoding="utf-8")
+        entered = threading.Event()
+        release = threading.Event()
+
         def slow_transcribe(*_args):
-            time.sleep(0.35)
+            entered.set()
+            release.wait(5)
             return {"text": "completed"}
 
         server = create_asr_http_server(port=0, transcriber=slow_transcribe)
         server_thread = threading.Thread(target=server.serve_forever, daemon=True)
         server_thread.start()
-        start_idle_watchdog(server, idle_timeout_seconds=0.15, check_interval=0.05)
         boundary = "kw-boundary"
         body = (f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.wav\"\r\nContent-Type: audio/wav\r\n\r\naudio\r\n--{boundary}--\r\n").encode()
         request = Request(f"http://127.0.0.1:{server.server_address[1]}/v1/audio/transcriptions", data=body, headers={"Content-Type": f"multipart/form-data; boundary={boundary}"})
-        with urlopen(request, timeout=2) as response:
-            self.assertEqual(json.loads(response.read())["text"], "completed")
-        server_thread.join(timeout=2)
-        self.assertFalse(server_thread.is_alive())
-        self.assertTrue(cleanup_own_state_file(state_file))
-        state_file.write_text(json.dumps({"pid": os.getpid() + 1}), encoding="utf-8")
-        self.assertFalse(cleanup_own_state_file(state_file))
-        self.assertTrue(state_file.exists())
-        server.server_close()
+        responses: list[dict] = []
+        errors: list[BaseException] = []
+
+        def send_request() -> None:
+            try:
+                with urlopen(request, timeout=5) as response:
+                    responses.append(json.loads(response.read()))
+            except BaseException as exc:
+                errors.append(exc)
+
+        req_thread = threading.Thread(target=send_request, daemon=True)
+        req_thread.start()
+        try:
+            self.assertTrue(entered.wait(timeout=5))
+            start_idle_watchdog(server, idle_timeout_seconds=0.15, check_interval=0.05)
+            time.sleep(0.25)
+            self.assertTrue(server_thread.is_alive())
+            release.set()
+            req_thread.join(timeout=5)
+            self.assertFalse(req_thread.is_alive())
+            self.assertEqual(errors, [])
+            self.assertEqual(len(responses), 1)
+            self.assertEqual(responses[0]["text"], "completed")
+            server_thread.join(timeout=5)
+            self.assertFalse(server_thread.is_alive())
+            self.assertTrue(cleanup_own_state_file(state_file))
+            state_file.write_text(json.dumps({"pid": os.getpid() + 1}), encoding="utf-8")
+            self.assertFalse(cleanup_own_state_file(state_file))
+            self.assertTrue(state_file.exists())
+        finally:
+            release.set()
+            if server_thread.is_alive():
+                server.shutdown()
+                server_thread.join(timeout=5)
+            req_thread.join(timeout=5)
+            server.server_close()
 
     def test_stop_rejects_pid_reuse_and_cleans_state(self) -> None:
         state_file = asr_manager.asr_state_file(pkg_root=self.root)
@@ -329,6 +359,54 @@ class TestManagedAsr(unittest.TestCase):
         self.assertTrue(asr_manager.rotate_asr_log_if_needed(log_path, max_bytes=4))
         self.assertEqual(log_path.with_suffix(".log.1").read_bytes(), b"12345")
         self.assertFalse(log_path.exists())
+
+    def test_setup_local_asr_emits_stage_progress(self) -> None:
+        messages: list[str] = []
+        res = setup_local_asr(
+            self.vault,
+            engine="whisper",
+            port=8012,
+            pkg_root=self.root,
+            install_deps=False,
+            progress_fn=messages.append,
+        )
+        self.assertEqual(res["engine"], "whisper")
+        self.assertIn("download_hints", res)
+        hints = res["download_hints"]
+        self.assertEqual(hints["estimated_download_size"], "~1.6 GB")
+        self.assertTrue(hints["cache_dir"])
+        self.assertTrue(hints["hf_endpoint"])
+        self.assertIn("hf-mirror.com", hints["mirror_hint"])
+        self.assertTrue(any("[3/3] Configured local ASR (whisper /" in m for m in messages))
+        self.assertTrue(any("Model weights (~1.6 GB)" in m and "hf-mirror.com" in m for m in messages))
+
+        # Verify venv + pip install stages emit [1/3], [2/3], [3/3] when mocked.
+        full_messages: list[str] = []
+        fake_check = subprocess.CompletedProcess([], 1, "", "")
+        fake_ok = subprocess.CompletedProcess([], 0, "", "")
+
+        def fake_run(cmd, *args, **kwargs):
+            if "-m" in cmd and "venv" in cmd:
+                vpy = asr_manager.asr_venv_python(pkg_root=self.root)
+                vpy.parent.mkdir(parents=True, exist_ok=True)
+                vpy.write_text("#!/bin/sh\n", encoding="utf-8")
+                return fake_ok
+            if "-c" in cmd:
+                return fake_check
+            return fake_ok
+
+        with mock.patch.object(asr_manager.subprocess, "run", side_effect=fake_run):
+            setup_local_asr(
+                self.vault,
+                engine="whisper",
+                port=8013,
+                pkg_root=self.root,
+                install_deps=True,
+                progress_fn=full_messages.append,
+            )
+        self.assertTrue(any("[1/3] Creating isolated ASR virtualenv" in m for m in full_messages))
+        self.assertTrue(any("[2/3] Installing " in m for m in full_messages))
+        self.assertTrue(any("[3/3] Configured local ASR (whisper /" in m for m in full_messages))
 
 
 if __name__ == "__main__":

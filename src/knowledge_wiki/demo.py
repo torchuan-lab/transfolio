@@ -146,6 +146,7 @@ def create_demo_vault(target_dir: Path, *, force: bool = False) -> dict[str, Any
             f'wiki --vault "{root}" search quantization',
             f'wiki --vault "{root}" show local-inference',
             f'wiki --vault "{root}" review {pending["proposal_id"]}',
-            f'wiki --vault "{root}" mcp --print-config claude-desktop --uvx',
+            f'wiki --vault "{root}" publish {pending["proposal_id"]} --revision {pending["revision"]} --seal {pending["seal_sha256"]}',
+            f'wiki --vault "{root}" mcp --print-config claude-desktop',
         ],
     }

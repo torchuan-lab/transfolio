@@ -17,6 +17,14 @@ class DemoCliTests(unittest.TestCase):
             self.assertTrue(result["digest"]["valid"])
             self.assertEqual(result["published_topic"]["topic_id"], "local-inference")
             self.assertTrue((vault / result["pending_dream_proposal"]["review_md_path"]).is_file())
+            try_commands = result["try_commands"]
+            self.assertFalse(any("--uvx" in cmd for cmd in try_commands))
+            pending = result["pending_dream_proposal"]
+            expected_publish_cmd = (
+                f'wiki --vault "{vault.resolve()}" publish {pending["proposal_id"]} '
+                f'--revision {pending["revision"]} --seal {pending["seal_sha256"]}'
+            )
+            self.assertIn(expected_publish_cmd, try_commands)
             for command in (("search", "quantization"), ("show", "local-inference"), ("status",), ("proposals",), ("review", result["pending_dream_proposal"]["proposal_id"])):
                 check = self.run_cli(work, "--vault", str(vault), *command)
                 self.assertEqual(check.returncode, 0, check.stderr + check.stdout)

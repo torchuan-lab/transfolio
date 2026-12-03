@@ -55,7 +55,7 @@ Route user-provided URLs or local files into the Vault's content-addressed `sour
    - **Research Topic Subscriptions**:
      - When the user asks to track a research topic (e.g. `"帮我订阅/跟踪 agent distillation 最新论文"`), run `wiki --vault "<vault>" feed add --topic "<query>" [--categories cs.AI,cs.CL] [--link-topic <topic-id>]` (or MCP `wiki_feed_add`), then present the preview card of recent matching papers so the user can choose which ones to capture.
    - **Automated Subscription Sync**:
-     - `notify`（默认）只生成发现卡；`capture` 自动采集并在后台使用本地 ASR；`digest` 为 Phase 2 保留，Phase 1 会自动采集并标记“待精读”。
+     - `notify`（默认）只生成发现卡；`capture` 自动采集并在后台使用本地 ASR；`digest` 支持三重锁门控的无头自动精读（需同时满足：全局 `wiki feed digest-config --enable`、订阅 `mode=digest`、以及同步/定时命令显式传 `--with-digest`；全局默认 `enabled=false`，且只生成本地可审查整理稿，绝不自动发布到正式 `wiki/`）。
      - 用户要求自动采集/转录频道或播客的后续更新时，调用 MCP `wiki_feed_policy`（或 CLI `wiki feed policy <sub_id> --mode capture`），并告知可运行 `wiki feed sync`；macOS 可安装 `wiki feed schedule install --every 6h`（或 `--at 07:00`），launchd 会在睡眠后补跑；Linux/Windows 提供跨平台 sync，调度适配器暂为设计接口。
    - **Checking Updates**:
      - When the user asks `"看看订阅有没有更新"` / `"检查最新视频和论文"`, run `wiki --vault "<vault>" feed check` (or MCP `wiki_feed_check`), display a clean card of **new uncaptured items** per subscription, and let the user pick numbers to capture (only pass `--mark-seen` once reviewed).

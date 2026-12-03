@@ -7,15 +7,21 @@
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](https://www.python.org/downloads/)
 [![Website](https://img.shields.io/badge/Website-transfolio-blue)](https://tonylt.github.io/transfolio/)
 
-> 本地优先、可核查引文的个人研究知识库（Obsidian Vault + 确定性引文封存 + Dreaming 证据演化 + Git 原子事务）。
+> **本地优先、逐字核验引文的个人研究知识库（Obsidian Vault）** — 把论文、视频、播客、网页文章和本地 PDF 沉淀为可溯源、不编造引文的长期笔记。
 
-TransFolio 将 arXiv 论文、YouTube 视频、播客、网页文章与本地 PDF 保存为内容寻址、可精确定位行号与时间戳的原始证据，在 Obsidian 中提供整理稿与审查笔记，并通过 Git 事务记录用户批准发布的主题页及其证据关系。
+只需把链接或 PDF 发给你的 AI 助手（**Codex**、**Claude Code**、**OpenCode**、**Pi** 等）。TransFolio 会把原始资料带行号和时间戳保存在本地，由 AI 帮你撰写阅读整理稿和主题页，并在发布前**逐字核对每一条引文**，经你确认后再写入 Obsidian 知识库。
 
 ---
 
-## 核心特性
+## 核心亮点
 
-### TransFolio 有何不同
+- **100% 本地隐私，文件永远属于你**：所有原始资料、整理稿、审阅卡片和正式主题页都是本地 Markdown 文件，直接用 Obsidian 打开浏览，无云端锁定，没有黑盒数据库。
+- **逐字核验引文，杜绝 AI 幻觉**：每条核心结论都必须绑定具体原文摘录，由本地确定性引擎核对并回填精确行号或播客时间戳；编造或篡改的引文会被直接拦截。
+- **新资料驱动知识演化（`Dreaming`）**：当新论文或新播客挑战了旧结论时，自动比对哪条证据发生了变化，生成新旧对照的修订卡片，而不是悄悄覆盖你的旧笔记。
+- **人工确认再发布，随时可撤回**：待审草稿与正式知识库完全隔离，等你点头确认后才正式入库，并保留完整可撤回的历史记录；日常问答严格只读，绝不乱改笔记。
+
+<details>
+<summary><strong>对比：TransFolio 与云端 AI 笔记、向量 RAG、Obsidian 插件的区别</strong></summary>
 
 | 能力 | TransFolio | 云端 AI 笔记（如 NotebookLM） | 向量数据库 RAG | Obsidian AI 插件 |
 |---|---|---|---|---|
@@ -25,357 +31,294 @@ TransFolio 将 arXiv 论文、YouTube 视频、播客、网页文章与本地 PD
 | 人工门控 Git 发布与撤回 | 显式审批、原子 Git 历史 | 平台工作流 | 取决于应用 | 取决于插件 |
 | Agent 易用性（`CLI + Skills` + 精简分层 MCP） | CLI、Skills、分层 MCP | Web 工作区 | 需自行集成 | 取决于插件 |
 
-- **文件即系统、100% 本地隐私**：所有原始证据、整理稿、待审提案与正式主题页均为本地可读 Markdown / JSON，直接由 Obsidian 打开并由 Git 托管版本历史，无云端锁定。
-- **确定性引文封存（`seal`）**：每条关键结论必须绑定具体来源版本与逐字摘录，由纯 Python 标准库引擎确定性核验并回填精确行号/时间戳；虚构或篡改的引文会触发 `QUOTE_NOT_FOUND` 被直接拦截。
-- **活的知识演化（`Dreaming`）**：加入挑战性新资料或原文变动时，`prepare --dream` 自动检出移行（`ANCHOR_SHIFTED`）、摘录消失（`QUOTE_MISSING`）与来源移除（`SOURCE_REMOVED`），生成带新旧证据对照的修订提案。
-- **人工审批、原子发布与可撤回**：待审稿隔离在 `reviews/`；签发后原子写入 `wiki/` 与 Git；支持 `revert` 撤回误判并完整保留历史；新会话只读问答严格不改动 Vault 与 Git HEAD。
-- **开箱即用的本地 MCP 与托管 ASR**：内置零依赖 stdio MCP 服务（让 Codex / Claude Code 在离线沙盒中也能安全采集与检索）；支持 Apple Silicon 本地托管 **Qwen3-ASR (mlx-audio)** / **Whisper** 或任意 OpenAI 兼容 `/v1/audio/transcriptions` 接口。
+</details>
 
 ---
 
-## 交互式一键安装（推荐）
+## 1 分钟自动安装（推荐：直接交给 AI 助手）
 
-需要 Python 3.11+、Git，以及支持 `fcntl` 文件锁的 macOS、Linux 或 WSL 环境。**不依赖任何预装的宿主机外部工具（无需 Homebrew / Poppler / Node / 外部网页抓取 CLI）**：核心引擎与离线基准为纯 Python 标准库，PDF / 网页正文 / YouTube 音频所需的 3 个 Python 库（`pypdf`、`trafilatura`、`yt-dlp`）全部声明在 `pyproject.toml`，由 `./install.sh` 自动安装进项目内隔离的 `.venv/`。
+支持 **macOS、Linux 和 Windows (WSL)**，需要 **Python 3.11+**（推荐配合 Obsidian 浏览笔记）。**你不需要懂终端或 Git 命令**。
 
-直接运行交互式安装向导，可自动完成环境体检、安装全局 `wiki` 命令到 `~/.local/bin/wiki`（通过 `pip install -e .` 同时提供 `transfolio` 与 `wiki` 两个入口）、按需软链 Agent Skills（`capture` / `digest` / `llm-wiki`，不覆盖已有同名技能）、自动为已检测到的 Codex / Claude Code 注册本地 MCP 采集服务，并初始化个人研究 Vault：
+打开 **Codex**、**Claude Code**、**OpenCode** 或 **Pi**，直接复制粘贴下面这段话即可：
+
+> 请帮我在这台电脑上安装并配置 TransFolio（`https://github.com/tonylt/transfolio.git`）：
+> 1. 将仓库下载到本地合适目录并运行 `./install.sh`（自动安装 `wiki` / `transfolio` 命令、接入 Agent Skills、注册本地 MCP 服务并初始化我的个人 Vault；如缺少本地前置配置请自动帮我处理，不要让我手动敲 Git 命令）。
+> 2. 运行 `wiki doctor --human` 确认环境正常。
+> 3. 告诉我可以在 Obsidian 中直接打开的 Vault 文件夹路径，并询问我是否先创建一个 30 秒离线演示库体验一下。
+
+<details>
+<summary><strong>进阶：手动终端安装（可选，适合开发者）</strong></summary>
+
+不依赖 Homebrew、Poppler、Node 或外部网页抓取工具；核心引擎仅使用 Python 标准库，解析 PDF / 网页 / YouTube 所需的 3 个 Python 库（`pypdf`、`trafilatura`、`yt-dlp`）会由 `./install.sh` 自动安装进项目内隔离的 `.venv/`。
 
 ```bash
-./install.sh
+git clone https://github.com/tonylt/transfolio.git && cd transfolio
+./install.sh          # 交互式安装向导（或使用 ./install.sh --yes 一键按默认配置安装）
 ```
 
-无需克隆仓库时，可用 `uvx` 临时运行，或用 `pipx` 安装持久 CLI：
+如需免克隆体验或全局安装，也支持 `uvx`（临时运行）或 `pipx`（持久安装）：
 
 ```bash
-uvx transfolio demo
+uvx transfolio demo --human
 uvx transfolio mcp --profile reader
 pipx install transfolio
 ```
 
-从源码检出目录运行 `./install.sh`，可选配置本地 ASR 并创建 Agent Skills 软链。常用参数：
-- `./install.sh --yes`：非交互一键按默认配置安装、注册 MCP 服务并自动新建/初始化当前目录下的 `./vault`（附件目录 `./attachments`）；
-- `./install.sh --uninstall`：无损卸载本工具创建的 `wiki` 命令、Skill 软链接与 MCP 服务注册（**绝不删除任何 Vault 或笔记**）；
-- `wiki doctor`：只读体检 Python、Git、Obsidian、本地 ASR、已安装 Skill 与 MCP 服务注册状态；
-- `wiki agent [--tool auto|codex|claude]`：一键启动 Codex 或 Claude Code，自动挂载本地 `wiki mcp` 与当前 `./vault`（无需全局配置、无需手敲 `-c` 参数）；
-- `wiki status` / `wiki proposals`：只读查看当前 Vault 的来源、正式主题与待审提案列表；
-- `wiki mcp`：以零依赖标准库运行本地 stdio MCP 服务（暴露 `wiki_capture`、`wiki_import`、`wiki_read_evidence`、`wiki_validate_digest`、`wiki_sources`、`wiki_topics`、`wiki_search`、`wiki_show`、`wiki_prepare`、`wiki_review`、`wiki_proposals`、`wiki_status`、`wiki_recover` 等工具）。
+常用维护命令：
+- `wiki doctor --human`：只读离线体检（检查 Python、Obsidian、当前 Vault 的 ASR 配置、Skills 与 MCP 状态）。
+- `wiki agent`：一键启动 Codex 或 Claude Code，自动挂载本地 MCP 与当前 Vault。
+- `./install.sh --uninstall`：无损卸载本工具创建的命令、Skill 软链接与 MCP 注册（**绝不删除任何 Vault 或笔记**）。
 
-### 30 秒演示
+</details>
+
+---
+
+## 日常使用：直接与 AI 助手对话
+
+TransFolio 的核心使用方式是在 **Codex、Claude Code、OpenCode 或 Pi** 中用自然语言对话（也可以用 `wiki agent` 一键启动并自动挂载本地 MCP）。内置的 3 个技能（[capture](skills/capture/SKILL.md) / [digest](skills/digest/SKILL.md) / [llm-wiki](skills/llm-wiki/SKILL.md)）、本地 MCP 与 CLI 会在后台自动配合完成抓取、核验与入库。
+
+### 可直接复制使用的对话示例
+
+1. **采集并精读一份资料（论文、视频、播客、网页或 PDF）**
+   > 用 TransFolio 采集 `https://arxiv.org/abs/2505.17612`，生成一份忠实于原文并链回原始证据的中文阅读整理稿，完成校验后给我总结核心要点。
+
+2. **沉淀为可核查主题页（先审阅再发布）**
+   > 基于我刚采集的资料，在 TransFolio 中起草或更新 `local-inference` 主题页，附带逐字引文并封存，把审阅卡片和 Obsidian 差异链接发给我。等我明确同意后再发布。
+
+3. **加入反例或新证据后复核旧结论（`Dreaming`），或安全撤回**
+   > 我刚导入了一篇新的复现研究。请用 TransFolio 对 `local-inference` 运行一次 Dreaming 复核，告诉我哪些旧结论或引文受影响，并生成修订卡片供我确认。
+   >
+   > *（需要撤回时）*：请为 `local-inference` 的上一次发布准备一个撤回提案，我核对后再回滚。
+
+4. **基于正式知识库提问（严格只读、带精确出处）**
+   > 检索我的 TransFolio 知识库回答：“4-bit 量化在哪些批大小条件下能保持准确率？”请严格依据已发布主题和原文引文作答，指出证据缺口，不要改动 Vault。
+
+5. **自动追踪播客、YouTube 频道与研究主题**
+   > 用 TransFolio 订阅这个播客 / YouTube 频道（或 arXiv 研究主题 `agent distillation`），并列出最近还没采集的单集。
+   >
+   > *（零 Token 夜间自动采集）*：把这个订阅设为 `capture`，从 `2026-01-01` 开始回补，配置为仅在每天 `00:00–06:00` 接通电源时用本地 ASR 自动采集（保持自动 LLM 精读关闭）。
+   >
+   > *（可选限额自动精读）*：开启自动精读，限制每轮最多 2 篇、每天最多 5 篇、单篇最多 60,000 字；自动精读绝不自动发布到正式知识库。
+
+6. **开启本地语音转录（播客 / 无字幕视频，可选）**
+   > 帮我在 TransFolio 里配置本地语音转录（Apple Silicon 用 Qwen3-ASR，Intel / Linux 用 Whisper），或帮我接入一个 OpenAI 兼容语音转写接口（不要保存明文密钥）。
+
+### 支持的资料来源
+
+- **arXiv 论文**：自动获取元数据与全文，附精确行号。
+- **YouTube 视频与频道**：支持单条视频（`watch` / `youtu.be` / `live` / `shorts`，优先拉取人工字幕）；发频道或播放列表链接时会自动列出近期视频供选集或订阅。
+- **播客与持续追更**：支持公开 RSS/Atom、Apple Podcasts 与**小宇宙（Xiaoyuzhou FM）**，统一追踪 YouTube 频道、播客与 arXiv 研究主题。
+- **网页文章与本地 PDF**：自动提取干净的 Markdown 正文；本地 PDF 与直链 PDF 按 `## Page N` 分页保存，方便逐行引用。
+
+---
+
+## 在 Obsidian 中浏览你的知识库
+
+1. 打开 **Obsidian** → 选择「**打开文件夹作为仓库**」→ 选中你的 TransFolio Vault 文件夹。
+2. 从 **`START_HERE.md`**（新手导览）或 **`wiki/_index.md`**（正式主题索引）开始浏览。
+
+| Vault 目录 | 用途 |
+| --- | --- |
+| `START_HERE.md` | Obsidian 内的欢迎指南与目录说明 |
+| `sources/` | 带行号与时间戳的原始证据快照 |
+| `library/` | 忠实于原文的阅读整理稿与校验报告 |
+| `reviews/` | 待审阅卡片、新旧差异对比与逐字引文核对表 |
+| `wiki/` | 经你批准发布的正式主题页与总索引 |
+
+> **小提示**：不要在 Obsidian 里直接手动修改 `wiki/` 下的正式页面；如需调整内容，直接告诉 AI 助手修改并重新封存审阅卡片即可，确保每一条引文始终可追溯。
+
+---
+
+## 进阶与开发者参考
+
+<details>
+<summary><strong>30 秒本地离线演示与终端友好模式（<code>--human</code>）</strong></summary>
+
+无需联网、无需配置 Agent，30 秒体验完整流程（自动生成论文、播客、校验整理稿、已发布主题与待审 Dreaming 提案）：
 
 ```bash
-wiki demo
-wiki --vault ./transfolio-demo-vault topics
-wiki --vault ./transfolio-demo-vault show local-inference
+wiki demo --human
+wiki --vault ./transfolio-demo-vault status --human
+wiki --vault ./transfolio-demo-vault show local-inference --human
 ```
 
-### 看看虚构引文如何被拦截
+如需一键观看四幕离线演示（含故意篡改数字触发 `QUOTE_NOT_FOUND` 与 `closest_lines` 修复提示、Dreaming 漂移审阅与只读问答）：
 
 ```bash
 python3 scripts/run_demo_walkthrough.py --fast
 ```
 
-演示会故意把来源中的 `98.4 percent` 改为 `99.9 percent`；封存返回 `ok: false`、`error_code: "QUOTE_NOT_FOUND"`，并提供可操作的 `repair_hints.closest_lines`。
-
-演示会创建合成的安全样例证据、发布一个主题、验证播客摘要，并留下待人工审阅的 Dreaming 提案。主要工作流是 CLI + 内置 Skills；MCP 是精简的分层桥接（`bridge`、`reader`、`full`），并提供只读 Resources 与 Prompts。Vault 路径优先级：`--vault` > `TRANSFOLIO_VAULT` > `KW_VAULT` > 当前 Vault 根目录 > `./vault`。
-
-<details>
-<summary>可直接复制的 MCP 客户端配置（5 个客户端 + Token 占用）</summary>
-
-实测工具配置大小：`bridge` 6 个工具约 1,317 tokens，`reader` 7 个工具约 1,109 tokens，`full` 24 个工具约 3,953 tokens。
-
-**Claude Desktop / Cursor / Windsurf / Claude Code（JSON，`reader` 配置）：**
-
-```json
-{
-  "mcpServers": {
-    "transfolio": {
-      "command": "uvx",
-      "args": ["transfolio", "mcp", "--profile", "reader"]
-    }
-  }
-}
-```
-
-**Codex CLI（`~/.codex/config.toml`，`bridge` 配置）：**
-
-```toml
-[mcp_servers.transfolio]
-command = "uvx"
-args = ["transfolio", "mcp", "--profile", "bridge"]
-```
+- **Vault 自动识别**：配置完成后，命令会按 `--vault` > `TRANSFOLIO_VAULT` > `KW_VAULT`（向后兼容别名） > 当前目录或上级 Vault 根目录（在 `wiki/`、`sources/` 等子目录里运行也生效） > `./vault` 自动定位知识库；只有临时切换到其他 Vault（如上面的演示库）时才需要传 `--vault`。
+- **人类可读 vs. JSON 输出**：CLI 默认在 `stdout` 输出结构化 JSON（`ok`、`data`、`error_code`、`repair_hints`），便于脚本和 Agent 解析；人工在终端查看时可在子命令前或后加上 `--human`（如 `wiki status --human` 或 `wiki --human status`）。
+- **实时阶段进度**：`wiki capture` 与 `wiki asr setup/start/restart` 会在 `stderr` 输出简洁阶段进度，不污染 `stdout` JSON；设置 `TRANSFOLIO_QUIET=1` 可静默进度输出。
 
 </details>
 
-用以下命令生成可粘贴的客户端配置，将客户端替换为 `claude-desktop`、`cursor`、`windsurf`、`codex` 或 `claude-code`；`--uvx` 使用发布包命令。TransFolio 也通过 `server.json` 提供 Official MCP Registry 清单，名称为 `io.github.tonylt/transfolio`：
+<details>
+<summary><strong>MCP 客户端接入与 Profile 说明（Claude Desktop / Cursor / Windsurf / Codex / Claude Code）</strong></summary>
+
+TransFolio 内置零依赖本地 stdio MCP 服务（`io.github.tonylt/transfolio`），支持按场景分层的 Profile 及只读 Resources / Prompts：
+
+| Profile | 默认适用客户端 | 实测工具占用 | 包含能力 |
+| --- | --- | --- | --- |
+| `bridge` | `codex`、`claude-code`、`wiki agent` | 6 个工具（约 1,317 tokens） | 宿主机联网桥接工具（`wiki_capture`、`wiki_list_episodes`、`wiki_feed_*`、`wiki_asr_status`），本地 Vault 工作流交由 Skills + CLI 执行 |
+| `reader` | `claude-desktop`、`cursor`、`windsurf` | 7 个工具（约 1,109 tokens） | 只读检索与轻量采集工具（`wiki_topics`、`wiki_search`、`wiki_show`、`wiki_read_evidence`、`wiki_sources`、`wiki_status`、`wiki_capture`）+ 只读 Resources/Prompts |
+| `full` | 直接运行 `wiki mcp` | 24 个工具（约 3,953 tokens） | 全部 MCP 工具面（采集、订阅、定时同步、整理稿校验、准备/审阅/提案/状态/恢复） |
+
+一键生成可直接粘贴的客户端配置（如使用 PyPI/uvx 发布包可追加 `--uvx`）：
 
 ```bash
-wiki mcp --print-config claude-desktop --uvx
-wiki mcp --print-config cursor --uvx
-wiki mcp --print-config windsurf --uvx
-wiki mcp --print-config codex --uvx
-wiki mcp --print-config claude-code --uvx
+wiki mcp --print-config claude-desktop --human
+wiki mcp --print-config cursor --human
+wiki mcp --print-config windsurf --human
+wiki mcp --print-config codex --human
+wiki mcp --print-config claude-code --human
 ```
 
-装完后在项目目录中直接运行即可自动识别 `./vault`（解析优先级：`--vault` > `TRANSFOLIO_VAULT` > `KW_VAULT` > 当前目录若为 Vault 根 > `./vault`）：
+运行 `./install.sh` 时，已检测到的 Codex / Claude Code 会自动完成 MCP 注册并绑定 `--vault` 到你初始化的 Vault。
+
+</details>
+
+<details>
+<summary><strong>本地语音转录（ASR）与云端兼容接口配置</strong></summary>
+
+当播客或视频缺少官方字幕时，支持三种转录方式：
 
 ```bash
-wiki init           # 默认初始化 ./vault（不存在时自动新建）
-wiki topics         # 自动识别 ./vault
-```
-
-## 手动独立运行（无需安装）
-
-如果不想安装全局命令，也可在目录中临时运行：
-
-```bash
-export KW_ROOT="$(pwd -P)"
-export PYTHONPATH="$KW_ROOT/src${PYTHONPATH:+:$PYTHONPATH}"
-wiki() { python3 -m knowledge_wiki "$@"; }
-wiki --help
-```
-
-也可直接使用 `python3 -m knowledge_wiki`。CLI 在 Git 中记录作者身份。以下示例为新 Vault 单独配置作者，将路径和身份换成实际值。
-
-```bash
-export KW_VAULT="$HOME/research-wiki"
-mkdir -p "$KW_VAULT"
-git -C "$KW_VAULT" init -b main
-git -C "$KW_VAULT" config user.name "Your Name"
-git -C "$KW_VAULT" config user.email "you@example.com"
-wiki init "$KW_VAULT"
-```
-
-`init` 接受空目录或仅包含 `.git/` 的目录。用 `--attachments /path/to/media` 可指定原始 PDF、音频存放位置，默认位于 Vault 的同级目录 `<vault-name>-attachments`。在 Obsidian 选择「打开文件夹作为仓库」，指定 `obsidian_open_path`，从 `wiki/_index.md` 浏览正式主题。
-
-| Vault 路径 | 内容 |
-| --- | --- |
-| `sources/<source-id>/<version>/evidence.md` | 按内容版本保存的原始证据，播客证据附时间戳和段落编号 |
-| `library/<source-id>/<version>/digest.md` | 整理稿及同目录的 `validation.json` |
-| `reviews/<proposal-id>/<revision>/review.md` | 审查笔记、差异、逐字引文和签发命令 |
-| `wiki/`、`.knowledge-wiki/topics/` | Git 跟踪的正式主题、索引和证据关系 |
-| `.knowledge-wiki/` 下的 `sources/`、`runs/`、`transactions/` | 本地来源登记、快照和恢复日志 |
-
-迁移或备份时带上整个 Vault（含 `.git/` 和 `.knowledge-wiki/`）及附件目录。若更换附件位置，检查 `.knowledge-wiki/config.json` 中的绝对路径。
-
-## 接入 Agent Skills
-
-在 Codex、Claude Code、Pi 或 OpenCode 中打开能访问本目录和 Vault 的会话。可直接把以下技能文件的绝对路径放进任务提示，请 Agent 读取并遵循对应 `SKILL.md`。如果运行时的子进程无法识别 shell 函数 `wiki`，将 `$KW_ROOT/src` 的绝对路径加入其 `PYTHONPATH`，并令它使用 `python3 -m knowledge_wiki`。
-
-| 技能 | 用途 |
-| --- | --- |
-| [capture](skills/capture/SKILL.md) | 路由论文与播客，或导入本地证据 |
-| [digest](skills/digest/SKILL.md) | 依据原文撰写整理稿，并运行覆盖率与链接校验 |
-| [llm-wiki](skills/llm-wiki/SKILL.md) | 主题入库、审查、Dreaming、撤回和只读问答 |
-
-可给 Agent 一条这样的指令，替换成自己的目录和资料：
-
-> 读取三个 SKILL.md，使用指定的 Vault。采集链接后写入并校验整理稿。为所选主题生成带逐字引文的候选页和变更摘要，封存后给我 Obsidian 审查入口、修订号和 seal。等我批准该修订后再签发。
-
-## 采集、整理与入库
-
-```bash
-wiki --vault "$KW_VAULT" capture https://arxiv.org/abs/2505.17612
-wiki --vault "$KW_VAULT" capture https://www.youtube.com/watch?v=dQw4w9WgXcQ
-wiki --vault "$KW_VAULT" capture https://www.xiaoyuzhoufm.com/episode/<eid> --asr qwen3-asr
-wiki --vault "$KW_VAULT" capture "$FEED_URL" --episode "$EPISODE"
-wiki --vault "$KW_VAULT" capture https://example.com/blog/article
-wiki --vault "$KW_VAULT" capture /path/to/local-paper.pdf
-wiki --vault "$KW_VAULT" import /path/to/local-paper.pdf --kind paper
-wiki --vault "$KW_VAULT" import "$LOCAL_TRANSCRIPT" --kind transcript --lang en --source-id my-episode
-wiki --vault "$KW_VAULT" sources
-wiki --vault "$KW_VAULT" validate-digest "$SOURCE_ID" "$DIGEST_PATH" --version "$SOURCE_VERSION"
-```
-
-支持的采集适配器（按路由优先级）：
-- **arXiv 论文**：自动解析 Atom API / 官方 `/abs/` 元数据与 `/html/` 全文；
-- **YouTube 视频与频道**：单条视频自动识别 `watch` / `youtu.be` / `live` / `shorts` 并优先拉取人工字幕；传入频道或播放列表（`/@handle`、`/channel/UC...`、`/playlist?list=...`）时不会误采为网页，而是列出最新视频供交互选集，并主动询问是否订阅持续跟踪；
-- **播客与订阅追更**：支持公开 RSS/Atom（含主页 `<link rel="alternate">` 自动发现 RSS）、Apple Podcasts 与 **小宇宙（Xiaoyuzhou FM）**单集/节目主页；优先使用发布者转录，缺少转录时支持通过 `wiki asr` 一键托管本地 **Qwen3-ASR（mlx-audio）** / **Whisper（mlx-whisper / faster-whisper）**（独立 `.venv-asr/` 隔离）或接入任意 OpenAI 兼容 `/v1/audio/transcriptions` 接口；支持 `wiki episodes` 与 `wiki feed add/list/check/remove/policy/sync/digest-config/schedule` 统一追踪 **YouTube 频道、播客节目与 arXiv 研究主题**，提供跨平台订阅同步、夜间回补窗口与电源/防睡眠守卫（`--window 00:00-06:00 --include-backfill --ac-only --prevent-sleep`）、三重锁门控的无头自动精读（`wiki feed digest-config`，默认关闭）及 macOS `launchd` 定时调度；
-- **本地 PDF**：支持 `wiki capture /path/to/file.pdf` 与 `wiki import /path/to/file.pdf --kind paper`，按 `## Page N` 分页输出可精确引用行号的 Markdown（通过项目内托管的 `pypdf` 解析，无 `.venv` 时回退标准库基础解析）；
-- **普通网页文章与直链 PDF**：支持任意公开 `http(s)://` 网页文章（通过项目内托管的 `trafilatura` 提取 Markdown 正文，无 `.venv` 时回退纯标准库解析）与直链 `.pdf`；需要本地保存原始 PDF/音频时传入 `--download-media`。
-
-### ASR 配置
-
-ASR 有三种接入方式：
-
-**方式 A：Apple Silicon 本机托管 Qwen3-ASR**。默认使用 `mlx-audio` 预设和 `mlx-community/Qwen3-ASR-1.7B-8bit` 模型，中英混合场景效果最佳；依赖安装在独立的 `.venv-asr/` 中，与项目环境隔离。
-
-```bash
-wiki asr setup --engine qwen3-asr
+# 方式 A：Apple Silicon 本机托管 Qwen3-ASR（隔离在 .venv-asr/，中英混合效果佳）
+wiki asr setup --engine qwen3-asr --human
 wiki asr start
-```
 
-**方式 B：本机托管 Whisper**。Apple Silicon 自动使用 `mlx-whisper` 和 `mlx-community/whisper-large-v3-turbo`；Linux / Intel 自动使用 `faster-whisper` 和 `large-v3-turbo`。
-
-```bash
-wiki asr setup --engine whisper
+# 方式 B：本机托管 Whisper（Apple Silicon 用 mlx-whisper；Linux / Intel 用 faster-whisper）
+wiki asr setup --engine whisper --human
 wiki asr start
-```
 
-**方式 C：接入 OpenAI 兼容接口**。可连接任意本地服务（如 vLLM、whisper.cpp、SenseVoice）或云端 `/v1/audio/transcriptions` 接口，无需安装本地 ASR。密钥只配置环境变量名，不会将明文密钥写入配置：
-
-```bash
+# 方式 C：任意 OpenAI 兼容 /v1/audio/transcriptions 接口（仅保存环境变量名，绝不落盘明文密钥）
 wiki asr configure --endpoint https://api.example.com/v1/audio/transcriptions --model whisper-1 --api-key-env OPENAI_API_KEY
 ```
 
-常用管理命令：
+生命周期管理：`wiki asr status --human`、`wiki asr watch`、`wiki asr logs -f`、`wiki asr restart`、`wiki asr stop`、`wiki asr disable`（默认空闲 900 秒自动休眠释放内存）。
+
+> **首次模型权重下载与国内镜像提示**：托管本地 ASR 权重（Whisper 约 1.6 GB，Qwen3-ASR 约 2.0 GB）会在首次转录时下载至 `~/.cache/huggingface/hub`（或 `$HF_HUB_CACHE`）。如 HuggingFace 下载较慢或受限，可在运行 `wiki asr start` 或 `wiki capture` 前设置：`export HF_ENDPOINT="https://hf-mirror.com"`。
+
+</details>
+
+<details>
+<summary><strong>CLI 速查、自动化调度与常见错误处理</strong></summary>
+
+以下命令均会自动识别当前 Vault（来自当前/上级 Vault 目录、`TRANSFOLIO_VAULT` 或 `./vault`），日常无需重复写 `--vault`；只有切换到其他 Vault 时才需要传入 `--vault <path>`。
+
+#### 常用工作流命令
 
 ```bash
-wiki asr status
-wiki asr watch                 # 实时状态仪表盘
-wiki asr logs -f               # 实时跟踪服务日志
-wiki asr restart
-wiki asr stop
-wiki asr disable
+# 采集、导入与整理稿校验
+wiki capture https://arxiv.org/abs/2505.17612
+wiki capture https://www.youtube.com/watch?v=dQw4w9WgXcQ
+wiki capture https://www.xiaoyuzhoufm.com/episode/<eid> --asr qwen3-asr
+wiki capture /path/to/local-paper.pdf
+wiki import /path/to/local-paper.pdf --kind paper
+wiki sources --human
+wiki validate-digest "$SOURCE_ID" "$DIGEST_PATH" --version "$SOURCE_VERSION"
+
+# 准备、封存、审阅、发布与 Dreaming
+wiki prepare local-inference --source "$PAPER_ID" --source "$PODCAST_ID" --title "本地推理"
+wiki seal "$RUN_ID" library/draft.md --summary library/changes.md --model-id "$MODEL_ID"
+wiki review "$PROPOSAL_ID" --human
+wiki amend "$PROPOSAL_ID" --revision 1 library/revised.md --summary library/changes.md
+wiki publish "$PROPOSAL_ID" --revision 2 --seal "$REVISION_2_SEAL"
+wiki prepare local-inference --dream --source "$CHALLENGE_ID"
+
+# 只读查询与恢复
+wiki status --human
+wiki topics --human
+wiki search "量化 批大小" --limit 5 --human
+wiki show local-inference --human
+wiki revert "$PUBLISHED_COMMIT" --reason "恢复到修订前的结论"
+wiki recover
 ```
 
-ASR 配置保存在 Vault 的 `.knowledge-wiki/config.json` 中。`wiki asr setup` 默认开启 `--auto-start`，采集时按需启动本机服务；可用 `--no-auto-start` 关闭，并可用 `--idle-timeout` 设置空闲释放时间（默认 900 秒，即 15 分钟；设为 `0` 可禁用）。长音频默认按 300 秒切片并拼接时间戳。切换托管服务的引擎或模型时会先优雅重启；停止操作会核验进程身份，避免 PID 复用时误杀其他服务。单次采集不需要转录时，传入 `--asr none`。
+#### 订阅自动同步与定时调度
 
-采集后从 JSON 取得 `source_id`、`version`、`evidence_path` 和 `suggested_digest_path`。把整理稿写到返回的 `suggested_digest_path`，其中 `DIGEST_PATH` 为该 Vault 相对路径。用 `[[sources/<source-id>/<version>/evidence|原始证据]]` 链回原文。转录整理稿按顺序覆盖所有非空段，保留说话人、数字、条件和时间戳或 `[SEG-0001]` 编号。看到 `valid: true` 后可在 Obsidian 打开整理稿和原文链接。
+订阅支持 `notify`、`capture`、`digest` 三种模式。自动精读受三重独立费用闸门保护（全局默认 `enabled=false` + 订阅设为 `mode=digest` + 本轮显式传 `--with-digest`），且绝不自动发布到正式 `wiki/`。
 
 ```bash
-wiki --vault "$KW_VAULT" prepare local-inference --source "$PAPER_ID" --source "$PODCAST_ID" --title "本地推理"
-wiki --vault "$KW_VAULT" seal "$RUN_ID" library/draft.md --summary library/changes.md --model-id "$MODEL_ID"
-wiki --vault "$KW_VAULT" review "$PROPOSAL_ID" --revision 1
-wiki --vault "$KW_VAULT" amend "$PROPOSAL_ID" --revision 1 library/revised.md --summary library/changes.md
-wiki --vault "$KW_VAULT" review "$PROPOSAL_ID" --revision 2
-wiki --vault "$KW_VAULT" publish "$PROPOSAL_ID" --revision 2 --seal "$REVISION_2_SEAL"
+# 免费夜间采集 + 本地 ASR（macOS launchd）
+wiki feed policy "$SUB_ID" --mode capture --auto-since 2026-01-01
+wiki feed sync "$SUB_ID" --dry-run --window 00:00-06:00 --include-backfill --ac-only --asr qwen3-asr
+wiki feed schedule install --at 00:30 --window 00:00-06:00 --include-backfill --ac-only --prevent-sleep --asr qwen3-asr
+wiki feed schedule status
+wiki feed schedule uninstall
+
+# Linux / WSL：只读生成可直接粘贴的 systemd user unit 或 crontab 配置（绝不写入宿主机文件）
+wiki feed schedule print-config systemd --at 00:30 --window 00:00-06:00 --include-backfill --human
+wiki feed schedule print-config cron --every 6h --human
+
+# 可选限额自动精读（全局开启 / 随时关闭）
+wiki feed digest-config --enable --max-per-run 2 --max-per-day 5 --max-source-chars 60000
+wiki feed digest-config --disable
 ```
 
-先把 `PAPER_ID` 和 `PODCAST_ID` 设为已登记来源 ID。用 `prepare` 返回的 `run_id` 和 `sources` 撰写 Vault 内的候选页、变更摘要，相对路径从 Vault 根目录解析。候选页需要 `title`、`summary` 和 `tags`。正文用 `[S1]` 表示引文，并在 `## 来源与引文` 或 `## Sources` 中定义它。
+#### CLI 子命令一览
 
-```markdown
----
-title: 本地推理
-summary: 量化实验结果及适用条件
-tags: [quantization]
----
-
-论文在指定批大小下报告了准确率结果 [S1]。
-
-## 来源与引文
-
-- [S1] `source-id` (`version`): "Exact excerpt from the bound evidence."
-```
-
-引用内容使用快照绑定的原文，每条最少八个非空白字符。省略括号中的版本时，CLI 会使用快照绑定版本。用 `seal` 返回的 `review_md_path` 打开审查笔记，逐条核对行号、时间戳、出处与差异，再用对应 `proposal_id`、`revision` 和 `seal_sha256` 签发。用户可直接批准 r1，也可要求 `amend` 后批准新修订，或执行 `reject`。发布时正式页、索引与来源关系写入同一个 Git 提交。
-
-## Dreaming、只读查询与撤回
-
-```bash
-wiki --vault "$KW_VAULT" prepare local-inference --dream
-wiki --vault "$KW_VAULT" prepare local-inference --dream --source "$CHALLENGE_ID"
-wiki --vault "$KW_VAULT" prepare local-inference --dream --remove-source "$OBSOLETE_ID"
-wiki --vault "$KW_VAULT" topics
-wiki --vault "$KW_VAULT" search "量化 批大小" --limit 5
-wiki --vault "$KW_VAULT" show local-inference
-wiki --vault "$KW_VAULT" revert "$PUBLISHED_COMMIT" --reason "恢复到修订前的结论"
-wiki --vault "$KW_VAULT" recover
-```
-
-Dreaming 会对照已发布引文与最新已登记证据。用 `source_diagnostics`、`citation_diagnostics` 和 `checked_sources` 判断变动，已有同基线待审稿时使用 `reused_pending_proposal` 指向的审查笔记。若返回 `revision_needed`，根据新快照修订并重新封存。若返回 `needs_review`，保留当前正式页，补齐证据后重试。若返回 `no_changes`，照原样封存会返回 `no_changes`，审查目录不会新增提案。
-
-新会话先看 `wiki/_index.md` 或运行 `topics`，再 `search`、`show`。正式内容读取自 Git HEAD，索引缺失时可回退到已提交的主题页。回答时引用正式页与授权原文，说明推断和证据缺口。问答只读。
-
-`revert` 为指定主题提交的父版本生成审查提案，首发提交的撤回会移除该主题。核对后用标准 `publish` 命令发布。撤回提交保留原提交及后续历史。
-
-## 订阅自动采集、夜间空闲回补（00:00–06:00）与自动精读开关
-
-订阅有三种模式：`notify` 只提示新内容，`capture` 采集符合条件的内容并可运行本地 ASR，`digest` 还会让内容具备自动精读资格。Feed sync 支持 macOS、Linux、Windows；内置定时器使用 macOS `launchd`，Linux 可由 `systemd` timer、Windows 可由任务计划程序（`schtasks`）调用同一 CLI。`--window 00:00-06:00` 按本地时间限制在午夜至早上 6 点运行，电脑白天从睡眠唤醒时不会补跑白天积压任务。加 `--ac-only` 可要求接通电源；macOS 加 `--prevent-sleep` 会通过 `caffeinate` 防止空闲休眠，等待本轮完成。
-
-自动精读有三重独立费用硬闸门：全局开关必须显式启用（默认 `enabled=false`）、订阅必须设为 `mode=digest`、本轮同步或定时任务还必须传入 `--with-digest`。每日、单轮和单篇来源字数上限共同限制 LLM 工作量。关闭精读后，免费采集与本地 ASR 仍可继续。自动精读只生成本地、可审查的产物，绝不自动发布到正式 wiki。
-
-### Agent 对话示例
-
-以下请求可直接在已连接 TransFolio MCP 工具的 Codex / Claude Code 对话里发送：
-
-1. **零 Token 夜间回补：**“用 `wiki_feed_policy` 把订阅 `<sub-id>` 设为 `capture`，从 `2026-01-01` 开始回补。用 `wiki_feed_sync` 只在本地 `00:00-06:00` 窗口运行，启用回补、要求接通 AC 电源，并且只用本地 ASR。用 `wiki_feed_schedule` 安装夜间计划。保持自动精读关闭，不调用任何 LLM。”
-2. **开启限额精读：**“用 `wiki_feed_policy` 将 `<sub-id>` 设为 `digest`。用 `wiki_feed_digest_config` 开启自动精读，设为每轮最多 2 篇、每日最多 5 篇、单篇来源最多 60,000 字符。配置 `wiki_feed_sync` / `wiki_feed_schedule` 仅在 `00:00-06:00`、接通 AC 时回补，并显式启用 `with_digest=true`。汇报限制；不要发布到正式 wiki。”
-3. **随时停止 Token 消耗：**“现在用 `wiki_feed_digest_config` 全局关闭自动精读；保持订阅配置不变，并继续允许免费的采集和本地 ASR。”
-4. **预演与查看状态：**“针对 `<sub-id>` 用 `wiki_feed_sync` 设置 `dry_run=true`，预览符合条件的内容，不要实际采集或精读；然后用 `wiki_feed_schedule` 查看定时状态。”
-
-### CLI 示例
-
-```bash
-# 免费夜间采集 + 本地 ASR，不启用精读开关。
-wiki --vault "$KW_VAULT" feed policy "$SUB_ID" --mode capture --auto-since 2026-01-01
-wiki --vault "$KW_VAULT" feed sync "$SUB_ID" --dry-run --window 00:00-06:00 --include-backfill --ac-only --asr qwen3-asr
-wiki --vault "$KW_VAULT" feed schedule install --at 00:30 --window 00:00-06:00 --include-backfill --ac-only --prevent-sleep --asr qwen3-asr
-wiki --vault "$KW_VAULT" feed schedule status
-wiki --vault "$KW_VAULT" feed schedule uninstall
-
-# 设置全局额度，再分别打开订阅和单轮闸门。
-wiki --vault "$KW_VAULT" feed digest-config --enable --max-per-run 2 --max-per-day 5 --max-source-chars 60000
-wiki --vault "$KW_VAULT" feed policy "$SUB_ID" --mode digest
-wiki --vault "$KW_VAULT" feed sync "$SUB_ID" --window 00:00-06:00 --include-backfill --ac-only --prevent-sleep --with-digest --max-digests 2
-
-# 停止 LLM 调用，仍可采集和本地转录。
-wiki --vault "$KW_VAULT" feed digest-config --disable
-```
-
-## CLI 速查
-
-除初始化外，以下命令均可在 Vault 根目录中运行，或在子命令前加 `--vault "$KW_VAULT"`。机器调用读取 stdout JSON 的 `ok`、`data` 或 `error_code`，并检查退出码。
-
-| 子命令 | 参数 |
+| 子命令 | 参数 / 作用 |
 | --- | --- |
-| `init` | `<vault> [--attachments <dir>]` |
-| `capture` | `<url> [--asr <none|qwen3-asr>] [--asr-endpoint <url>] [--lang <tag>] [--download-media] [--episode <title-or-guid>]` |
-| `import` | `<path> --kind <paper|transcript|article> [--title <title>] [--source-id <id>] [--url <url>] [--lang <tag>] [--public-safe]` |
-| `sources` | 列出已登记来源及版本 |
-| `evidence` | `<source-id> [--version <ver>] [--start-line <n>] [--max-lines <n>]`（只读分窗查看带行号的 `evidence.md`） |
-| `episodes` | `<url> [--limit <n>]`（只读查看 YouTube 频道/播放列表或播客近期列表，标出已采与订阅状态） |
-| `feed` | `add [<url>\|--topic <query>] [--mode notify\|capture\|digest] [--auto-since YYYY-MM-DD] [--min-duration <seconds>] [--exclude-keywords <csv>]` / `policy <sub-id> --mode notify\|capture\|digest` / `sync [sub-id] [--dry-run] [--window 00:00-06:00] [--include-backfill] [--ac-only] [--prevent-sleep] [--with-digest] [--max-digests <n>]` / `digest-config [--enable\|--disable] [--max-per-run <n>] [--max-per-day <n>] [--max-source-chars <n>]` / `schedule install [--every 6h\|--at 07:00] [--window <range>] [--include-backfill] [--ac-only] [--prevent-sleep] [--with-digest]`, `schedule status`, `schedule uninstall` / `list` / `check` / `remove` |
-| `asr` | `setup [--engine qwen3-asr\|whisper] [--auto-start\|--no-auto-start] [--idle-timeout <seconds>]` / `configure --endpoint <url> --model <m> [--api-key-env <ENV>]` / `start [--idle-timeout <seconds>]` / `restart [--idle-timeout <seconds>]` / `status [--lines <n>]` / `watch [--interval <seconds>] [--lines <n>] [--once]` / `logs [--lines <n>] [-f\|--follow]` / `stop` / `disable` |
+| `init` | `[vault] [--attachments <dir>]`（默认 `./vault`） |
+| `doctor` | `[--bin-dir <dir>] [--human]`（只读离线体检与当前 Vault ASR 状态检查） |
+| `capture` | `<url-or-pdf> [--asr <auto\|none\|qwen3-asr\|whisper>] [--asr-endpoint <url>] [--lang <tag>] [--download-media] [--episode <hint>]` |
+| `import` | `<path> --kind <paper\|transcript\|article> [--title <title>] [--source-id <id>] [--url <url>] [--lang <tag>] [--public-safe]` |
+| `sources` / `evidence` | 列出已登记来源 / 分窗查看带行号的 `evidence.md`（`--start-line`、`--max-lines`） |
+| `episodes` | `<url> [--limit <n>]`（只读查看 YouTube 频道/播放列表或播客近期列表） |
+| `feed` | `add` / `policy` / `sync` / `digest-config` / `schedule {install,status,uninstall,print-config <systemd\|cron>}` / `list` / `check` / `remove` |
+| `asr` | `setup` / `configure` / `start` / `restart` / `status` / `watch` / `logs` / `stop` / `disable` |
 | `validate-digest` | `<source-id> <digest.md> [--version <version>]` |
 | `prepare` | `<topic> [--title <title>] [--source <id>]… [--dream [--remove-source <id>]…]` |
-| `seal` | `<run-id> <candidate.md> --summary <summary.md> [--model-id <id>]` |
-| `review` | `<proposal-id> [--revision <n>]`（附带可直接渲染的 `review_card` 交互摘要） |
-| `proposals` | `[--status pending|published|rejected|superseded|all] [--topic <id>]`（只读列出提案） |
-| `status` | 只读总览来源、已发布主题与待审提案 |
-| `amend` | `<proposal-id> --revision <n> <candidate.md> --summary <summary.md> [--model-id <id>]` |
-| `publish` | `<proposal-id> --revision <n> --seal <sha256>` |
-| `reject` | `<proposal-id> --revision <n> [--reason <text>]` |
-| `revert` | `<commit> [--reason <text>]` |
-| `recover` | 恢复中断的发布事务 |
-| `topics` | 列出已发布主题 |
-| `search` | `<query> [--limit <n>]` |
-| `show` | `<topic>` |
-| `mcp` | 启动本地 stdio MCP 服务；`--profile bridge\|reader\|full`、`--print-config <client>`、`--uvx` |
-| `demo` | `[path] [--force]`（创建合成演示 Vault） |
+| `seal` / `amend` | 封存候选页（`<run-id> <candidate.md> --summary <summary.md>`）或修订待审提案 |
+| `review` / `proposals` | 查看审阅卡片（`--human`）/ 列出提案（`--status pending\|published\|rejected\|superseded\|all`） |
+| `publish` / `reject` / `revert` | 批准发布（`--revision <n> --seal <sha256>`）、拒绝或创建撤回提案 |
+| `recover` | 自动恢复中断的发布事务 |
+| `status` / `topics` / `search` / `show` | 严格只读的 Vault 总览与正式知识查询 |
+| `mcp` | 运行本地 stdio MCP 服务；`--profile bridge\|reader\|full`、`--print-config <client>`、`--uvx` |
+| `demo` | `[path] [--force] [--human]`（创建合成演示 Vault） |
 | `agent` | `[--tool auto\|codex\|claude] [--mcp-profile bridge\|reader\|full] [--dry-run] [-- <args>...]` |
 
-## 常见失败与恢复
+#### 常见错误码与处理
 
-| 情况 | 处理 |
+| 错误码 | 处理方式 |
 | --- | --- |
-| `GIT_AUTHOR_MISSING` | 在 Vault Git 仓库内设置 `user.name`、`user.email`，重试初始化或发布。 |
-| `ADAPTER_UNSUPPORTED`、`FETCH_FAILED` | 查看 `stage` 和 `repair_hints`，核对 URL 或转用 `import`。 |
-| `ASR_UNAVAILABLE`、`ASR_FAILED` | 查看 `partial_artifacts` 和可复用音频。启动 ASR 重试，或用相同 `--source-id` 导入现有转录。 |
-| `MISSING_SEGMENT`、`BROKEN_LINK` | 补齐 `validation.json` 列出的段落和链接，再运行 `validate-digest`。 |
-| `OVER_COMPRESSED` | 按 `repair_hints`（`under_detailed_blocks`、`coarse_blocks`、保留率下限）把过粗时间块拆分为 3–5 分钟小节并补写被过度压缩的正文，再运行 `validate-digest`。 |
-| `UNTRANSLATED_DIGEST` | 外语转录整理稿正文中文占比过低（疑似直接粘贴英文原文）；请将按时间整理的正文忠实翻译并润色为中文后再运行 `validate-digest`。 |
-| `QUOTE_NOT_FOUND` | 从 `repair_hints.closest_lines` 回查逐字引文。证据消失时修订或撤下对应论断。 |
-| `STALE_BASELINE`、`SEAL_MISMATCH` | 核对 `review` 当前版本与 `stale_reasons`。基线变动时重新 prepare、封存并审批。 |
-| `LOCK_TIMEOUT` | 等待该 Vault 的其他写操作完成后重试。 |
-| 发布中断 | 运行 `recover`，检查 `finalized` 和 `rolled_back`。已提交的事务会补齐状态，未提交的事务会回滚。再次给出相同修订和 seal 可取得已发布回执。 |
-| `GIT_DIRTY_CONFLICT` | 查看报错中的路径和事务 ID，保留并检查手动改动，用 `git status` 和 `git diff` 核对现场，再重试恢复。 |
+| `VAULT_NOT_INITIALIZED` | 进入 Vault 目录运行、设置 `TRANSFOLIO_VAULT`、传入 `--vault <path>`，或让 AI 助手帮你初始化 Vault。 |
+| `GIT_AUTHOR_MISSING` | 让 AI 助手自动配置 Vault 提交作者信息（或重新运行 `./install.sh` 引导设置）。 |
+| `ADAPTER_UNSUPPORTED` / `FETCH_FAILED` | 查看 `stage` 和 `repair_hints`，核对链接或改用 `wiki import` 导入本地文件。 |
+| `ASR_UNAVAILABLE` / `ASR_FAILED` | 启动本地 ASR（`wiki asr start`）或用相同 `--source-id` 导入已有转录文本。 |
+| `MISSING_SEGMENT` / `BROKEN_LINK` / `OVER_COMPRESSED` / `UNTRANSLATED_DIGEST` | 让 AI 助手按 `validation.json` / `repair_hints` 补齐缺失段落、拆分过粗时间块或完成翻译后重新校验。 |
+| `QUOTE_NOT_FOUND` | 从 `repair_hints.closest_lines` 回查原文精确措辞；证据消失时修订或撤下对应论断。 |
+| `STALE_BASELINE` / `SEAL_MISMATCH` | 基于最新基线重新 `prepare`、封存并审批新修订。 |
+| `LOCK_TIMEOUT` | 等待当前 Vault 的其他写操作完成后重试。 |
+| `GIT_DIRTY_CONFLICT` | 运行 `wiki recover`（或让 AI 助手检查并恢复 `wiki/` 下误手动编辑的文件）。 |
 
-## 测试、基准与真实试用
+</details>
 
-在本目录运行以下离线验证：
+<details>
+<summary><strong>贡献者指南：离线测试与 Benchmark v1</strong></summary>
+
+运行完整离线单元测试与不可变离线基准测试：
 
 ```bash
 PYTHONPATH=src python3 -m unittest discover -s tests -v
 PYTHONPATH=src python3 benchmarks/v1/evaluate.py --mode reference
 ```
 
-[Benchmark v1](benchmarks/v1/manifest.json) 在临时 Vault 中运行。每次先核验五份公开安全的合成来源 fixture 的 SHA-256，再执行六个任务。评分与门控结果可复现，`evaluated_at` 记录实际执行时间。真实资料与模型试用见[验收手册](docs/acceptance-runbook.md)。
+[Benchmark v1](benchmarks/v1/manifest.json) 会校验五份公开安全合成 fixture 的 SHA-256 完整性并执行六个确定性任务（整理稿覆盖率、逐字封存与虚构引文拦截、Dreaming 漂移分类、只读问答与撤回）。评测模型输出：
 
 ```bash
 PYTHONPATH=src python3 benchmarks/v1/evaluate.py --mode submissions \
   --submissions /path/to/model-outputs --model-id qwen3.5-9b-4bit --out /tmp/scorecard.json
 ```
 
-提交目录平铺各 [task JSON](benchmarks/v1/tasks/) 的 `artifacts` 所列文件，可用 [reference](benchmarks/v1/reference/) 查看格式。成绩单包含基准版本、模型标签、完整性、总分及每个任务的指标、错误码和失败门控；全通过退出 0，fixture 校验或任务失败退出 1，参数或成绩单写入错误退出 2。
+格式详见 [tasks](benchmarks/v1/tasks/)、[reference](benchmarks/v1/reference/) 与 [验收手册](docs/acceptance-runbook.md)。
+
+</details>
+
+---
 
 ## 诚实边界与已知限制
 

@@ -8,12 +8,13 @@ import os
 import plistlib
 import platform
 import re
+import shlex
 import subprocess
 import sys
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Protocol
+from typing import Any, Protocol
 
 from .errors import ErrorCode, WikiError
 from .feed_sync import read_sync_status, parse_time_window
@@ -260,6 +261,118 @@ class MacOSLaunchdScheduler:
         }
 
 
+def _format_systemd_template(spec: ScheduleSpec) -> dict[str, Any]:
+    """Render ready-to-use systemd user .service and .timer units for a ScheduleSpec."""
+    service_name = f"{spec.job_id}.service"
+    timer_name = f"{spec.job_id}.timer"
+    service_path = f"~/.config/systemd/user/{service_name}"
+    timer_path = f"~/.config/systemd/user/{timer_name}"
+    escaped_src = spec.src_dir.replace("\\", "\\\\").replace('"', '\\"')
+    cmd = shlex.join(spec.command_argv())
+
+    service_unit = "\n".join(
+        [
+            "[Unit]",
+            f"Description=TransFolio feed sync ({spec.job_id})",
+            "",
+            "[Service]",
+            "Type=oneshot",
+            f"WorkingDirectory={spec.vault_path}",
+            f'Environment="PYTHONPATH={escaped_src}"',
+            'Environment="PYTHONUTF8=1"',
+            f"ExecStart={cmd}",
+            f"StandardOutput=append:{spec.log_path}",
+            f"StandardError=append:{spec.log_path}",
+        ]
+    )
+    if spec.daily_time:
+        hour, minute = spec.daily_time
+        timer_triggers = [f"OnCalendar=*-*-* {hour:02d}:{minute:02d}:00"]
+    else:
+        timer_triggers = [
+            "OnBootSec=5m",
+            f"OnUnitActiveSec={spec.every_seconds or 21600}s",
+        ]
+    timer_unit = "\n".join(
+        [
+            "[Unit]",
+            f"Description=TransFolio feed sync timer ({spec.job_id})",
+            "",
+            "[Timer]",
+            *timer_triggers,
+            "Persistent=true",
+            "",
+            "[Install]",
+            "WantedBy=timers.target",
+        ]
+    )
+    enable_command = f"systemctl --user daemon-reload && systemctl --user enable --now {timer_name}"
+    snippet = "\n".join(
+        [
+            f"# {service_path}",
+            service_unit,
+            "",
+            f"# {timer_path}",
+            timer_unit,
+            "",
+            "# Enable and start the timer:",
+            enable_command,
+        ]
+    )
+    return {
+        "service_path": service_path,
+        "timer_path": timer_path,
+        "service_unit": service_unit,
+        "timer_unit": timer_unit,
+        "enable_command": enable_command,
+        "snippet": snippet,
+    }
+
+
+def _cron_schedule_expr(spec: ScheduleSpec) -> tuple[str, str | None]:
+    """Convert ScheduleSpec timing into a standard 5-field crontab expression."""
+    if spec.daily_time:
+        hour, minute = spec.daily_time
+        return f"{minute} {hour} * * *", None
+    seconds = spec.every_seconds or 21600
+    if seconds % 86400 == 0:
+        days = seconds // 86400
+        if days == 1:
+            return "0 0 * * *", None
+        if days <= 31:
+            return f"0 0 */{days} * *", None
+        return "0 0 1 * *", f"Interval {days}d exceeds standard cron day step; adjust manually."
+    if seconds % 3600 == 0:
+        hours = seconds // 3600
+        if hours == 1:
+            return "0 * * * *", None
+        if hours < 24 and 24 % hours == 0:
+            return f"0 */{hours} * * *", None
+        if hours < 24:
+            return (
+                f"0 */{hours} * * *",
+                f"Every {hours}h does not divide 24h evenly in cron; runs at multiples of {hours} from 00:00.",
+            )
+        rounded_days = max(1, round(hours / 24))
+        return (
+            f"0 0 */{rounded_days} * *",
+            f"Cron approximates {hours}h as every {rounded_days}d; use systemd timers for exact multi-day intervals.",
+        )
+    minutes = max(5, round(seconds / 60))
+    if minutes < 60 and 60 % minutes == 0:
+        return f"*/{minutes} * * * *", None
+    if minutes < 60:
+        return (
+            f"*/{minutes} * * * *",
+            f"Every {minutes}m does not divide 60m evenly in cron; runs at multiples of {minutes} each hour.",
+        )
+    rounded_hours = max(1, round(minutes / 60))
+    return (
+        f"0 */{rounded_hours} * * *",
+        f"Cron approximates {minutes}m as every {rounded_hours}h; use systemd timers for exact intervals.",
+    )
+
+
 class _UnsupportedScheduler:
     def __init__(self, platform_name):
         self.platform_name = platform_name
@@ -268,23 +381,9 @@ class _UnsupportedScheduler:
         )
 
     def _hint(self, spec):
-        cmd = " ".join(subprocess.list2cmdline([x]) for x in spec.command_argv())
         if self.platform_name == "Linux":
-            service = f"{spec.job_id}.service"
-            timer = f"{spec.job_id}.timer"
-            if spec.daily_time:
-                hour, minute = spec.daily_time
-                trigger = f"OnCalendar=*-*-* {hour:02d}:{minute:02d}:00"
-            else:
-                trigger = f"OnUnitActiveSec={spec.every_seconds or 21600}s"
-            return (
-                f"~/.config/systemd/user/{service}:\n"
-                f"[Service]\nType=oneshot\nWorkingDirectory={spec.vault_path}\nExecStart={cmd}\n\n"
-                f"~/.config/systemd/user/{timer}:\n"
-                f"[Timer]\n{trigger}\nPersistent=true\n\n"
-                "[Install]\nWantedBy=timers.target\n\n"
-                f"systemctl --user daemon-reload && systemctl --user enable --now {timer}"
-            )
+            return _format_systemd_template(spec)["snippet"]
+        cmd = " ".join(subprocess.list2cmdline([x]) for x in spec.command_argv())
         if spec.daily_time:
             hour, minute = spec.daily_time
             schedule = f"/SC DAILY /ST {hour:02d}:{minute:02d}"
@@ -437,6 +536,80 @@ def feed_schedule_status(vault: Vault, *, log_lines=10, artifact_dir=None):
     status = resolve_scheduler().status(vault, artifact_dir=artifact_dir)
     status["sync_status"] = read_sync_status(vault, log_lines=log_lines)
     return status
+
+
+def render_feed_schedule_config(
+    vault: Vault,
+    *,
+    target: str,
+    every=None,
+    at=None,
+    max_items=3,
+    max_asr_minutes=180,
+    asr_name="auto",
+    window=None,
+    include_backfill=False,
+    ac_only=False,
+    prevent_sleep=False,
+    with_digest=False,
+    max_digests=None,
+    digest_backend=None,
+) -> dict[str, Any]:
+    """Render a read-only systemd user unit or crontab schedule configuration without writing files."""
+    if target not in {"systemd", "cron"}:
+        raise WikiError(
+            ErrorCode.INVALID_INPUT,
+            f"Unsupported schedule config target: {target}",
+            repair_hints={"allowed_targets": ["systemd", "cron"]},
+        )
+    spec = _spec(
+        vault,
+        every=every,
+        at=at,
+        max_items=max_items,
+        max_asr_minutes=max_asr_minutes,
+        asr_name=asr_name,
+        window=window,
+        include_backfill=include_backfill,
+        ac_only=ac_only,
+        prevent_sleep=prevent_sleep,
+        with_digest=with_digest,
+        max_digests=max_digests,
+        digest_backend=digest_backend,
+    )
+    if target == "systemd":
+        tpl = _format_systemd_template(spec)
+        return {
+            "target": "systemd",
+            "job_id": spec.job_id,
+            "vault_path": str(spec.vault_path),
+            "service_path": tpl["service_path"],
+            "timer_path": tpl["timer_path"],
+            "service_unit": tpl["service_unit"],
+            "timer_unit": tpl["timer_unit"],
+            "enable_command": tpl["enable_command"],
+            "snippet": tpl["snippet"],
+            "spec": _jsonable_spec(spec),
+        }
+    expr, note = _cron_schedule_expr(spec)
+    env_prefix = f"PYTHONPATH={shlex.quote(spec.src_dir)} PYTHONUTF8=1"
+    cmd_str = shlex.join(spec.command_argv())
+    log_str = shlex.quote(str(spec.log_path))
+    crontab_line = f"{expr} {env_prefix} {cmd_str} >> {log_str} 2>&1"
+    snippet_lines = [f"# TransFolio feed sync ({spec.job_id}) for {spec.vault_path}"]
+    if note:
+        snippet_lines.append(f"# Note: {note}")
+    snippet_lines.append(crontab_line)
+    return {
+        "target": "cron",
+        "job_id": spec.job_id,
+        "vault_path": str(spec.vault_path),
+        "schedule_expression": expr,
+        "crontab_line": crontab_line,
+        "note": note,
+        "snippet": "\n".join(snippet_lines),
+        "spec": _jsonable_spec(spec),
+    }
 
 
 def uninstall_feed_schedule(vault: Vault, *, unload=True, artifact_dir=None):

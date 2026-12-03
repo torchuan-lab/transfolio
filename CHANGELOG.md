@@ -17,9 +17,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Official MCP Registry `server.json` manifest and README `mcp-name` ownership marker.
 - PyPI Trusted Publishing and GitHub Release workflow, plus GitHub Pages deployment for `docs/index.html`.
 - Offline packaging metadata synchronization tests.
+- Dual managed CLI shims (`wiki` and `transfolio`) in `~/.local/bin/` with graceful fallback when a non-managed `wiki` command already exists.
+- Git-ignored Vault welcome guide (`START_HERE.md`) on `wiki init` with folder map and `wiki/` Git-guardrail recovery instructions.
+- Human-readable CLI output mode (`--human`, supporting both `wiki --human <cmd>` and `wiki <cmd> --human`) across inspection and workflow commands while preserving default JSON envelopes.
+- Real-time `stderr` stage progress for `wiki capture` and `wiki asr setup/start/restart` (silenceable via `TRANSFOLIO_QUIET=1`).
+- Upward parent-directory Vault discovery in `resolve_vault_path()` (allowing CLI commands from nested Vault subdirectories) and automatic `--vault` binding during MCP registration in `./install.sh`.
+- Offline, read-only active Vault ASR diagnostics in `wiki doctor` (local loopback port probing and remote `api_key_env` presence checks without exposing secrets), plus first-run ASR model download size and `HF_ENDPOINT` mirror hints.
+- Read-only `wiki feed schedule print-config <systemd|cron>` command rendering copy-ready Linux/WSL systemd user units (with `PYTHONPATH` and `PYTHONUTF8=1`) and crontab entries.
 
 ### Changed
 - Standardized `install.sh` status messages to English for cross-locale CLI compatibility.
+- Streamlined `./install.sh` onboarding summary (PATH quick-fix, `TRANSFOLIO_VAULT`, `wiki agent` / `wiki demo --human` / `wiki asr setup` paths), `wiki demo` `try_commands`, `skills/capture/SKILL.md`, and bilingual READMEs (MCP profile comparison table, local vs `--uvx` config examples, and WSL note).
 
 ## [0.1.0] - 2026-12-02
 

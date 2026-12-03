@@ -33,9 +33,14 @@ def resolve_vault_path(cli_vault: str | Path | None = None, *, cwd: Path | None 
         if value:
             return Path(value).expanduser()
     base = (cwd or Path.cwd()).expanduser()
-    return base if (base / STATE_DIRNAME / CONFIG_FILENAME).is_file() else base / "vault"
+    search_base = base.resolve()
+    for candidate in (search_base, *search_base.parents):
+        if (candidate / STATE_DIRNAME / CONFIG_FILENAME).is_file():
+            return candidate
+    return base / "vault"
 
 DEFAULT_GITIGNORE = """# Knowledge Wiki: Git tracks only formal wiki pages, index, and published topic relations.
+START_HERE.md
 sources/
 library/
 reviews/
@@ -46,6 +51,50 @@ reviews/
 .knowledge-wiki/vault.lock
 .obsidian/
 .DS_Store
+"""
+
+START_HERE_MD = """---
+title: Start Here — TransFolio Vault Guide
+type: vault-guide
+---
+
+# Welcome to Your TransFolio Vault
+
+Start browsing published knowledge from [[wiki/_index|Published Wiki Index]].
+
+## Folder Map / 目录说明
+
+| Folder | Role / 用途 |
+| --- | --- |
+| `sources/` | Content-addressed primary evidence (`evidence.md` with line numbers & timestamps) / 原始证据快照 |
+| `library/` | Reading manuscripts (`digest.md`) & validation reports / 整理稿与校验报告 |
+| `reviews/` | Pending review cards, diffs, and verbatim citations / 待审提案与差异卡片 |
+| `wiki/` | Git-tracked published topic pages & `_index.md` / 已发布的正式主题页 |
+
+## Important Guardrail / 重要提示
+
+> [!WARNING]
+> `wiki/` and `.knowledge-wiki/topics/` are managed by Git-atomic transactions.
+> **Do not edit files inside `wiki/` directly in Obsidian** — direct edits will cause `GIT_DIRTY_CONFLICT` during publish or Dreaming.
+> Instead, use the `prepare` / `amend` / `seal` / `publish` workflow (or ask your AI Agent to revise the proposal).
+
+If you accidentally edited a file inside `wiki/`, inspect or restore it from a terminal in this Vault:
+
+```bash
+git status -- wiki .knowledge-wiki/topics
+git diff -- wiki
+git checkout -- wiki .knowledge-wiki/topics
+```
+
+## Quick Commands / 常用命令
+
+```bash
+wiki status       # Read-only overview of sources, topics, and pending proposals
+wiki proposals    # List pending review proposals
+wiki topics       # List published topics from Git HEAD
+```
+
+_This guide (`START_HERE.md`) is Git-ignored — feel free to customize or delete it anytime._
 """
 
 INITIAL_INDEX_MD = """---
@@ -171,7 +220,15 @@ def check_formal_tree_clean(vault: Vault) -> None:
         raise WikiError(
             ErrorCode.GIT_DIRTY_CONFLICT,
             "Formal wiki paths contain uncommitted changes.",
-            repair_hints={"changes": changes},
+            repair_hints={
+                "changes": changes,
+                "action": "Formal wiki/ files are Git-managed and should not be edited directly in Obsidian. Inspect local edits with git diff, or discard accidental edits before retrying.",
+                "example_commands": [
+                    f'git -C "{vault.root}" status -- wiki .knowledge-wiki/topics',
+                    f'git -C "{vault.root}" diff -- wiki',
+                    f'git -C "{vault.root}" checkout -- wiki .knowledge-wiki/topics',
+                ],
+            },
         )
 
 
@@ -315,7 +372,11 @@ def load_vault(vault_path: Path) -> Vault:
         raise WikiError(
             ErrorCode.VAULT_NOT_INITIALIZED,
             f"Vault is not initialized at {root}",
-            repair_hints={"command": f'wiki init "{root}"'},
+            repair_hints={
+                "command": f'wiki init "{root}"',
+                "resolution_order": "--vault > TRANSFOLIO_VAULT > KW_VAULT > current/parent Vault > ./vault",
+                "hint": "Pass --vault <path>, set export TRANSFOLIO_VAULT=<path>, or run from inside an initialized Vault directory.",
+            },
         )
     try:
         config = json.loads(config_path.read_text(encoding="utf-8"))
@@ -392,6 +453,7 @@ def init_vault(vault_path: Path, *, attachments_dir: Path | None = None) -> dict
 
     now = utc_now_iso()
     atomic_write_text(root / ".gitignore", DEFAULT_GITIGNORE)
+    atomic_write_text(root / "START_HERE.md", START_HERE_MD)
     atomic_write_text(vault.wiki_dir / "_index.md", INITIAL_INDEX_MD.format(updated=now[:10]))
     atomic_write_json(
         vault.config_path,
@@ -413,6 +475,7 @@ def init_vault(vault_path: Path, *, attachments_dir: Path | None = None) -> dict
         "git_head": head,
         "git_author": {"name": author_name, "email": author_email},
         "index_path": "wiki/_index.md",
+        "start_here_path": "START_HERE.md",
         "obsidian_open_path": str(root),
         "prerequisites": {
             "git": True,
