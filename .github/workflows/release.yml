@@ -21,24 +21,16 @@ jobs:
         run: |
           git config --global user.name "TransFolio CI"
           git config --global user.email "ci@transfolio.local"
-      - name: Verify version sync
+      - name: Verify release metadata and version sync
         env:
           REF_TYPE: ${{ github.ref_type }}
           REF_NAME: ${{ github.ref_name }}
-          PYTHONPATH: src
         run: |
-          python3 - <<'PY'
-          import json
-          import pathlib
-          import tomllib
-          from knowledge_wiki import __version__
-
-          project_version = tomllib.loads(pathlib.Path("pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
-          manifest = json.loads(pathlib.Path("server.json").read_text(encoding="utf-8"))
-          assert project_version == __version__ == manifest["version"] == manifest["packages"][0]["version"]
-          if __import__("os").environ["REF_TYPE"] == "tag":
-              assert __import__("os").environ["REF_NAME"] == "v" + project_version
-          PY
+          if [ "${REF_TYPE}" = "tag" ]; then
+            python3 scripts/check_release_metadata.py --tag "${REF_NAME}"
+          else
+            python3 scripts/check_release_metadata.py
+          fi
       - name: Run unit tests
         run: PYTHONPATH=src python3 -m unittest discover -s tests -q
       - name: Run benchmark gate
