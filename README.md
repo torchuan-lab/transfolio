@@ -54,7 +54,27 @@ Common flags and commands:
 - `wiki status` / `wiki proposals` — read-only overview of captured sources, published topics, and pending proposals;
 - `wiki mcp` — zero-dependency stdio MCP server exposing `wiki_capture`, `wiki_import`, `wiki_read_evidence`, `wiki_validate_digest`, `wiki_sources`, `wiki_topics`, `wiki_search`, `wiki_show`, `wiki_prepare`, `wiki_review`, `wiki_proposals`, `wiki_status`, `wiki_recover`, and more.
 
-Once installed, Vault resolution automatically checks `--vault` > `KW_VAULT` > current directory (if a Vault root) > `./vault`:
+### 30-Second Demo
+
+```bash
+wiki demo
+wiki --vault ./transfolio-demo-vault topics
+wiki --vault ./transfolio-demo-vault show local-inference
+```
+
+The demo creates synthetic public-safe evidence, publishes one topic, validates a transcript digest, and leaves a Dreaming proposal pending for review. TransFolio's primary workflow is the CLI plus bundled Skills; MCP is a thin, profiled bridge (`bridge`, `reader`, or `full`) with read-only Resources and Prompts. Vault resolution is `--vault` > `TRANSFOLIO_VAULT` > `KW_VAULT` > current Vault root > `./vault`.
+
+Generate ready-to-paste client configurations with `wiki mcp --print-config <claude-desktop|cursor|windsurf|codex|claude-code>`; add `--uvx` for the published package command. Examples:
+
+```bash
+wiki mcp --print-config claude-desktop --uvx
+wiki mcp --print-config cursor --uvx
+wiki mcp --print-config windsurf --uvx
+wiki mcp --print-config codex --uvx
+wiki mcp --print-config claude-code --uvx
+```
+
+Once installed, Vault resolution automatically checks `--vault` > `TRANSFOLIO_VAULT` > `KW_VAULT` > current directory (if a Vault root) > `./vault`:
 
 ```bash
 wiki init           # initializes ./vault by default
@@ -271,8 +291,9 @@ All commands output structured JSON (`ok`, `data`, `error_code`, `repair_hints`)
 | `revert` | `<commit> [--reason <text>]` |
 | `recover` | Finalize or roll back an interrupted publish transaction |
 | `topics` / `search` / `show` | Read-only queries over published Git HEAD knowledge |
-| `mcp` | Run local stdio MCP server |
-| `agent` | `[--tool auto\|codex\|claude] [--dry-run] [-- <args>...]` |
+| `mcp` | Run local stdio MCP server; `--profile bridge\|reader\|full`, `--print-config <client>`, `--uvx` |
+| `demo` | `[path] [--force]` — create a synthetic demo Vault |
+| `agent` | `[--tool auto\|codex\|claude] [--mcp-profile bridge\|reader\|full] [--dry-run] [-- <args>...]` |
 
 ## Common Errors & Recovery
 

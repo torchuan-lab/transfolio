@@ -24,14 +24,109 @@ from knowledge_wiki.installer import (
     register_mcp_servers,
     run_doctor,
     unregister_mcp_servers,
+    render_mcp_client_config,
 )
 from knowledge_wiki.mcp_server import KnowledgeWikiMcpServer, serve_stdio
 from knowledge_wiki.proposals import create_revert_proposal, list_proposals, prepare_ingest, review_proposal, seal_proposal
 from knowledge_wiki.publish import publish_proposal
 from knowledge_wiki.query import vault_status
-from knowledge_wiki.vault import init_vault, load_vault
+from knowledge_wiki.vault import init_vault, load_vault, resolve_vault_path, run_git
+from knowledge_wiki.mcp_server import MCP_PROFILES
 
 PKG_ROOT = Path(__file__).resolve().parents[1]
+
+
+class TestMcpProfilesAndExtensions(unittest.TestCase):
+    def test_vault_env_precedence_and_client_config_hints(self):
+        old_transfolio = os.environ.pop("TRANSFOLIO_VAULT", None)
+        old_kw = os.environ.pop("KW_VAULT", None)
+        try:
+            os.environ["TRANSFOLIO_VAULT"] = "/tmp/transfolio-vault"
+            os.environ["KW_VAULT"] = "/tmp/kw-vault"
+            self.assertEqual(resolve_vault_path(), Path("/tmp/transfolio-vault"))
+            os.environ.pop("TRANSFOLIO_VAULT")
+            self.assertEqual(resolve_vault_path(), Path("/tmp/kw-vault"))
+        finally:
+            os.environ.pop("TRANSFOLIO_VAULT", None)
+            os.environ.pop("KW_VAULT", None)
+            if old_transfolio is not None:
+                os.environ["TRANSFOLIO_VAULT"] = old_transfolio
+            if old_kw is not None:
+                os.environ["KW_VAULT"] = old_kw
+        desktop = render_mcp_client_config("claude-desktop")["config_path_hint"]
+        cursor = render_mcp_client_config("cursor")["config_path_hint"]
+        self.assertNotEqual(desktop, cursor)
+
+    def test_read_only_resources_and_prompts_with_published_index(self):
+        from knowledge_wiki.demo import create_demo_vault
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / "demo"
+            create_demo_vault(root)
+            server = KnowledgeWikiMcpServer(default_vault=root, profile="reader")
+            head_before = run_git(root, ["rev-parse", "HEAD"]).stdout.strip()
+            state_before = run_git(root, ["status", "--porcelain", "--untracked-files=all"]).stdout
+            index = server.handle_message({"id": 1, "method": "resources/read", "params": {"uri": "transfolio://index"}})
+            self.assertIn("Local Inference Quantization", index["result"]["contents"][0]["text"])
+            prompt = server.handle_message({"id": 2, "method": "prompts/get", "params": {"name": "transfolio_qa", "arguments": {"question": "What was measured?"}}})
+            self.assertIn("What was measured?", prompt["result"]["messages"][0]["content"]["text"])
+            self.assertEqual(run_git(root, ["rev-parse", "HEAD"]).stdout.strip(), head_before)
+            self.assertEqual(run_git(root, ["status", "--porcelain", "--untracked-files=all"]).stdout, state_before)
+
+    def test_prompts_get_rejects_blank_required_arguments(self):
+        server = KnowledgeWikiMcpServer()
+        for value in ("", "   ", "\t\n"):
+            response = server.handle_message({"id": 1, "method": "prompts/get", "params": {"name": "transfolio_qa", "arguments": {"question": value}}})
+            self.assertEqual(response["error"]["code"], -32602)
+
+    def test_profiles_capabilities_resources_and_prompts(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / "vault"
+            expected = {"bridge": 6, "reader": 7, "full": 24}
+            schemas = {}
+            for profile, count in expected.items():
+                server = KnowledgeWikiMcpServer(default_vault=root, profile=profile)
+                listed = server.handle_message({"id": 1, "method": "tools/list"})["result"]["tools"]
+                self.assertEqual(len(listed), count)
+                schemas[profile] = len(json.dumps(listed))
+            self.assertLess(schemas["bridge"], schemas["full"] / 2)
+            self.assertLess(schemas["reader"], schemas["full"] / 2)
+            server = KnowledgeWikiMcpServer(default_vault=root, profile="reader")
+            error = server.call_tool("wiki_prepare", {})
+            payload = json.loads(error["content"][0]["text"])
+            self.assertTrue(error["isError"])
+            self.assertEqual(payload["error_code"], ErrorCode.INVALID_INPUT)
+            self.assertIn("repair_hints", payload)
+            caps = server.handle_message({"id": 2, "method": "initialize", "params": {}})["result"]["capabilities"]
+            self.assertEqual(set(caps), {"tools", "resources", "prompts"})
+            resources = server.handle_message({"id": 3, "method": "resources/list"})["result"]["resources"]
+            self.assertEqual(len(resources), 2)
+            self.assertEqual(server.handle_message({"id": 4, "method": "resources/read", "params": {"uri": "transfolio://status"}})["result"]["contents"][0]["mimeType"], "application/json")
+            self.assertEqual(server.handle_message({"id": 5, "method": "resources/read", "params": {"uri": "bad"}})["error"]["code"], -32602)
+            prompts = server.handle_message({"id": 6, "method": "prompts/list"})["result"]["prompts"]
+            self.assertEqual({p["name"] for p in prompts}, {"transfolio_qa", "transfolio_capture", "transfolio_dream_check"})
+            self.assertIn("published", server.handle_message({"id": 7, "method": "prompts/get", "params": {"name": "transfolio_qa", "arguments": {"question": "q"}}})["result"]["messages"][0]["content"]["text"])
+            self.assertEqual(server.handle_message({"id": 8, "method": "prompts/get", "params": {"name": "transfolio_qa"}})["error"]["code"], -32602)
+
+    def test_print_config_cli_profiles(self):
+        for client, expected in (("claude-desktop", "reader"), ("codex", "bridge")):
+            proc = subprocess.run([sys.executable, "-m", "knowledge_wiki", "mcp", "--print-config", client, *( ["--uvx"] if client == "claude-desktop" else [])], cwd=PKG_ROOT, env={**os.environ, "PYTHONPATH": str(PKG_ROOT / "src")}, capture_output=True, text=True, timeout=20)
+            self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
+            data = json.loads(proc.stdout)["data"]
+            self.assertEqual(data["profile"], expected)
+
+    def test_installer_rejects_invalid_mcp_profile(self):
+        with self.assertRaises(WikiError) as register_error:
+            register_mcp_servers([], mcp_profile="invalid")
+        self.assertEqual(register_error.exception.error_code, ErrorCode.INVALID_INPUT)
+        with tempfile.TemporaryDirectory() as td:
+            vault = Path(td) / "vault"
+            vault.mkdir()
+            (vault / ".knowledge-wiki").mkdir()
+            (vault / ".knowledge-wiki" / "config.json").write_text("{}", encoding="utf-8")
+            with self.assertRaises(WikiError) as launch_error:
+                build_agent_launch_plan(vault_path=vault, mcp_profile="invalid")
+            self.assertEqual(launch_error.exception.error_code, ErrorCode.INVALID_INPUT)
 SAMPLE_ABS_HTML = """<!doctype html>
 <html><head>
 <meta name="citation_title" content="Local MCP Capture Paper" />
@@ -366,7 +461,11 @@ class TestMcpAndNetworkDiagnostics(unittest.TestCase):
                 self.assertEqual(codex_plan["tool"], "codex")
                 self.assertEqual(codex_plan["mcp_command"][0], str(Path(shim["path"]).resolve()))
                 self.assertIn("--vault", codex_plan["mcp_command"])
-                self.assertEqual(codex_plan["mcp_command"][-1], "mcp")
+                self.assertIn("--profile", codex_plan["mcp_command"])
+                self.assertIn("bridge", codex_plan["mcp_command"])
+                self.assertIn("TRANSFOLIO_VAULT", codex_plan["env_overrides"])
+                self.assertIn("KW_VAULT", codex_plan["env_overrides"])
+                self.assertIn("mcp", codex_plan["mcp_command"])
                 self.assertEqual(codex_plan["env_overrides"]["KW_VAULT"], str(vault_dir.resolve()))
 
                 claude_plan = build_agent_launch_plan(

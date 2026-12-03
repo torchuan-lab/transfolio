@@ -148,9 +148,8 @@ def _is_managed_mcp_entry(entry: dict[str, Any] | None) -> bool:
     cmd = str(entry.get("command") or "")
     args = entry.get("args")
     args_list = [str(a) for a in args] if isinstance(args, list) else []
-    if "mcp" not in args_list:
-        return False
-    return Path(cmd).name == "wiki" or "knowledge_wiki" in " ".join(args_list)
+    joined = " ".join(args_list)
+    return "mcp" in args_list and (Path(cmd).name in {"wiki", "transfolio"} or (Path(cmd).name.startswith("python") and "knowledge_wiki" in joined))
 
 
 def _agent_cli_env(home: Path) -> dict[str, str]:
@@ -194,8 +193,12 @@ def register_mcp_servers(
     wiki_bin: Path | None = None,
     python_exe: str | None = None,
     src_dir: Path | None = None,
+    mcp_profile: str = "bridge",
 ) -> dict[str, Any]:
     """Register the local `wiki mcp` stdio server with selected Agent CLIs (Codex / Claude Code)."""
+    from .mcp_server import MCP_PROFILES
+    if mcp_profile not in MCP_PROFILES:
+        raise WikiError(ErrorCode.INVALID_INPUT, f"Unknown MCP profile: {mcp_profile}", repair_hints={"allowed_profiles": ["bridge", "reader", "full"]})
     home = (home_dir or Path.home()).expanduser().resolve()
     resolved_src = (src_dir or (package_root() / "src")).resolve()
     resolved_py = python_exe or sys.executable
@@ -207,6 +210,7 @@ def register_mcp_servers(
     else:
         mcp_cmd = [resolved_py, "-m", "knowledge_wiki", "mcp"]
         extra_env_args = ["--env", f"PYTHONPATH={resolved_src}"]
+    mcp_cmd.extend(["--profile", mcp_profile])
 
     registered: list[str] = []
     skipped: list[dict[str, str]] = []
@@ -315,11 +319,12 @@ def unregister_mcp_servers(*, home_dir: Path | None = None) -> dict[str, Any]:
 def _resolve_self_wiki_mcp_command(
     *,
     home: Path,
-    vault_path: Path,
+    vault_path: Path | None = None,
     bin_dir: Path | None = None,
     argv0: str | None = None,
+    mcp_profile: str | None = None,
 ) -> tuple[list[str], dict[str, str]]:
-    """Resolve the cleanest self-contained command to run `wiki --vault <vault> mcp`."""
+    """Resolve the cleanest self-contained command to run the local MCP server."""
     candidates: list[Path] = []
     env_bin = os.environ.get("KW_WIKI_BIN", "").strip()
     if env_bin:
@@ -336,10 +341,47 @@ def _resolve_self_wiki_mcp_command(
         candidates.append(shim.resolve())
 
     if candidates:
-        return [str(candidates[0]), "--vault", str(vault_path), "mcp"], {}
+        return [str(candidates[0]), *( ["--vault", str(vault_path)] if vault_path else []), "mcp", *( ["--profile", mcp_profile] if mcp_profile else [])], {}
 
     src_dir = (package_root() / "src").resolve()
-    return [sys.executable, "-m", "knowledge_wiki", "--vault", str(vault_path), "mcp"], {"PYTHONPATH": str(src_dir)}
+    return [sys.executable, "-m", "knowledge_wiki", *( ["--vault", str(vault_path)] if vault_path else []), "mcp", *( ["--profile", mcp_profile] if mcp_profile else [])], {"PYTHONPATH": str(src_dir)}
+
+
+def render_mcp_client_config(
+    client: str, *, profile: str | None = None, vault_path: Path | None = None,
+    use_uvx: bool = False, home_dir: Path | None = None, bin_dir: Path | None = None,
+    argv0: str | None = None,
+) -> dict[str, Any]:
+    """Render a paste-ready, read-only MCP client configuration snippet."""
+    from .mcp_server import MCP_PROFILES
+    clients = {"claude-desktop", "cursor", "windsurf", "codex", "claude-code"}
+    if client not in clients:
+        raise WikiError(ErrorCode.INVALID_INPUT, f"Unsupported MCP client: {client}", repair_hints={"allowed_clients": sorted(clients)})
+    chosen = profile or ("bridge" if client in {"codex", "claude-code"} else "reader")
+    if chosen not in MCP_PROFILES:
+        raise WikiError(ErrorCode.INVALID_INPUT, f"Unknown MCP profile: {chosen}", repair_hints={"allowed_profiles": ["bridge", "reader", "full"]})
+    resolved = vault_path.expanduser().resolve() if vault_path is not None else None
+    if use_uvx:
+        command, args, env = "uvx", ["transfolio", *( ["--vault", str(resolved)] if resolved else []), "mcp", "--profile", chosen], {}
+    else:
+        cmd, env = _resolve_self_wiki_mcp_command(home=(home_dir or Path.home()), vault_path=resolved, bin_dir=bin_dir, argv0=argv0, mcp_profile=chosen)
+        command, args = cmd[0], cmd[1:]
+    spec = {"command": command, "args": args, **({"env": env} if env else {})}
+    server_name = "transfolio"
+    config_hints = {
+        "claude-desktop": "~/Library/Application Support/Claude/claude_desktop_config.json (macOS) or %APPDATA%/Claude/claude_desktop_config.json (Windows)",
+        "cursor": ".cursor/mcp.json (project) or ~/.cursor/mcp.json (global)",
+        "windsurf": "~/.codeium/windsurf/mcp_config.json",
+        "codex": "~/.codex/config.toml",
+        "claude-code": "~/.claude.json (or `claude mcp add`)",
+    }
+    if client == "codex":
+        snippet = f'[mcp_servers.{server_name}]\ncommand = {json.dumps(command)}\nargs = {json.dumps(args)}' + (f'\n[mcp_servers.{server_name}.env]\n' + "\n".join(f'{k} = {json.dumps(v)}' for k, v in env.items()) if env else "")
+        fmt = "toml"
+    else:
+        snippet = json.dumps({"mcpServers": {server_name: spec}}, ensure_ascii=False, indent=2)
+        fmt = "json"
+    return {"client": client, "profile": chosen, "format": fmt, "config_path_hint": config_hints[client], "server_name": server_name, "command": command, "args": args, "env": env, "snippet": snippet}
 
 
 def build_agent_launch_plan(
@@ -352,8 +394,12 @@ def build_agent_launch_plan(
     bin_dir: Path | None = None,
     argv0: str | None = None,
     which_fn: Callable[[str], str | None] = shutil.which,
+    mcp_profile: str = "bridge",
 ) -> dict[str, Any]:
     """Build a zero-friction launch command for Codex or Claude Code with local MCP pre-mounted."""
+    from .mcp_server import MCP_PROFILES
+    if mcp_profile not in MCP_PROFILES:
+        raise WikiError(ErrorCode.INVALID_INPUT, f"Unknown MCP profile: {mcp_profile}", repair_hints={"allowed_profiles": ["bridge", "reader", "full"]})
     resolved_vault = vault_path.expanduser().resolve()
     if not (resolved_vault / ".knowledge-wiki" / "config.json").is_file():
         raise WikiError(
@@ -404,6 +450,7 @@ def build_agent_launch_plan(
         vault_path=resolved_vault,
         bin_dir=bin_dir,
         argv0=argv0,
+        mcp_profile=mcp_profile,
     )
 
     if selected_tool == "codex":
@@ -433,7 +480,7 @@ def build_agent_launch_plan(
         "vault_path": str(resolved_vault),
         "mcp_command": mcp_cmd,
         "mcp_env": mcp_env,
-        "env_overrides": {"KW_VAULT": str(resolved_vault)},
+        "env_overrides": {"TRANSFOLIO_VAULT": str(resolved_vault), "KW_VAULT": str(resolved_vault)},
         "argv": argv,
     }
 
@@ -447,6 +494,7 @@ def launch_agent(
     home_dir: Path | None = None,
     bin_dir: Path | None = None,
     argv0: str | None = None,
+    mcp_profile: str = "bridge",
 ) -> int:
     """Launch Codex or Claude Code interactively with local Knowledge Wiki MCP pre-mounted."""
     plan = build_agent_launch_plan(
@@ -457,6 +505,7 @@ def launch_agent(
         home_dir=home_dir,
         bin_dir=bin_dir,
         argv0=argv0,
+        mcp_profile=mcp_profile,
     )
     env = dict(os.environ)
     env.update(plan["env_overrides"])

@@ -34,7 +34,7 @@ from .auto_digest import read_auto_digest_config, configure_auto_digest
 from .proposals import list_proposals, prepare_ingest, review_proposal
 from .query import list_topics, search_wiki, show_topic, vault_status
 from .transactions import recover_vault
-from .vault import load_vault
+from .vault import load_vault, resolve_vault_path
 
 DEFAULT_PROTOCOL_VERSION = "2024-11-05"
 
@@ -586,6 +586,30 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     }
 ]
 
+MCP_PROFILES: dict[str, tuple[str, ...]] = {
+    "bridge": ("wiki_capture", "wiki_list_episodes", "wiki_feed_add", "wiki_feed_check", "wiki_feed_sync", "wiki_asr_status"),
+    "reader": ("wiki_topics", "wiki_search", "wiki_show", "wiki_read_evidence", "wiki_sources", "wiki_status", "wiki_capture"),
+    "full": tuple(item["name"] for item in TOOL_DEFINITIONS),
+}
+
+RESOURCE_DEFINITIONS: list[dict[str, str]] = [
+    {"uri": "transfolio://index", "name": "Published Wiki Index", "mimeType": "text/markdown"},
+    {"uri": "transfolio://status", "name": "Vault Status Summary", "mimeType": "application/json"},
+]
+
+PROMPT_DEFINITIONS: dict[str, dict[str, Any]] = {
+    "transfolio_qa": {"name": "transfolio_qa", "description": "Answer from published, verified wiki evidence only.", "arguments": [{"name": "question", "required": True}]},
+    "transfolio_capture": {"name": "transfolio_capture", "description": "Capture a source and draft a faithful, validated digest.", "arguments": [{"name": "url", "required": True}]},
+    "transfolio_dream_check": {"name": "transfolio_dream_check", "description": "Recheck topic drift and prepare a human-reviewed revision.", "arguments": [{"name": "topic", "required": True}]},
+}
+
+
+def get_profile_tool_definitions(profile: str) -> list[dict[str, Any]]:
+    if profile not in MCP_PROFILES:
+        raise WikiError(ErrorCode.INVALID_INPUT, f"Unknown MCP profile: {profile}", repair_hints={"allowed_profiles": ["bridge", "reader", "full"]})
+    allowed = set(MCP_PROFILES[profile])
+    return [item for item in TOOL_DEFINITIONS if item["name"] in allowed]
+
 
 class KnowledgeWikiMcpServer:
     """Pure-stdlib JSON-RPC 2.0 MCP server for Knowledge Wiki."""
@@ -595,28 +619,28 @@ class KnowledgeWikiMcpServer:
         *,
         default_vault: Path | None = None,
         fetcher: HttpFetcher | None = None,
+        profile: str = "full",
     ) -> None:
+        get_profile_tool_definitions(profile)
         self.default_vault = default_vault
         self.fetcher = fetcher
+        self.profile = profile
+        self._allowed_tools = set(MCP_PROFILES[profile])
 
     def _resolve_vault(self, vault_arg: str | None) -> Path:
         if vault_arg and str(vault_arg).strip():
-            return Path(str(vault_arg).strip())
+            return resolve_vault_path(str(vault_arg).strip())
         if self.default_vault is not None:
-            return self.default_vault
-        env_vault = os.environ.get("KW_VAULT", "").strip()
-        if env_vault:
-            return Path(env_vault)
-        cwd = Path.cwd()
-        if (cwd / ".knowledge-wiki" / "config.json").is_file():
-            return cwd
-        return cwd / "vault"
+            return resolve_vault_path(self.default_vault)
+        return resolve_vault_path()
 
     def call_tool(self, name: str, arguments: dict[str, Any] | None) -> dict[str, Any]:
         """Dispatch a tool call and return an MCP CallToolResult payload."""
         args = arguments if isinstance(arguments, dict) else {}
         cmd_label = name.removeprefix("wiki_").replace("_", "-")
         try:
+            if name in {item["name"] for item in TOOL_DEFINITIONS} and name not in self._allowed_tools:
+                raise WikiError(ErrorCode.INVALID_INPUT, f"Tool '{name}' is not enabled by the '{self.profile}' MCP profile.", repair_hints={"active_profile": self.profile, "enable_with_profile": "full", "cli_alternative": f"wiki {cmd_label}"})
             vault = load_vault(self._resolve_vault(args.get("vault")))
 
             if name == "wiki_capture":
@@ -913,6 +937,8 @@ class KnowledgeWikiMcpServer:
                     "protocolVersion": proto,
                     "capabilities": {
                         "tools": {"listChanged": False},
+                        "resources": {"subscribe": False, "listChanged": False},
+                        "prompts": {"listChanged": False},
                     },
                     "serverInfo": {
                         "name": "knowledge-wiki",
@@ -925,7 +951,7 @@ class KnowledgeWikiMcpServer:
             return {"jsonrpc": "2.0", "id": msg_id, "result": {}}
 
         if method == "tools/list":
-            return {"jsonrpc": "2.0", "id": msg_id, "result": {"tools": TOOL_DEFINITIONS}}
+            return {"jsonrpc": "2.0", "id": msg_id, "result": {"tools": get_profile_tool_definitions(self.profile)}}
 
         if method == "tools/call":
             tool_name = params.get("name")
@@ -938,9 +964,42 @@ class KnowledgeWikiMcpServer:
             result = self.call_tool(tool_name, params.get("arguments"))
             return {"jsonrpc": "2.0", "id": msg_id, "result": result}
 
-        if method in ("resources/list", "prompts/list"):
-            key = "resources" if method == "resources/list" else "prompts"
-            return {"jsonrpc": "2.0", "id": msg_id, "result": {key: []}}
+        if method == "resources/list":
+            return {"jsonrpc": "2.0", "id": msg_id, "result": {"resources": RESOURCE_DEFINITIONS}}
+        if method == "resources/read":
+            uri = params.get("uri")
+            if uri not in ("transfolio://index", "transfolio://status"):
+                return {"jsonrpc": "2.0", "id": msg_id, "error": {"code": -32602, "message": "Unknown resource URI"}}
+            path = self._resolve_vault(None)
+            try:
+                vault = load_vault(path)
+                if uri == "transfolio://index":
+                    from .vault import run_git
+                    proc = run_git(vault.root, ["show", "HEAD:wiki/_index.md"], check=False)
+                    body = proc.stdout if proc.returncode == 0 else "# Published Wiki Index\n\nNo published index is available yet.\n"
+                    mime = "text/markdown"
+                else:
+                    body = json.dumps(vault_status(vault), ensure_ascii=False, indent=2)
+                    mime = "application/json"
+            except WikiError:
+                body = ("# Published Wiki Index\n\nVault is not initialized; no published index is available.\n" if uri.endswith("index") else json.dumps({"initialized": False, "vault_path": str(path)}, indent=2))
+                mime = "text/markdown" if uri.endswith("index") else "application/json"
+            return {"jsonrpc": "2.0", "id": msg_id, "result": {"contents": [{"uri": uri, "mimeType": mime, "text": body}]}}
+        if method == "prompts/list":
+            return {"jsonrpc": "2.0", "id": msg_id, "result": {"prompts": list(PROMPT_DEFINITIONS.values())}}
+        if method == "prompts/get":
+            name = params.get("name")
+            prompt = PROMPT_DEFINITIONS.get(name)
+            args = params.get("arguments") if isinstance(params.get("arguments"), dict) else {}
+            required = {"transfolio_qa": "question", "transfolio_capture": "url", "transfolio_dream_check": "topic"}.get(name)
+            if prompt is None or required not in args or not str(args.get(required) or "").strip():
+                return {"jsonrpc": "2.0", "id": msg_id, "error": {"code": -32602, "message": "Unknown prompt or missing required argument"}}
+            content = {
+                "transfolio_qa": f"Answer this question using only published topics: {args[required]}. Use wiki_topics, wiki_search, wiki_show, and wiki_read_evidence; cite verified lines/timestamps, never mix unapproved drafts, and state gaps explicitly.",
+                "transfolio_capture": f"Capture {args[required]} with wiki_capture, then draft a faithful chunked digest and run validate-digest.",
+                "transfolio_dream_check": f"Run wiki prepare {args[required]} --dream; inspect source_diagnostics and citation_diagnostics, then stop for human approval before publish.",
+            }[name]
+            return {"jsonrpc": "2.0", "id": msg_id, "result": {"description": prompt["description"], "messages": [{"role": "user", "content": {"type": "text", "text": content}}]}}
 
         return {
             "jsonrpc": "2.0",
@@ -988,11 +1047,12 @@ def serve_stdio(
     in_stream: BinaryIO | None = None,
     out_stream: BinaryIO | None = None,
     fetcher: HttpFetcher | None = None,
+    profile: str = "full",
 ) -> int:
     """Run the MCP stdio loop until EOF."""
     reader = in_stream or sys.stdin.buffer
     writer = out_stream or sys.stdout.buffer
-    server = KnowledgeWikiMcpServer(default_vault=default_vault, fetcher=fetcher)
+    server = KnowledgeWikiMcpServer(default_vault=default_vault, fetcher=fetcher, profile=profile)
 
     while True:
         try:

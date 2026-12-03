@@ -23,6 +23,18 @@ CONFIG_FILENAME = "config.json"
 LOCK_FILENAME = "vault.lock"
 FORMAL_PATHS = ("wiki/", ".knowledge-wiki/topics/")
 
+
+def resolve_vault_path(cli_vault: str | Path | None = None, *, cwd: Path | None = None) -> Path:
+    """Resolve the active Vault from CLI, environment, or conventional locations."""
+    if cli_vault and str(cli_vault).strip():
+        return Path(cli_vault).expanduser()
+    for key in ("TRANSFOLIO_VAULT", "KW_VAULT"):
+        value = os.environ.get(key, "").strip()
+        if value:
+            return Path(value).expanduser()
+    base = (cwd or Path.cwd()).expanduser()
+    return base if (base / STATE_DIRNAME / CONFIG_FILENAME).is_file() else base / "vault"
+
 DEFAULT_GITIGNORE = """# Knowledge Wiki: Git tracks only formal wiki pages, index, and published topic relations.
 sources/
 library/

@@ -50,6 +50,7 @@ from .installer import (
     run_doctor,
     run_interactive_setup,
     uninstall_knowledge_wiki,
+    render_mcp_client_config,
 )
 from .mcp_server import serve_stdio
 from .proposals import (
@@ -64,7 +65,8 @@ from .proposals import (
 from .publish import publish_proposal
 from .query import list_topics, search_wiki, show_topic, vault_status
 from .transactions import recover_vault
-from .vault import init_vault, load_vault
+from .vault import init_vault, load_vault, resolve_vault_path
+from .demo import create_demo_vault
 
 
 def _emit(payload: dict[str, Any]) -> None:
@@ -72,15 +74,7 @@ def _emit(payload: dict[str, Any]) -> None:
 
 
 def _resolve_vault_arg(vault_opt: str | None) -> Path:
-    if vault_opt:
-        return Path(vault_opt)
-    env_vault = os.environ.get("KW_VAULT", "").strip()
-    if env_vault:
-        return Path(env_vault)
-    cwd = Path.cwd()
-    if (cwd / ".knowledge-wiki" / "config.json").is_file():
-        return cwd
-    return cwd / "vault"
+    return resolve_vault_path(vault_opt)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -91,7 +85,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--vault",
         default=None,
-        help="Path to the Knowledge Wiki Vault (defaults to KW_VAULT, current dir if Vault root, or ./vault).",
+        help="Path to the Vault (defaults to TRANSFOLIO_VAULT, KW_VAULT, current Vault root, or ./vault).",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -629,10 +623,13 @@ def build_parser() -> argparse.ArgumentParser:
     asr_sub.add_parser("stop", help="Stop the managed local ASR daemon.")
 
     # wiki mcp (local stdio MCP server)
-    sub.add_parser(
+    p_mcp = sub.add_parser(
         "mcp",
         help="Run the zero-dependency local MCP stdio server for Coding Agents (Codex, Claude Code, etc.).",
     )
+    p_mcp.add_argument("--profile", choices=["bridge", "reader", "full"], default=None)
+    p_mcp.add_argument("--print-config", choices=["claude-desktop", "cursor", "windsurf", "codex", "claude-code"], default=None)
+    p_mcp.add_argument("--uvx", action="store_true")
 
     # wiki agent (zero-friction launcher with local MCP pre-mounted)
     p_agent = sub.add_parser(
@@ -645,16 +642,23 @@ def build_parser() -> argparse.ArgumentParser:
         choices=["auto", "codex", "claude"],
         help="Agent CLI to launch (default: auto-detect codex then claude).",
     )
+
+    p_agent.add_argument("--mcp-profile", choices=["bridge", "reader", "full"], default="bridge")
     p_agent.add_argument(
         "--dry-run",
         action="store_true",
         help="Print resolved launch plan as JSON without starting the Agent.",
     )
+
     p_agent.add_argument(
         "agent_args",
         nargs=argparse.REMAINDER,
         help="Optional extra arguments passed through to the Agent CLI (prefix with --).",
     )
+
+    p_demo = sub.add_parser("demo", help="Create a synthetic, public-safe demonstration Vault.")
+    p_demo.add_argument("path", nargs="?", default="./transfolio-demo-vault")
+    p_demo.add_argument("--force", action="store_true")
 
     return parser
 
@@ -672,7 +676,14 @@ def main(argv: list[str] | None = None) -> int:
 
         if cmd == "mcp":
             default_vault = Path(args.vault) if args.vault else None
-            return serve_stdio(default_vault=default_vault)
+            if args.print_config:
+                _emit(ok_response("mcp", render_mcp_client_config(args.print_config, profile=args.profile, vault_path=Path(args.vault) if args.vault else None, use_uvx=args.uvx, argv0=sys.argv[0])))
+                return 0
+            return serve_stdio(default_vault=default_vault, profile=args.profile or "full")
+
+        if cmd == "demo":
+            _emit(ok_response(cmd, create_demo_vault(Path(args.path), force=args.force)))
+            return 0
 
         if cmd == "agent":
             extra = list(args.agent_args or [])
@@ -685,6 +696,7 @@ def main(argv: list[str] | None = None) -> int:
                     tool=args.tool,
                     extra_args=extra,
                     argv0=sys.argv[0],
+                    mcp_profile=args.mcp_profile,
                 )
                 _emit(ok_response(cmd, plan))
                 return 0
@@ -693,6 +705,7 @@ def main(argv: list[str] | None = None) -> int:
                 tool=args.tool,
                 extra_args=extra,
                 argv0=sys.argv[0],
+                mcp_profile=args.mcp_profile,
             )
 
         if cmd == "setup":

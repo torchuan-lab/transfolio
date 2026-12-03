@@ -36,7 +36,27 @@ TransFolio 将 arXiv 论文、YouTube 视频、播客、网页文章与本地 PD
 - `wiki status` / `wiki proposals`：只读查看当前 Vault 的来源、正式主题与待审提案列表；
 - `wiki mcp`：以零依赖标准库运行本地 stdio MCP 服务（暴露 `wiki_capture`、`wiki_import`、`wiki_read_evidence`、`wiki_validate_digest`、`wiki_sources`、`wiki_topics`、`wiki_search`、`wiki_show`、`wiki_prepare`、`wiki_review`、`wiki_proposals`、`wiki_status`、`wiki_recover` 等工具）。
 
-装完后在项目目录中直接运行即可自动识别 `./vault`（解析优先级：`--vault` > `KW_VAULT` > 当前目录若为 Vault 根 > `./vault`）：
+### 30 秒演示
+
+```bash
+wiki demo
+wiki --vault ./transfolio-demo-vault topics
+wiki --vault ./transfolio-demo-vault show local-inference
+```
+
+演示会创建合成的安全样例证据、发布一个主题、验证播客摘要，并留下待人工审阅的 Dreaming 提案。主要工作流是 CLI + 内置 Skills；MCP 是精简的分层桥接（`bridge`、`reader`、`full`），并提供只读 Resources 与 Prompts。Vault 路径优先级：`--vault` > `TRANSFOLIO_VAULT` > `KW_VAULT` > 当前 Vault 根目录 > `./vault`。
+
+用以下命令生成可粘贴的客户端配置，将客户端替换为 `claude-desktop`、`cursor`、`windsurf`、`codex` 或 `claude-code`；`--uvx` 使用发布包命令：
+
+```bash
+wiki mcp --print-config claude-desktop --uvx
+wiki mcp --print-config cursor --uvx
+wiki mcp --print-config windsurf --uvx
+wiki mcp --print-config codex --uvx
+wiki mcp --print-config claude-code --uvx
+```
+
+装完后在项目目录中直接运行即可自动识别 `./vault`（解析优先级：`--vault` > `TRANSFOLIO_VAULT` > `KW_VAULT` > 当前目录若为 Vault 根 > `./vault`）：
 
 ```bash
 wiki init           # 默认初始化 ./vault（不存在时自动新建）
@@ -260,8 +280,9 @@ wiki --vault "$KW_VAULT" feed digest-config --disable
 | `topics` | 列出已发布主题 |
 | `search` | `<query> [--limit <n>]` |
 | `show` | `<topic>` |
-| `mcp` | 启动本地 stdio MCP 服务（供 Codex / Claude Code 在默认沙盒内稳定调用采集与检索工具） |
-| `agent` | `[--tool auto|codex|claude] [--dry-run] [-- <args>...]`（无感启动 Codex/Claude 并自动挂载本地 MCP 与 `./vault`） |
+| `mcp` | 启动本地 stdio MCP 服务；`--profile bridge\|reader\|full`、`--print-config <client>`、`--uvx` |
+| `demo` | `[path] [--force]`（创建合成演示 Vault） |
+| `agent` | `[--tool auto\|codex\|claude] [--mcp-profile bridge\|reader\|full] [--dry-run] [-- <args>...]` |
 
 ## 常见失败与恢复
 
