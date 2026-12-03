@@ -1,5 +1,20 @@
 # Demo Recording Guide
 
+## Reproducible Offline GIF
+
+The primary recording is generated from the real TransFolio CLI in a disposable temporary Vault. The renderer sanitizes temporary paths before drawing, then uses Pillow and `ffmpeg` to produce the animated terminal preview. These are optional development tools; neither is required by the TransFolio core.
+
+```bash
+python3 -m pip install Pillow
+# Install ffmpeg with your platform's package manager, if it is not available.
+python3 scripts/render_demo_gif.py
+python3 scripts/render_demo_gif.py --out docs/assets/transfolio-demo.gif --dump-frames /tmp/transfolio-frames
+```
+
+The `--dump-frames` option writes one completed PNG for each act so the typography and wrapping can be inspected independently.
+
+## Terminal Recording Alternatives
+
 Record the complete disposable walkthrough without exposing a personal Vault:
 
 ```bash

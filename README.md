@@ -13,6 +13,13 @@ English | [中文](./README.zh-CN.md)
 
 Just paste a link or PDF to your AI Agent (**Codex**, **Claude Code**, **OpenCode**, **Pi**, etc.). TransFolio saves the original material locally with exact line numbers and timestamps, lets your Agent draft reading notes and wiki pages, and checks every single quote word-for-word before anything is published to your Obsidian Vault.
 
+<p align="center">
+  <img src="docs/assets/transfolio-demo.gif" alt="TransFolio four-act terminal demo: demo Vault, deterministic hallucination blocking (QUOTE_NOT_FOUND), Dreaming drift review, and read-only Q&A" width="860" />
+</p>
+<p align="center">
+  <sub>Recorded offline from real <code>wiki</code> CLI output — reproduce locally with <code>wiki demo --human</code> or <code>python3 scripts/run_demo_walkthrough.py --fast</code>.</sub>
+</p>
+
 ---
 
 ## Why TransFolio?

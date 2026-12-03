@@ -11,6 +11,13 @@
 
 只需把链接或 PDF 发给你的 AI 助手（**Codex**、**Claude Code**、**OpenCode**、**Pi** 等）。TransFolio 会把原始资料带行号和时间戳保存在本地，由 AI 帮你撰写阅读整理稿和主题页，并在发布前**逐字核对每一条引文**，经你确认后再写入 Obsidian 知识库。
 
+<p align="center">
+  <img src="docs/assets/transfolio-demo.gif" alt="TransFolio 四幕终端演示：离线演示库、逐字引文防幻觉拦截（QUOTE_NOT_FOUND）、Dreaming 漂移审阅与严格只读问答" width="860" />
+</p>
+<p align="center">
+  <sub>基于真实 <code>wiki</code> CLI 离线录制 — 本地运行 <code>wiki demo --human</code> 或 <code>python3 scripts/run_demo_walkthrough.py --fast</code> 即可复现。</sub>
+</p>
+
 ---
 
 ## 核心亮点
