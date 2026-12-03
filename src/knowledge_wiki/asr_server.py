@@ -317,6 +317,8 @@ def create_asr_http_server(
             return
         try:
             with status_write_lock:
+                if stop_heartbeat.is_set():
+                    return
                 status_file.parent.mkdir(parents=True, exist_ok=True)
                 temp_path = status_file.with_name(f".{status_file.name}.{os.getpid()}.tmp")
                 temp_path.write_text(json.dumps(_build_health_snapshot(), ensure_ascii=False), encoding="utf-8")
@@ -459,6 +461,8 @@ def create_asr_http_server(
     def _server_close() -> None:
         stop_heartbeat.set()
         heartbeat_thread.join(timeout=2)
+        with status_write_lock:
+            pass
         original_server_close()
 
     server.server_close = _server_close  # type: ignore[method-assign]
