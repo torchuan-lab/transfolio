@@ -65,17 +65,19 @@ git clone https://github.com/tonylt/transfolio.git && cd transfolio
 ./install.sh          # Interactive setup (or ./install.sh --yes for defaults)
 ```
 
-For a zero-clone package install, you can also use `uvx` (one-off runs) or `pipx` (persistent CLI):
+TransFolio has yet to ship a PyPI release. `pipx install transfolio` and `uvx transfolio` require a published package.
+
+To install the CLI now, run `pipx install .` from your repository checkout. With GitHub SSH access to the repository, you can also install directly.
 
 ```bash
-uvx transfolio demo --human
-uvx transfolio mcp --profile reader
-pipx install transfolio
+pipx install 'git+ssh://git@github.com/tonylt/transfolio.git'
 ```
+
+Use `./install.sh` above for automatic Vault, Agent Skills, and MCP setup.
 
 Useful maintenance commands:
 - `wiki doctor --human` — offline, read-only health check (Python, Obsidian, active Vault ASR config, Skills, MCP clients).
-- `transfolio update --human` (or `transfolio update --check --human`) — check for or apply safe TransFolio updates (Git fast-forward or `pipx`/`uv`/`pip` upgrade; never modifies Vaults or `.venv-asr`).
+- `transfolio update --human` (or `transfolio update --check --human`) — check for or apply updates to a Git checkout or a package installed from PyPI. The command preserves Vaults and `.venv-asr`.
 - `wiki agent` — one-click launch of Codex or Claude Code with local MCP and your Vault pre-mounted.
 - `./install.sh --uninstall` — cleanly removes managed `wiki`/`transfolio` shims, skill symlinks, and MCP registration (**never deletes any Vault or notes**).
 
@@ -175,7 +177,7 @@ TransFolio's zero-dependency local MCP stdio server (`io.github.tonylt/transfoli
 | `reader` | `claude-desktop`, `cursor`, `windsurf` | 7 tools (~1,109 tokens) | Read/capture tools (`wiki_topics`, `wiki_search`, `wiki_show`, `wiki_read_evidence`, `wiki_sources`, `wiki_status`, `wiki_capture`) + read-only Resources/Prompts |
 | `full` | Direct `wiki mcp` | 24 tools (~3,953 tokens) | Full MCP tool surface (capture, feeds, schedule, digest validation, prepare, review, proposals, status, recover) |
 
-Generate ready-to-paste client configs (add `--uvx` if using a published PyPI/uvx package):
+To generate ready-to-paste client configs, run the commands below. Add `--uvx` only once TransFolio is available on PyPI.
 
 ```bash
 wiki mcp --print-config claude-desktop --human

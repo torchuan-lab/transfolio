@@ -63,17 +63,19 @@ git clone https://github.com/tonylt/transfolio.git && cd transfolio
 ./install.sh          # 交互式安装向导（或使用 ./install.sh --yes 一键按默认配置安装）
 ```
 
-如需免克隆体验或全局安装，也支持 `uvx`（临时运行）或 `pipx`（持久安装）：
+TransFolio 尚未发布到 PyPI。`pipx install transfolio` 和 `uvx transfolio` 需要 PyPI 上已有发行包。
+
+现在可以在已克隆的仓库根目录运行 `pipx install .` 安装 CLI。如果你的 GitHub SSH 密钥有权访问该仓库，也可以直接安装。
 
 ```bash
-uvx transfolio demo --human
-uvx transfolio mcp --profile reader
-pipx install transfolio
+pipx install 'git+ssh://git@github.com/tonylt/transfolio.git'
 ```
+
+如果需要自动初始化 Vault、安装 Agent Skills 和注册 MCP，请运行上面的 `./install.sh`。
 
 常用维护命令：
 - `wiki doctor --human`：只读离线体检（检查 Python、Obsidian、当前 Vault 的 ASR 配置、Skills 与 MCP 状态）。
-- `transfolio update --human`（或 `transfolio update --check --human`）：安全检查或更新 TransFolio（支持 Git fast-forward 或 `pipx`/`uv`/`pip` 升级；绝不修改任何 Vault 或 `.venv-asr`）。
+- `transfolio update --human`（或 `transfolio update --check --human`）：检查或更新 Git 检出目录或从 PyPI 安装的发行包，保留 Vault 和 `.venv-asr`。
 - `wiki agent`：一键启动 Codex 或 Claude Code，自动挂载本地 MCP 与当前 Vault。
 - `./install.sh --uninstall`：无损卸载本工具创建的命令、Skill 软链接与 MCP 注册（**绝不删除任何 Vault 或笔记**）。
 
@@ -173,7 +175,7 @@ TransFolio 内置零依赖本地 stdio MCP 服务（`io.github.tonylt/transfolio
 | `reader` | `claude-desktop`、`cursor`、`windsurf` | 7 个工具（约 1,109 tokens） | 只读检索与轻量采集工具（`wiki_topics`、`wiki_search`、`wiki_show`、`wiki_read_evidence`、`wiki_sources`、`wiki_status`、`wiki_capture`）+ 只读 Resources/Prompts |
 | `full` | 直接运行 `wiki mcp` | 24 个工具（约 3,953 tokens） | 全部 MCP 工具面（采集、订阅、定时同步、整理稿校验、准备/审阅/提案/状态/恢复） |
 
-一键生成可直接粘贴的客户端配置（如使用 PyPI/uvx 发布包可追加 `--uvx`）：
+运行以下命令生成可直接粘贴的客户端配置。等 TransFolio 发布到 PyPI 后，可追加 `--uvx`。
 
 ```bash
 wiki mcp --print-config claude-desktop --human
