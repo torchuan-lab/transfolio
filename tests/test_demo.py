@@ -65,3 +65,44 @@ class DemoCliTests(unittest.TestCase):
             self.assertEqual(json.loads(proc.stdout)["error_code"], "INVALID_INPUT")
             self.assertEqual(note.read_text(encoding="utf-8"), "another personal note\n")
             self.assertEqual(companion_file.read_bytes(), b"another attachment")
+
+    def test_refuses_unmanaged_companion_attachments_on_create_and_force(self):
+        with tempfile.TemporaryDirectory() as td:
+            work = Path(td)
+
+            vault = work / "demo"
+            attachments = work / "demo-attachments"
+            attachments.mkdir()
+            keep_file = attachments / "keep.bin"
+            keep_file.write_bytes(b"keep this exactly")
+            proc = self.run_cli(work, "demo", str(vault))
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertEqual(json.loads(proc.stdout)["error_code"], "INVALID_INPUT")
+            self.assertFalse(vault.exists())
+            self.assertEqual(keep_file.read_bytes(), b"keep this exactly")
+            self.assertEqual(list(attachments.iterdir()), [keep_file])
+
+            vault2 = work / "demo2"
+            proc = self.run_cli(work, "demo", str(vault2))
+            self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
+            attachments2 = work / "demo2-attachments"
+            import shutil
+            shutil.rmtree(attachments2)
+            attachments2.mkdir()
+            secret_file = attachments2 / "user-secret.bin"
+            secret_file.write_bytes(b"user secret")
+            vault_before = {p.relative_to(vault2): p.read_bytes() for p in vault2.rglob("*") if p.is_file()}
+            proc = self.run_cli(work, "demo", str(vault2), "--force")
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertEqual(json.loads(proc.stdout)["error_code"], "INVALID_INPUT")
+            self.assertEqual(secret_file.read_bytes(), b"user secret")
+            self.assertEqual({p.relative_to(vault2): p.read_bytes() for p in vault2.rglob("*") if p.is_file()}, vault_before)
+
+            vault3 = work / "demo3"
+            proc = self.run_cli(work, "demo", str(vault3))
+            self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
+            marker_data = {"managed_by": "transfolio-demo", "version": 1}
+            self.assertEqual(json.loads((vault3 / ".knowledge-wiki" / "demo-marker.json").read_text(encoding="utf-8")), marker_data)
+            self.assertEqual(json.loads((work / "demo3-attachments" / ".transfolio-demo-attachments.json").read_text(encoding="utf-8")), marker_data)
+            proc = self.run_cli(work, "demo", str(vault3), "--force")
+            self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)

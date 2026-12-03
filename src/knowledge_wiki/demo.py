@@ -20,24 +20,40 @@ PAPER = """# Quantization throughput study\n\nQuantization retained 98.4 percent
 VTT = """WEBVTT\n\n00:00:01.000 --> 00:00:08.000\n[S01]: The throughput result applies to the 32-item batch.\n\n00:00:08.000 --> 00:00:18.000\n[S02]: Calibration reduced latency after we measured representative activations.\n\n00:00:18.000 --> 00:00:28.000\n[S01]: We used a single device and fixed the calibration set.\n"""
 CHALLENGE = "# Batch-size replication\n\nAt batch size 32, accuracy dropped to 91.2 percent without activation smoothing.\n"
 DEMO_MARKER_REL = Path(".knowledge-wiki") / "demo-marker.json"
+DEMO_ATTACHMENTS_MARKER_NAME = ".transfolio-demo-attachments.json"
+
+
+def _has_demo_marker(marker_path: Path) -> bool:
+    if not marker_path.is_file():
+        return False
+    try:
+        marker_data = json.loads(marker_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return isinstance(marker_data, dict) and marker_data.get("managed_by") == "transfolio-demo"
 
 
 def create_demo_vault(target_dir: Path, *, force: bool = False) -> dict[str, Any]:
     root = target_dir.expanduser().resolve()
     attachments = default_attachments_path(root).resolve()
-    if root.exists() and any(root.iterdir()):
+    root_non_empty = root.exists() and any(root.iterdir())
+    attachments_non_empty = attachments != root and attachments.exists() and any(attachments.iterdir())
+    if root_non_empty:
         if not force:
             raise WikiError(ErrorCode.INVALID_INPUT, f"Target directory is not empty: {root}", repair_hints={"action": "Pass --force to recreate an existing demo Vault or specify a different directory."})
-        marker = root / DEMO_MARKER_REL
-        try:
-            marker_data = json.loads(marker.read_text(encoding="utf-8")) if marker.is_file() else None
-        except (OSError, ValueError):
-            marker_data = None
-        if not isinstance(marker_data, dict) or marker_data.get("managed_by") != "transfolio-demo":
+        if not _has_demo_marker(root / DEMO_MARKER_REL):
             raise WikiError(ErrorCode.INVALID_INPUT, f"Refusing to overwrite non-demo directory with --force: {root}", repair_hints={"action": "Choose a new empty directory for `wiki demo`; --force only recreates Vaults created by `wiki demo`."})
-        if attachments != root and attachments.parent == root.parent and attachments.exists():
-            shutil.rmtree(attachments)
+
+    if attachments_non_empty:
+        if not _has_demo_marker(attachments / DEMO_ATTACHMENTS_MARKER_NAME):
+            raise WikiError(ErrorCode.INVALID_INPUT, f"Refusing to reuse or overwrite unmanaged attachments directory: {attachments}", repair_hints={"action": "Choose a different target path so companion attachments do not collide with existing user files."})
+        elif not force:
+            raise WikiError(ErrorCode.INVALID_INPUT, f"Companion demo attachments directory is not empty: {attachments}", repair_hints={"action": "Pass --force to recreate the demo Vault and its attachments, or choose a different path."})
+
+    if root_non_empty:
         shutil.rmtree(root)
+    if attachments_non_empty:
+        shutil.rmtree(attachments)
     root.mkdir(parents=True, exist_ok=True)
     run_git(root, ["init", "-b", "main"])
     run_git(root, ["config", "user.name", "TransFolio Demo"])
@@ -46,6 +62,8 @@ def create_demo_vault(target_dir: Path, *, force: bool = False) -> dict[str, Any
     marker_path = root / DEMO_MARKER_REL
     marker_path.parent.mkdir(parents=True, exist_ok=True)
     marker_path.write_text(json.dumps({"managed_by": "transfolio-demo", "version": 1}, ensure_ascii=False) + "\n", encoding="utf-8")
+    attachments_marker = attachments / DEMO_ATTACHMENTS_MARKER_NAME
+    attachments_marker.write_text(json.dumps({"managed_by": "transfolio-demo", "version": 1}, ensure_ascii=False) + "\n", encoding="utf-8")
     exclude_path = root / ".git" / "info" / "exclude"
     with exclude_path.open("a", encoding="utf-8") as exclude_file:
         exclude_file.write("\n# TransFolio demo ownership marker\n/.knowledge-wiki/demo-marker.json\n")
