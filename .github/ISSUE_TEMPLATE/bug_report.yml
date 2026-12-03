@@ -1,0 +1,50 @@
+name: Bug Report
+description: Report a bug in TransFolio CLI, MCP server, capture adapters, ASR, or Obsidian Vault workflows.
+title: "[Bug]: "
+labels: ["bug", "triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for reporting an issue! Please do not include private API keys, tokens, cookies, or confidential Vault contents.
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the bug clearly, including what you expected to happen.
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      description: Exact `wiki` / `transfolio` command or MCP call, plus input URL/kind (use public or synthetic examples).
+      placeholder: |
+        1. Run `wiki capture ...`
+        2. Run `wiki seal ...`
+        3. Observe error...
+    validations:
+      required: true
+
+  - type: textarea
+    id: output
+    attributes:
+      label: CLI JSON output / error_code / repair_hints
+      description: Paste the structured JSON output or traceback (redact any private paths or tokens).
+      render: json
+
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Output of `wiki doctor` (with private paths redacted) or fill in manually.
+      value: |
+        - OS: (e.g., macOS 15 Apple Silicon / Ubuntu 24.04 / WSL2)
+        - Python version:
+        - Git version:
+        - TransFolio version / commit:
+        - Agent client (if applicable): (e.g., Claude Code / Codex CLI / Claude Desktop / Cursor)
+    validations:
+      required: true

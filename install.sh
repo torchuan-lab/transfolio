@@ -20,14 +20,14 @@ for arg in "$@"; do
 done
 
 # Bootstrap an isolated project-local .venv with managed Python dependencies (pypdf, trafilatura, yt-dlp)
-# so Knowledge Wiki never relies on pre-installed host tools (Homebrew/Node/Poppler).
+# so TransFolio never relies on pre-installed host tools (Homebrew/Node/Poppler).
 if [ "${IS_UNINSTALL}" -eq 0 ] && [ "${KW_NO_VENV:-0}" != "1" ]; then
   if [ ! -x "${VENV_PY}" ]; then
-    echo "正在创建项目隔离环境 ${VENV_DIR} ..." >&2
+    echo "Creating isolated project virtual environment at ${VENV_DIR} ..." >&2
     "${PYTHON_BIN}" -m venv "${VENV_DIR}"
   fi
   if ! "${VENV_PY}" -c "import pypdf, trafilatura, yt_dlp" >/dev/null 2>&1; then
-    echo "正在安装项目托管依赖（pypdf, trafilatura, yt-dlp）到 ${VENV_DIR} ..." >&2
+    echo "Installing managed capture dependencies (pypdf, trafilatura, yt-dlp) into ${VENV_DIR} ..." >&2
     "${VENV_PY}" -m pip install --disable-pip-version-check -q -e "${SCRIPT_DIR}"
   fi
   export PYTHONPATH="${SCRIPT_DIR}/src${PYTHONPATH:+:${PYTHONPATH}}"

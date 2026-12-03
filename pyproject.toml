@@ -36,6 +36,12 @@ dependencies = [
   "yt-dlp>=2025.1",
 ]
 
+[project.urls]
+Homepage = "https://github.com/tonylt/transfolio"
+Repository = "https://github.com/tonylt/transfolio"
+Issues = "https://github.com/tonylt/transfolio/issues"
+Changelog = "https://github.com/tonylt/transfolio/blob/main/CHANGELOG.md"
+
 [project.scripts]
 transfolio = "knowledge_wiki.cli:main"
 wiki = "knowledge_wiki.cli:main"

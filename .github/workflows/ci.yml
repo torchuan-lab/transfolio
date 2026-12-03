@@ -1,0 +1,56 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test-and-benchmark:
+    name: ${{ matrix.os }} · Python ${{ matrix.python-version }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        python-version: ["3.11", "3.12", "3.13"]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Validate shell scripts and pyproject.toml
+        run: |
+          bash -n install.sh
+          python3 -c 'import tomllib, pathlib; data = tomllib.loads(pathlib.Path("pyproject.toml").read_text(encoding="utf-8")); assert data["project"]["name"] == "transfolio"'
+
+      - name: Run zero-dependency unit test suite
+        env:
+          PYTHONPATH: src
+        run: python3 -m unittest discover -s tests -q
+
+      - name: Run offline benchmarks/v1 reference gate
+        env:
+          PYTHONPATH: src
+        run: |
+          python3 benchmarks/v1/evaluate.py --mode reference --out scorecard.json
+          python3 -c '
+          import json, pathlib
+          sc = json.loads(pathlib.Path("scorecard.json").read_text(encoding="utf-8"))
+          assert sc["fixture_integrity_ok"] is True, sc
+          assert sc["summary"]["overall_pass"] is True, sc
+          print(f"Benchmark v1 passed: {sc[\"summary\"][\"tasks_passed\"]}/{sc[\"summary\"][\"tasks_total\"]}")
+          '

@@ -1,0 +1,29 @@
+name: Feature Request / Adapter Proposal
+description: Suggest a new capability, capture adapter (e.g. Zotero, Bilibili, Notion), or Agent/MCP workflow improvement.
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case
+      description: What workflow or research friction are you trying to solve?
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: Describe the CLI/MCP interface, adapter behavior, or Vault artifact shape you envision.
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: invariants
+    attributes:
+      label: Engineering invariants check (see AGENTS.md)
+      options:
+        - label: Compatible with local-first Markdown/JSON + Git storage (File-as-System)
+        - label: Does not relax deterministic citation verification or read-only Q&A guarantees
+        - label: Keeps core engine zero-dependency (optional external libraries isolated if needed)
