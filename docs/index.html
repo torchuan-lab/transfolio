@@ -1,0 +1,1801 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TransFolio — Local, Auditable Research Wiki for Your Obsidian Vault</title>
+  <meta name="description" content="Your private, auditable NotebookLM built on Obsidian & Git. Verbatim citation sealing, Dreaming drift detection, managed local Apple Silicon ASR, and Git-atomic publish/revert." />
+  <meta property="og:title" content="TransFolio — Local, Auditable Research Wiki" />
+  <meta property="og:description" content="Turn papers, podcasts, and private PDFs into a living Obsidian research wiki. Verbatim citation sealing blocks AI hallucinations before publication." />
+  <meta property="og:type" content="website" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:ital,wght@0,400;0,500;0,600;1,400&family=Instrument+Serif:ital@0;1&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --paper: #F7F4EE;
+      --paper-elevated: #FCFBF8;
+      --paper-subtle: #EFEAE0;
+      --ink: #161513;
+      --ink-secondary: #4B4740;
+      --ink-muted: #767066;
+      --rule: #DDD6C8;
+      --rule-strong: #C5BCA9;
+      --seal: #B9381F;
+      --seal-soft: #F9E9E5;
+      --seal-border: #E5B3A7;
+      --verified: #1D6847;
+      --verified-soft: #E6F3EC;
+      --verified-border: #A8D4BE;
+      --code-bg: #1B1A18;
+      --code-fg: #EDEAE3;
+      --font-display: "Instrument Serif", "Songti SC", "Noto Serif SC", Georgia, serif;
+      --font-sans: "Plus Jakarta Sans", "PingFang SC", "Hiragino Sans GB", -apple-system, BlinkMacSystemFont, sans-serif;
+      --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+      --radius: 4px;
+      --max-w: 1140px;
+    }
+
+    *, *::before, *::after { box-sizing: border-box; }
+
+    html {
+      scroll-behavior: smooth;
+      -webkit-font-smoothing: antialiased;
+      -moz-osx-font-smoothing: grayscale;
+    }
+
+    body {
+      margin: 0;
+      background-color: var(--paper);
+      background-image: radial-gradient(rgba(22, 21, 19, 0.035) 1px, transparent 0);
+      background-size: 24px 24px;
+      color: var(--ink);
+      font-family: var(--font-sans);
+      font-size: 16px;
+      line-height: 1.65;
+    }
+
+    a { color: inherit; text-decoration: none; }
+
+    .container {
+      width: 100%;
+      max-width: var(--max-w);
+      margin: 0 auto;
+      padding: 0 24px;
+    }
+
+    /* Header */
+    .site-header {
+      position: sticky;
+      top: 0;
+      z-index: 40;
+      background: rgba(247, 244, 238, 0.92);
+      backdrop-filter: blur(10px);
+      border-bottom: 1px solid var(--rule);
+    }
+
+    .header-inner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      height: 64px;
+      gap: 16px;
+    }
+
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      font-size: 17px;
+    }
+
+    .brand-seal {
+      width: 24px;
+      height: 24px;
+      border-radius: 3px;
+      background: var(--seal);
+      color: #FFFDF9;
+      font-family: var(--font-display);
+      font-size: 16px;
+      line-height: 24px;
+      text-align: center;
+      font-weight: 400;
+      letter-spacing: 0;
+    }
+
+    .folio-tag {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--ink-muted);
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      border-left: 1px solid var(--rule);
+      padding-left: 10px;
+    }
+
+    .nav-links {
+      display: flex;
+      align-items: center;
+      gap: 24px;
+      font-size: 14px;
+      color: var(--ink-secondary);
+    }
+
+    .nav-links a:hover { color: var(--ink); }
+
+    .header-actions {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .lang-toggle {
+      display: inline-flex;
+      border: 1px solid var(--rule-strong);
+      border-radius: var(--radius);
+      overflow: hidden;
+      background: var(--paper-elevated);
+    }
+
+    .lang-toggle button {
+      appearance: none;
+      border: 0;
+      background: transparent;
+      padding: 5px 10px;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      color: var(--ink-secondary);
+      cursor: pointer;
+      transition: background 150ms ease, color 150ms ease;
+    }
+
+    .lang-toggle button.active {
+      background: var(--ink);
+      color: var(--paper-elevated);
+    }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      font-family: var(--font-sans);
+      font-weight: 600;
+      font-size: 14px;
+      padding: 11px 18px;
+      border-radius: var(--radius);
+      border: 1px solid transparent;
+      cursor: pointer;
+      transition: transform 120ms ease, background 150ms ease, border-color 150ms ease, color 150ms ease;
+      white-space: nowrap;
+    }
+
+    .btn:active { transform: translateY(1px); }
+
+    .btn-primary {
+      background: var(--ink);
+      color: var(--paper-elevated);
+      border-color: var(--ink);
+    }
+
+    .btn-primary:hover {
+      background: #2C2A26;
+    }
+
+    .btn-seal {
+      background: var(--seal);
+      color: #FFFDF9;
+      border-color: var(--seal);
+    }
+
+    .btn-seal:hover {
+      background: #9E2E18;
+    }
+
+    .btn-outline {
+      background: var(--paper-elevated);
+      color: var(--ink);
+      border-color: var(--rule-strong);
+    }
+
+    .btn-outline:hover {
+      border-color: var(--ink);
+    }
+
+    .btn-sm {
+      padding: 7px 12px;
+      font-size: 13px;
+    }
+
+    /* Hero */
+    .hero {
+      padding: 64px 0 56px;
+      border-bottom: 1px solid var(--rule);
+    }
+
+    .hero-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr);
+      gap: 48px;
+      align-items: start;
+    }
+
+    .eyebrow {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: var(--seal);
+      margin-bottom: 18px;
+    }
+
+    .eyebrow::before {
+      content: "";
+      display: inline-block;
+      width: 8px;
+      height: 8px;
+      border-radius: 2px;
+      background: var(--seal);
+    }
+
+    h1 {
+      margin: 0 0 20px;
+      font-family: var(--font-display);
+      font-weight: 400;
+      font-size: clamp(42px, 5.2vw, 66px);
+      line-height: 1.04;
+      letter-spacing: -0.02em;
+      color: var(--ink);
+    }
+
+    html[lang="zh-CN"] h1 {
+      font-family: var(--font-sans);
+      font-weight: 700;
+      font-size: clamp(34px, 4.2vw, 50px);
+      line-height: 1.18;
+      letter-spacing: -0.03em;
+    }
+
+    h1 em {
+      font-style: italic;
+      color: var(--seal);
+    }
+
+    html[lang="zh-CN"] h1 em {
+      font-style: normal;
+      color: var(--seal);
+    }
+
+    .hero-lead {
+      margin: 0 0 28px;
+      font-size: 18px;
+      line-height: 1.65;
+      color: var(--ink-secondary);
+      max-width: 540px;
+    }
+
+    .hero-cta-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      margin-bottom: 16px;
+    }
+
+    .trust-note {
+      margin: 0 0 26px;
+      font-size: 13px;
+      color: var(--ink-muted);
+      line-height: 1.55;
+      max-width: 520px;
+    }
+
+    .hero-metrics {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 16px;
+      padding-top: 20px;
+      border-top: 1px solid var(--rule);
+    }
+
+    .metric-val {
+      font-family: var(--font-mono);
+      font-size: 18px;
+      font-weight: 600;
+      color: var(--ink);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .metric-label {
+      font-size: 12px;
+      color: var(--ink-muted);
+      margin-top: 2px;
+    }
+
+    /* Interactive Seal Proof Workbench */
+    .workbench {
+      background: var(--paper-elevated);
+      border: 1px solid var(--rule-strong);
+      border-radius: 6px;
+      overflow: hidden;
+      box-shadow: 0 14px 36px rgba(22, 21, 19, 0.06);
+    }
+
+    .wb-topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 10px 14px;
+      background: var(--paper-subtle);
+      border-bottom: 1px solid var(--rule);
+      font-family: var(--font-mono);
+      font-size: 12px;
+    }
+
+    .wb-title {
+      color: var(--ink-secondary);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .wb-dots {
+      display: inline-flex;
+      gap: 5px;
+    }
+
+    .wb-dots span {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--rule-strong);
+    }
+
+    .wb-switch {
+      display: inline-flex;
+      gap: 4px;
+      background: var(--paper-elevated);
+      border: 1px solid var(--rule);
+      border-radius: var(--radius);
+      padding: 2px;
+    }
+
+    .wb-switch button {
+      appearance: none;
+      border: 0;
+      background: transparent;
+      padding: 4px 9px;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      border-radius: 2px;
+      color: var(--ink-secondary);
+      cursor: pointer;
+    }
+
+    .wb-switch button.active-bad {
+      background: var(--seal);
+      color: #FFFDF9;
+    }
+
+    .wb-switch button.active-good {
+      background: var(--verified);
+      color: #FFFDF9;
+    }
+
+    .wb-pane {
+      padding: 16px;
+      border-bottom: 1px solid var(--rule);
+    }
+
+    .wb-pane:last-child { border-bottom: 0; }
+
+    .pane-label {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--ink-muted);
+      margin-bottom: 8px;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+
+    .source-line {
+      font-family: var(--font-mono);
+      font-size: 12.5px;
+      line-height: 1.65;
+      color: var(--ink-secondary);
+      background: var(--paper);
+      border: 1px solid var(--rule);
+      border-radius: var(--radius);
+      padding: 10px 12px;
+    }
+
+    .ln {
+      display: inline-block;
+      width: 28px;
+      color: var(--ink-muted);
+      user-select: none;
+    }
+
+    .hl-verified {
+      background: var(--verified-soft);
+      color: var(--verified);
+      padding: 1px 4px;
+      border-radius: 2px;
+      font-weight: 500;
+    }
+
+    .hl-bad {
+      background: var(--seal-soft);
+      color: var(--seal);
+      padding: 1px 4px;
+      border-radius: 2px;
+      font-weight: 600;
+      text-decoration: underline wavy var(--seal);
+    }
+
+    .candidate-box {
+      font-size: 13.5px;
+      line-height: 1.6;
+      color: var(--ink);
+    }
+
+    .candidate-quote {
+      margin-top: 8px;
+      padding: 9px 12px;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      background: var(--paper);
+      border-left: 3px solid var(--rule-strong);
+      color: var(--ink-secondary);
+    }
+
+    .candidate-quote.is-bad { border-left-color: var(--seal); background: var(--seal-soft); color: var(--ink); }
+    .candidate-quote.is-good { border-left-color: var(--verified); background: var(--verified-soft); color: var(--ink); }
+
+    .gate-result {
+      padding: 14px 16px;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      line-height: 1.6;
+      transition: background 180ms ease;
+    }
+
+    .gate-result.is-bad {
+      background: #231614;
+      color: #F7D8D1;
+    }
+
+    .gate-result.is-good {
+      background: #13211B;
+      color: #D2EFE0;
+    }
+
+    .stamp {
+      display: inline-block;
+      padding: 2px 7px;
+      border-radius: 2px;
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: 0.05em;
+      margin-right: 8px;
+    }
+
+    .stamp-bad { background: var(--seal); color: #FFF; }
+    .stamp-good { background: var(--verified); color: #FFF; }
+
+    /* Sections */
+    section.band {
+      padding: 72px 0;
+      border-bottom: 1px solid var(--rule);
+    }
+
+    .section-head {
+      display: flex;
+      align-items: flex-end;
+      justify-content: space-between;
+      gap: 24px;
+      margin-bottom: 40px;
+      flex-wrap: wrap;
+    }
+
+    .section-kicker {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      color: var(--ink-muted);
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      margin-bottom: 8px;
+    }
+
+    h2 {
+      margin: 0;
+      font-family: var(--font-display);
+      font-weight: 400;
+      font-size: clamp(32px, 3.8vw, 46px);
+      line-height: 1.1;
+      letter-spacing: -0.02em;
+    }
+
+    html[lang="zh-CN"] h2 {
+      font-family: var(--font-sans);
+      font-weight: 700;
+      font-size: clamp(26px, 3.2vw, 36px);
+      line-height: 1.25;
+    }
+
+    .section-sub {
+      margin: 0;
+      max-width: 460px;
+      font-size: 15px;
+      color: var(--ink-secondary);
+    }
+
+    /* 3 Invariants Grid */
+    .invariants-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 24px;
+    }
+
+    .inv-card {
+      background: var(--paper-elevated);
+      border: 1px solid var(--rule);
+      border-radius: var(--radius);
+      padding: 28px 24px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .inv-num {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      color: var(--seal);
+      font-weight: 600;
+      letter-spacing: 0.06em;
+    }
+
+    .inv-card h3 {
+      margin: 0;
+      font-size: 19px;
+      line-height: 1.35;
+      letter-spacing: -0.01em;
+    }
+
+    .inv-card p {
+      margin: 0;
+      font-size: 14.5px;
+      color: var(--ink-secondary);
+      line-height: 1.65;
+    }
+
+    .inv-pill {
+      margin-top: auto;
+      padding-top: 12px;
+      border-top: 1px dashed var(--rule);
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      color: var(--ink-muted);
+    }
+
+    /* Pipeline Strip */
+    .pipeline {
+      display: grid;
+      grid-template-columns: repeat(5, minmax(0, 1fr));
+      gap: 12px;
+      margin-top: 32px;
+    }
+
+    .pipe-step {
+      background: var(--paper-subtle);
+      border: 1px solid var(--rule);
+      border-radius: var(--radius);
+      padding: 14px;
+    }
+
+    .pipe-step strong {
+      display: block;
+      font-family: var(--font-mono);
+      font-size: 12.5px;
+      color: var(--ink);
+      margin-bottom: 4px;
+    }
+
+    .pipe-step span {
+      font-size: 12.5px;
+      color: var(--ink-secondary);
+      line-height: 1.45;
+      display: block;
+    }
+
+    /* Demo & Quickstart */
+    .demo-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr);
+      gap: 28px;
+      align-items: stretch;
+    }
+
+    .video-frame {
+      background: var(--code-bg);
+      color: var(--code-fg);
+      border-radius: 6px;
+      border: 1px solid #2E2C28;
+      min-height: 300px;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      align-items: center;
+      padding: 28px;
+      text-align: center;
+      position: relative;
+      overflow: hidden;
+    }
+
+    .video-frame iframe, .video-frame video {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      border: 0;
+    }
+
+    .play-badge {
+      width: 56px;
+      height: 56px;
+      border-radius: 50%;
+      background: var(--seal);
+      color: #FFF;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 20px;
+      margin-bottom: 14px;
+    }
+
+    .cli-box {
+      background: var(--code-bg);
+      color: var(--code-fg);
+      border-radius: 6px;
+      border: 1px solid #2E2C28;
+      padding: 20px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 14px;
+    }
+
+    .cli-box pre {
+      margin: 0;
+      font-family: var(--font-mono);
+      font-size: 12.5px;
+      line-height: 1.7;
+      overflow-x: auto;
+      color: #E5E0D5;
+    }
+
+    .cli-comment { color: #8D867B; }
+    .cli-cmd { color: #A6DFC1; }
+
+    /* Pricing */
+    .pricing-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 20px;
+      align-items: stretch;
+    }
+
+    .price-card {
+      background: var(--paper-elevated);
+      border: 1px solid var(--rule);
+      border-radius: 6px;
+      padding: 28px 24px;
+      display: flex;
+      flex-direction: column;
+    }
+
+    .price-card.featured {
+      border: 2px solid var(--seal);
+      box-shadow: 0 16px 36px rgba(185, 56, 31, 0.08);
+      position: relative;
+    }
+
+    .featured-badge {
+      position: absolute;
+      top: -12px;
+      left: 24px;
+      background: var(--seal);
+      color: #FFFDF9;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      padding: 3px 10px;
+      border-radius: 2px;
+    }
+
+    .tier-name {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--ink-muted);
+      margin-bottom: 8px;
+    }
+
+    .tier-price {
+      font-family: var(--font-display);
+      font-size: 46px;
+      line-height: 1;
+      color: var(--ink);
+      margin-bottom: 6px;
+      font-variant-numeric: tabular-nums;
+    }
+
+    html[lang="zh-CN"] .tier-price {
+      font-family: var(--font-sans);
+      font-weight: 700;
+      font-size: 36px;
+    }
+
+    .tier-price small {
+      font-family: var(--font-sans);
+      font-size: 13px;
+      font-weight: 500;
+      color: var(--ink-muted);
+    }
+
+    .tier-desc {
+      font-size: 14px;
+      color: var(--ink-secondary);
+      margin: 0 0 20px;
+      min-height: 44px;
+    }
+
+    .tier-list {
+      list-style: none;
+      margin: 0 0 24px;
+      padding: 0;
+      border-top: 1px solid var(--rule);
+      padding-top: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      font-size: 14px;
+      color: var(--ink-secondary);
+    }
+
+    .tier-list li {
+      display: flex;
+      gap: 9px;
+      align-items: flex-start;
+    }
+
+    .chk {
+      color: var(--verified);
+      font-family: var(--font-mono);
+      font-weight: 700;
+      flex-shrink: 0;
+    }
+
+    .price-card .btn {
+      margin-top: auto;
+      width: 100%;
+    }
+
+    /* Early Bird Form */
+    .form-wrap {
+      display: grid;
+      grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr);
+      gap: 40px;
+      align-items: start;
+    }
+
+    .guarantee-box {
+      background: var(--paper-subtle);
+      border: 1px solid var(--rule);
+      border-radius: 6px;
+      padding: 24px;
+    }
+
+    .guarantee-box h3 {
+      margin: 0 0 10px;
+      font-size: 18px;
+    }
+
+    .guarantee-box ul {
+      margin: 12px 0 0;
+      padding-left: 18px;
+      color: var(--ink-secondary);
+      font-size: 14px;
+      line-height: 1.75;
+    }
+
+    .form-card {
+      background: var(--paper-elevated);
+      border: 1px solid var(--rule-strong);
+      border-radius: 6px;
+      padding: 28px;
+    }
+
+    .field-row {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 14px;
+    }
+
+    .field {
+      margin-bottom: 16px;
+    }
+
+    .field label {
+      display: block;
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--ink);
+      margin-bottom: 6px;
+    }
+
+    .field input[type="text"],
+    .field input[type="email"],
+    .field select,
+    .field textarea {
+      width: 100%;
+      padding: 10px 12px;
+      font-family: var(--font-sans);
+      font-size: 14px;
+      color: var(--ink);
+      background: var(--paper);
+      border: 1px solid var(--rule-strong);
+      border-radius: var(--radius);
+      outline: none;
+    }
+
+    .field input:focus, .field select:focus, .field textarea:focus {
+      border-color: var(--ink);
+      background: #FFF;
+    }
+
+    .chip-group {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    .chip-label {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 10px;
+      border: 1px solid var(--rule-strong);
+      border-radius: var(--radius);
+      font-size: 13px;
+      font-weight: 500 !important;
+      background: var(--paper);
+      cursor: pointer;
+      user-select: none;
+    }
+
+    .chip-label input { margin: 0; accent-color: var(--seal); }
+
+    .form-status {
+      margin-top: 14px;
+      padding: 12px 14px;
+      border-radius: var(--radius);
+      font-size: 13.5px;
+      display: none;
+    }
+
+    .form-status.ok {
+      display: block;
+      background: var(--verified-soft);
+      border: 1px solid var(--verified-border);
+      color: var(--verified);
+    }
+
+    .form-status.info {
+      display: block;
+      background: var(--paper-subtle);
+      border: 1px solid var(--rule-strong);
+      color: var(--ink);
+    }
+
+    /* FAQ */
+    .faq-list {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 16px;
+    }
+
+    details.faq-item {
+      background: var(--paper-elevated);
+      border: 1px solid var(--rule);
+      border-radius: var(--radius);
+      padding: 18px 20px;
+    }
+
+    details.faq-item summary {
+      font-weight: 600;
+      font-size: 15px;
+      cursor: pointer;
+      list-style: none;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+    }
+
+    details.faq-item summary::-webkit-details-marker { display: none; }
+
+    details.faq-item summary::after {
+      content: "+";
+      font-family: var(--font-mono);
+      color: var(--ink-muted);
+      font-size: 18px;
+      line-height: 1;
+    }
+
+    details.faq-item[open] summary::after { content: "−"; color: var(--seal); }
+
+    details.faq-item p {
+      margin: 12px 0 0;
+      font-size: 14px;
+      color: var(--ink-secondary);
+      line-height: 1.65;
+    }
+
+    /* Footer */
+    .site-footer {
+      padding: 40px 0 56px;
+      font-size: 13.5px;
+      color: var(--ink-muted);
+    }
+
+    .footer-inner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 16px;
+    }
+
+    .tribute {
+      font-family: var(--font-display);
+      font-style: italic;
+      font-size: 16px;
+      color: var(--ink-secondary);
+    }
+
+    html[lang="zh-CN"] .tribute {
+      font-family: var(--font-sans);
+      font-style: normal;
+      font-size: 13.5px;
+    }
+
+    /* Responsive */
+    @media (max-width: 960px) {
+      .hero-grid, .demo-grid, .form-wrap { grid-template-columns: 1fr; }
+      .invariants-grid, .pricing-grid, .faq-list { grid-template-columns: 1fr; }
+      .pipeline { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .nav-links { display: none; }
+      .folio-tag { display: none; }
+    }
+
+    @media (max-width: 560px) {
+      .hero { padding: 40px 0 40px; }
+      section.band { padding: 48px 0; }
+      .field-row, .hero-metrics { grid-template-columns: 1fr; }
+      .pipeline { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <!-- Header -->
+  <header class="site-header">
+    <div class="container header-inner">
+      <a href="#" class="brand">
+        <span class="brand-seal">T</span>
+        <span>TransFolio</span>
+        <span class="folio-tag">APACHE-2.0 CORE</span>
+      </a>
+
+      <nav class="nav-links" aria-label="Primary">
+        <a href="#invariants" data-i18n="nav_how">How It Works</a>
+        <a href="#demo" data-i18n="nav_demo">Demo & CLI</a>
+        <a href="#pricing" data-i18n="nav_pricing">Pricing</a>
+        <a href="#early-bird" data-i18n="nav_early">Early Bird</a>
+        <a href="#faq" data-i18n="nav_faq">FAQ</a>
+      </nav>
+
+      <div class="header-actions">
+        <div class="lang-toggle" role="group" aria-label="Language">
+          <button type="button" id="btn-en" class="active">EN</button>
+          <button type="button" id="btn-zh">中文</button>
+        </div>
+        <a id="nav-github" href="https://github.com/tonylt/transfolio" target="_blank" rel="noopener" class="btn btn-outline btn-sm">GitHub ↗</a>
+      </div>
+    </div>
+  </header>
+
+  <!-- Hero -->
+  <main>
+    <section class="hero">
+      <div class="container hero-grid">
+        <div>
+          <div class="eyebrow" data-i18n="hero_eyebrow">Local-First · Verbatim Sealed · Obsidian & Git</div>
+          <h1 data-i18n-html="hero_title">Your Private, <em>Auditable</em> NotebookLM — on Obsidian & Git.</h1>
+          <p class="hero-lead" data-i18n="hero_lead">
+            Turn arXiv papers, podcasts, YouTube videos, and private PDFs into a living local research wiki. Every claim is deterministically sealed against exact source lines—zero cloud lock-in, zero silent hallucinations.
+          </p>
+
+          <div class="hero-cta-row">
+            <a href="#early-bird" class="btn btn-seal" data-i18n="hero_cta_primary">Reserve Desktop Pro — $49 Early Bird</a>
+            <a id="hero-github" href="https://github.com/tonylt/transfolio" target="_blank" rel="noopener" class="btn btn-outline" data-i18n="hero_cta_secondary">Try Open-Source CLI Free →</a>
+          </div>
+          <p class="trust-note" data-i18n="hero_trust">
+            One-time purchase includes 1 year of updates. Keep your version forever. 100% unconditional refund anytime before or within 30 days of delivery.
+          </p>
+
+          <div class="hero-metrics">
+            <div>
+              <div class="metric-val">100%</div>
+              <div class="metric-label" data-i18n="m1_label">Local Markdown & Git</div>
+            </div>
+            <div>
+              <div class="metric-val">131 / 131</div>
+              <div class="metric-label" data-i18n="m2_label">Offline Stdlib Tests Passing</div>
+            </div>
+            <div>
+              <div class="metric-val">0 Keys</div>
+              <div class="metric-label" data-i18n="m3_label">Secrets Stored in Vault</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Interactive Seal Gate Proof -->
+        <div class="workbench" aria-label="Interactive citation seal verifier">
+          <div class="wb-topbar">
+            <div class="wb-title">
+              <span class="wb-dots"><span></span><span></span><span></span></span>
+              <span>wiki seal · live verifier</span>
+            </div>
+            <div class="wb-switch">
+              <button type="button" id="sim-bad" class="active-bad" data-i18n="wb_btn_bad">1-Digit Hallucination</button>
+              <button type="button" id="sim-good" data-i18n="wb_btn_good">Verified Quote</button>
+            </div>
+          </div>
+
+          <div class="wb-pane">
+            <div class="pane-label">
+              <span>sources/quantization-paper/5606e8a0/evidence.md</span>
+              <span>SHA-256 BOUND</span>
+            </div>
+            <div class="source-line">
+              <div><span class="ln">08</span>All runs used the same device and dataset.</div>
+              <div><span class="ln">09</span>At batch size 32, 4-bit quantization retained <span class="hl-verified">98.4 percent</span> of baseline accuracy.</div>
+              <div><span class="ln">10</span>The observation concerns this experiment.</div>
+            </div>
+          </div>
+
+          <div class="wb-pane">
+            <div class="pane-label">
+              <span data-i18n="wb_candidate_label">Agent Candidate Draft (reviews/r1)</span>
+              <span>[S1]</span>
+            </div>
+            <div class="candidate-box" id="wb-claim">
+              4-bit quantization retained <span class="hl-bad">99.4%</span> of baseline accuracy at batch size 32 [S1].
+            </div>
+            <div class="candidate-quote is-bad" id="wb-quote">
+              - [S1] `quantization-paper`: "At batch size 32, 4-bit quantization retained 99.4 percent of baseline accuracy."
+            </div>
+          </div>
+
+          <div class="gate-result is-bad" id="wb-result">
+            <div><span class="stamp stamp-bad">BLOCKED</span><code>error_code: "QUOTE_NOT_FOUND"</code></div>
+            <div style="margin-top:6px; opacity:0.9;" id="wb-detail">
+              repair_hints.closest_lines → L09: "At batch size 32, 4-bit quantization retained 98.4 percent of baseline accuracy."<br/>
+              Publish gate refused. Formal wiki/ and Git HEAD untouched.
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 3 Hard Invariants -->
+    <section class="band" id="invariants">
+      <div class="container">
+        <div class="section-head">
+          <div>
+            <div class="section-kicker" data-i18n="inv_kicker">Built on First Principles</div>
+            <h2 data-i18n="inv_title">Why Researchers Leave Cloud Notebooks</h2>
+          </div>
+          <p class="section-sub" data-i18n="inv_sub">
+            Cloud AI tools optimize for quick chats, not long-term truth. TransFolio enforces deterministic verification and local ownership at every step.
+          </p>
+        </div>
+
+        <div class="invariants-grid">
+          <article class="inv-card">
+            <div class="inv-num">01 / PRIVACY</div>
+            <h3 data-i18n="inv1_h">Private Files Never Leave Your Mac</h3>
+            <p data-i18n="inv1_p">
+              Unreleased papers, expert interview recordings, internal memos, and earnings drafts shouldn't be uploaded to third-party clouds. TransFolio runs managed Apple Silicon ASR (Qwen3-ASR / Whisper) locally and writes plain Markdown to your Obsidian Vault.
+            </p>
+            <div class="inv-pill">Obsidian Vault · Local MLX ASR · Overnight AC-Only Sync</div>
+          </article>
+
+          <article class="inv-card">
+            <div class="inv-num">02 / VERIFICATION</div>
+            <h3 data-i18n="inv2_h">One-Digit Hallucinations Blocked Before Publish</h3>
+            <p data-i18n="inv2_p">
+              When an LLM turns 98.4% into 99.4%, humans skim right past it. TransFolio's pure Python standard-library verifier checks every excerpt verbatim against line numbers and podcast timestamps—refusing to seal fabricated quotes.
+            </p>
+            <div class="inv-pill">wiki seal · QUOTE_NOT_FOUND · Line & Timestamp Anchors</div>
+          </article>
+
+          <article class="inv-card">
+            <div class="inv-num">03 / EVOLUTION</div>
+            <h3 data-i18n="inv3_h">Living Wiki That Evolves With New Evidence</h3>
+            <p data-i18n="inv3_p">
+              When a new study narrows or contradicts your published notes, Dreaming detects shifted anchors and missing quotes, drafting an Obsidian review diff. Approve to commit atomically to Git—or revert in one command with full history.
+            </p>
+            <div class="inv-pill">prepare --dream · Git Publish & Revert · Read-Only Q&A</div>
+          </article>
+        </div>
+
+        <div class="pipeline" aria-label="Workflow architecture">
+          <div class="pipe-step">
+            <strong>1. Capture</strong>
+            <span data-i18n="pipe1">arXiv, YouTube, Podcasts (RSS/Apple/Xiaoyuzhou), Web, PDF + Local ASR</span>
+          </div>
+          <div class="pipe-step">
+            <strong>2. Evidence & Digest</strong>
+            <span data-i18n="pipe2">SHA-256 versioned Markdown + validated reading manuscript</span>
+          </div>
+          <div class="pipe-step">
+            <strong>3. Seal Gate</strong>
+            <span data-i18n="pipe3">Deterministic verbatim quote check blocks hallucinations</span>
+          </div>
+          <div class="pipe-step">
+            <strong>4. Obsidian Review</strong>
+            <span data-i18n="pipe4">Human diff approval → atomic Git publish or instant revert</span>
+          </div>
+          <div class="pipe-step">
+            <strong>5. Dreaming & Q&A</strong>
+            <span data-i18n="pipe5">Drift detection on new sources + strictly read-only Q&A</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Demo & Open-Source CLI -->
+    <section class="band" id="demo">
+      <div class="container">
+        <div class="section-head">
+          <div>
+            <div class="section-kicker" data-i18n="demo_kicker">See It Run Locally</div>
+            <h2 data-i18n="demo_title">2-Minute Walkthrough & Instant CLI Setup</h2>
+          </div>
+          <p class="section-sub" data-i18n="demo_sub">
+            Zero pre-installed Homebrew, Node, or Poppler binaries required. Try the open-source core today with Codex or Claude Code.
+          </p>
+        </div>
+
+        <div class="demo-grid">
+          <div class="video-frame" id="video-slot">
+            <div class="play-badge">▶</div>
+            <div style="font-weight:600; font-size:16px; margin-bottom:6px;" data-i18n="video_title">2-Minute Walkthrough Video</div>
+            <div style="font-size:13.5px; color:#ACA59A; max-width:360px;" data-i18n="video_sub">
+              Watch: local capture → 99.4% hallucination blocked by `wiki seal` → Dreaming contradiction recheck → Git-atomic revert.
+            </div>
+            <a id="video-link-btn" href="#early-bird" class="btn btn-outline btn-sm" style="margin-top:16px; background:transparent; color:#EDEAE3; border-color:#565149;" data-i18n="video_cta">Get Notified When Desktop Demo Drops</a>
+          </div>
+
+          <div class="cli-box">
+            <div>
+              <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
+                <span style="font-family:var(--font-mono); font-size:12px; color:#ACA59A;">OPEN-SOURCE CORE · QUICKSTART</span>
+                <button type="button" id="copy-cli" class="btn btn-sm" style="background:#2E2C28; color:#EDEAE3; border:1px solid #48443E; padding:4px 10px; font-family:var(--font-mono); font-size:11px;">Copy</button>
+              </div>
+              <pre id="cli-snippet"><span class="cli-comment"># 1. Clone & one-command setup (isolated .venv + MCP)</span>
+<span class="cli-cmd">git clone https://github.com/tonylt/transfolio.git</span>
+<span class="cli-cmd">cd transfolio && ./install.sh</span>
+
+<span class="cli-comment"># 2. Optional: managed Apple Silicon local ASR</span>
+<span class="cli-cmd">wiki asr setup --engine qwen3-asr && wiki asr start</span>
+
+<span class="cli-comment"># 3. Launch Codex or Claude Code with Vault + MCP mounted</span>
+<span class="cli-cmd">wiki agent</span>
+
+<span class="cli-comment"># 4. Verify offline benchmark (6/6 deterministic gates)</span>
+<span class="cli-cmd">PYTHONPATH=src python3 benchmarks/v1/evaluate.py --mode reference</span></pre>
+            </div>
+            <div style="font-size:12.5px; color:#9E978C; border-top:1px solid #2E2C28; padding-top:12px;" data-i18n="cli_note">
+              Core engine, MCP server, Skills, and Benchmark v1 are Apache-2.0 open source forever.
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Pricing -->
+    <section class="band" id="pricing">
+      <div class="container">
+        <div class="section-head">
+          <div>
+            <div class="section-kicker" data-i18n="price_kicker">Transparent Open-Core Pricing</div>
+            <h2 data-i18n="price_title">Free Trust Engine. Pay Only for Zero-Setup UX & Team Scale.</h2>
+          </div>
+          <p class="section-sub" data-i18n="price_sub">
+            Your Markdown, Git history, and `seal` verification are never paywalled. Buy Desktop Pro once—no forced rental for your own notes.
+          </p>
+        </div>
+
+        <div class="pricing-grid">
+          <!-- Free Core -->
+          <div class="price-card">
+            <div class="tier-name" data-i18n="t1_name">Open-Source Core</div>
+            <div class="tier-price">$0 <small data-i18n="t1_unit">Apache-2.0 forever</small></div>
+            <p class="tier-desc" data-i18n="t1_desc">For developers comfortable with Terminal, Python, and Codex / Claude Code.</p>
+            <ul class="tier-list">
+              <li><span class="chk">✓</span><span data-i18n="t1_f1">Full CLI, stdio MCP server & Agent Skills</span></li>
+              <li><span class="chk">✓</span><span data-i18n="t1_f2">Verbatim citation sealing (`seal`) & Dreaming</span></li>
+              <li><span class="chk">✓</span><span data-i18n="t1_f3">Git-atomic publish, revert & read-only Q&A</span></li>
+              <li><span class="chk">✓</span><span data-i18n="t1_f4">Managed local Qwen3-ASR / Whisper & overnight sync</span></li>
+              <li><span class="chk">✓</span><span data-i18n="t1_f5">Offline Benchmark v1 (131 unit tests + 6 tasks)</span></li>
+            </ul>
+            <a id="tier-github" href="https://github.com/tonylt/transfolio" target="_blank" rel="noopener" class="btn btn-outline" data-i18n="t1_cta">Clone on GitHub →</a>
+          </div>
+
+          <!-- Desktop Pro -->
+          <div class="price-card featured">
+            <div class="featured-badge" data-i18n="t2_badge">Early Bird · Limited Batch</div>
+            <div class="tier-name" data-i18n="t2_name">Desktop Pro (macOS)</div>
+            <div class="tier-price" data-i18n-html="t2_price">$49 <small>one-time · reg. $79</small></div>
+            <p class="tier-desc" data-i18n="t2_desc">For researchers, PhDs, analysts & writers who want a zero-setup local NotebookLM.</p>
+            <ul class="tier-list">
+              <li><span class="chk">✓</span><span data-i18n="t2_f1">Everything in Open-Source Core included</span></li>
+              <li><span class="chk">✓</span><span data-i18n="t2_f2">Native macOS app: drag-and-drop PDFs & URLs, zero terminal</span></li>
+              <li><span class="chk">✓</span><span data-i18n="t2_f3">One-click Apple Silicon ASR / TTS & local distilled SLM</span></li>
+              <li><span class="chk">✓</span><span data-i18n="t2_f4">Visual split-screen diff review & 1-click source line jump</span></li>
+              <li><span class="chk">✓</span><span data-i18n="t2_f5">Studio Pro exports: editable mindmaps, slides & dual-host audio</span></li>
+              <li><span class="chk">✓</span><span data-i18n="t2_f6">1 year of updates included · keep forever · optional $39/yr renewal</span></li>
+            </ul>
+            <a href="#early-bird" class="btn btn-seal" data-select-tier="early-bird" data-i18n="t2_cta">Reserve Early Bird Seat →</a>
+          </div>
+
+          <!-- Team On-Prem -->
+          <div class="price-card">
+            <div class="tier-name" data-i18n="t3_name">Team / On-Prem Pilot</div>
+            <div class="tier-price" data-i18n-html="t3_price">$3,000 <small>/ 3-mo pilot</small></div>
+            <p class="tier-desc" data-i18n="t3_desc">For investment funds, research labs, legal & consulting teams with strict data rules.</p>
+            <ul class="tier-list">
+              <li><span class="chk">✓</span><span data-i18n="t3_f1">100% air-gapped / intranet Mac Studio or Linux deployment</span></li>
+              <li><span class="chk">✓</span><span data-i18n="t3_f2">Multi-reviewer approval workflow & full Git audit trail</span></li>
+              <li><span class="chk">✓</span><span data-i18n="t3_f3">1 custom internal source adapter (PDF folders / Feishu / Notion)</span></li>
+              <li><span class="chk">✓</span><span data-i18n="t3_f4">Pilot fee 100% credited toward annual team license</span></li>
+              <li><span class="chk">✓</span><span data-i18n="t3_f5">Zero lock-in: team keeps all Markdown & Git history forever</span></li>
+            </ul>
+            <a href="#early-bird" class="btn btn-primary" data-select-tier="team-pilot" data-i18n="t3_cta">Book 20-Min Team Demo →</a>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Early Bird & Team Form -->
+    <section class="band" id="early-bird">
+      <div class="container form-wrap">
+        <div>
+          <div class="section-kicker" data-i18n="form_kicker">14-Day Public Validation</div>
+          <h2 data-i18n="form_title">Lock Early Bird Pricing or Request a Team Pilot</h2>
+          <p style="color:var(--ink-secondary); margin:16px 0 24px; font-size:15px;" data-i18n="form_lead">
+            We build in the open and ship based on real researcher demand—not guesswork. Leave your workflow priorities to lock the Early Bird rate or schedule a 20-minute intranet demo.
+          </p>
+
+          <div class="guarantee-box">
+            <h3 data-i18n="guar_h">Zero-Risk Founder Guarantee</h3>
+            <ul>
+              <li data-i18n="guar_1">Early Bird locks $49 / ¥199 one-time pricing (regular $79 / ¥399) with 1 year of updates.</li>
+              <li data-i18n="guar_2">100% unconditional refund anytime before delivery or within 30 days after launch.</li>
+              <li data-i18n="guar_3">Your files remain plain Markdown in Obsidian + Git—no proprietary database, ever.</li>
+            </ul>
+          </div>
+        </div>
+
+        <form class="form-card" id="waitlist-form">
+          <div class="field-row">
+            <div class="field">
+              <label for="f-name" data-i18n="lbl_name">Name</label>
+              <input id="f-name" name="name" type="text" required placeholder="Alex / 张明" />
+            </div>
+            <div class="field">
+              <label for="f-contact" data-i18n="lbl_contact">Email or WeChat</label>
+              <input id="f-contact" name="contact" type="text" required placeholder="you@domain.com" />
+            </div>
+          </div>
+
+          <div class="field-row">
+            <div class="field">
+              <label for="f-role" data-i18n="lbl_role">Primary Research Workflow</label>
+              <select id="f-role" name="role">
+                <option value="academic" data-i18n="opt_academic">Academic / Paper Research</option>
+                <option value="investing" data-i18n="opt_investing">Investing / Equity & Market Analysis</option>
+                <option value="creator" data-i18n="opt_creator">Deep Content Creation & Podcasts</option>
+                <option value="engineering" data-i18n="opt_engineering">AI / Engineering R&D</option>
+                <option value="legal_consulting" data-i18n="opt_legal">Legal / Consulting / Compliance</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="f-tier" data-i18n="lbl_tier">Interest Option</label>
+              <select id="f-tier" name="tier">
+                <option value="early-bird" data-i18n="opt_eb">Lock Early Bird Desktop Pro ($49 / ¥199)</option>
+                <option value="oss-updates" data-i18n="opt_oss">Using Open-Source CLI — Notify on Launch</option>
+                <option value="team-pilot" data-i18n="opt_team">Team / On-Prem 3-Month Pilot Demo</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="field">
+            <label data-i18n="lbl_pains">Top features you would actually pay for (select up to 2)</label>
+            <div class="chip-group">
+              <label class="chip-label"><input type="checkbox" name="pain" value="macos-app" checked /> <span data-i18n="p_app">Zero-setup macOS App</span></label>
+              <label class="chip-label"><input type="checkbox" name="pain" value="local-asr" /> <span data-i18n="p_asr">1-Click Local ASR/SLM</span></label>
+              <label class="chip-label"><input type="checkbox" name="pain" value="visual-diff" /> <span data-i18n="p_diff">Visual Diff & Quote Jump</span></label>
+              <label class="chip-label"><input type="checkbox" name="pain" value="studio" /> <span data-i18n="p_studio">Studio Mindmap / Slides / Audio</span></label>
+              <label class="chip-label"><input type="checkbox" name="pain" value="team-onprem" /> <span data-i18n="p_team">Intranet Team Review</span></label>
+            </div>
+          </div>
+
+          <div class="field">
+            <label for="f-note" data-i18n="lbl_note">Biggest friction in your current workflow (optional)</label>
+            <textarea id="f-note" name="note" rows="2" placeholder="e.g., 2-hour Chinese/English podcasts, private PDFs, or team citation audits..."></textarea>
+          </div>
+
+          <button type="submit" class="btn btn-seal" style="width:100%;" data-i18n="btn_submit">Submit & Reserve Early Bird →</button>
+          <div class="form-status" id="form-status" role="status" aria-live="polite"></div>
+        </form>
+      </div>
+    </section>
+
+    <!-- FAQ -->
+    <section class="band" id="faq">
+      <div class="container">
+        <div class="section-head">
+          <div>
+            <div class="section-kicker">FAQ</div>
+            <h2 data-i18n="faq_title">Straight Answers</h2>
+          </div>
+        </div>
+
+        <div class="faq-list">
+          <details class="faq-item" open>
+            <summary data-i18n="q1">Will you ever paywall `seal`, Git export, or my Markdown files?</summary>
+            <p data-i18n="a1">Never. Your Vault is plain Markdown and Git. The open-source core (`seal`, `Dreaming`, Git transactions, local MCP, and Benchmark v1) is Apache-2.0 forever. Desktop Pro charges strictly for zero-setup UX, bundled local model management, visual diff review, and Studio templates.</p>
+          </details>
+
+          <details class="faq-item" open>
+            <summary data-i18n="q2">Why one-time + optional renewal instead of a monthly subscription?</summary>
+            <p data-i18n="a2">Because TransFolio runs on your own hardware and stores files on your own drive. You should never rent access to your own notes. Pay once, keep that version forever, and renew ($39/yr) only when you want new web adapters, local model updates, and Studio improvements.</p>
+          </details>
+
+          <details class="faq-item">
+            <summary data-i18n="q3">When does Desktop Pro ship, and how do refunds work?</summary>
+            <p data-i18n="a3">Early Bird directly validates and funds our 6-week macOS Desktop v1 build immediately after the 14-day public validation window. If we miss the delivery window—or if you try it and don't love it—reply once for a 100% refund.</p>
+          </details>
+
+          <details class="faq-item">
+            <summary data-i18n="q4">Can my research team run TransFolio completely offline / on-prem?</summary>
+            <p data-i18n="a4">Yes. The core engine has zero cloud dependencies, and local Apple Silicon MLX / Linux GPU endpoints keep audio, PDFs, and synthesis inside your intranet. Select "Team / On-Prem Pilot" above to book a 20-minute walkthrough.</p>
+          </details>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Footer -->
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div>
+        <strong>TransFolio</strong> · Apache License 2.0 ·
+        <a id="footer-github" href="https://github.com/tonylt/transfolio" target="_blank" rel="noopener" style="text-decoration:underline;">GitHub</a>
+      </div>
+      <div class="tribute" data-i18n="tribute">In memory of Chuan.</div>
+    </div>
+  </footer>
+
+  <script>
+    // =========================================================================
+    // DEPLOY CONFIGURATION — Edit these 5 values before publishing!
+    // =========================================================================
+    const SITE_CONFIG = {
+      GITHUB_URL: "https://github.com/tonylt/transfolio",
+      // Optional: paste your Formspree / Tally / Cloudflare Worker / Feishu Webhook URL
+      FORM_ENDPOINT: "",
+      // Optional: paste your LemonSqueezy / Gumroad / 小报童 direct checkout URLs
+      CHECKOUT_URL_EN: "",
+      CHECKOUT_URL_ZH: "",
+      // Optional: YouTube / Bilibili embed URL (e.g. "https://www.youtube.com/embed/VIDEO_ID")
+      DEMO_EMBED_URL: "",
+      // Fallback contact email used when FORM_ENDPOINT is blank
+      CONTACT_EMAIL: "hello@transfolio.app",
+    };
+
+    const COPY = {
+      en: {
+        nav_how: "How It Works",
+        nav_demo: "Demo & CLI",
+        nav_pricing: "Pricing",
+        nav_early: "Early Bird",
+        nav_faq: "FAQ",
+        hero_eyebrow: "Local-First · Verbatim Sealed · Obsidian & Git",
+        hero_title: "Your Private, <em>Auditable</em> NotebookLM — on Obsidian & Git.",
+        hero_lead: "Turn arXiv papers, podcasts, YouTube videos, and private PDFs into a living local research wiki. Every claim is deterministically sealed against exact source lines—zero cloud lock-in, zero silent hallucinations.",
+        hero_cta_primary: "Reserve Desktop Pro — $49 Early Bird",
+        hero_cta_secondary: "Try Open-Source CLI Free →",
+        hero_trust: "One-time purchase includes 1 year of updates. Keep your version forever. 100% unconditional refund anytime before or within 30 days of delivery.",
+        m1_label: "Local Markdown & Git",
+        m2_label: "Offline Stdlib Tests Passing",
+        m3_label: "Secrets Stored in Vault",
+        wb_btn_bad: "1-Digit Hallucination",
+        wb_btn_good: "Verified Quote",
+        wb_candidate_label: "Agent Candidate Draft (reviews/r1)",
+        inv_kicker: "Built on First Principles",
+        inv_title: "Why Researchers Leave Cloud Notebooks",
+        inv_sub: "Cloud AI tools optimize for quick chats, not long-term truth. TransFolio enforces deterministic verification and local ownership at every step.",
+        inv1_h: "Private Files Never Leave Your Mac",
+        inv1_p: "Unreleased papers, expert interview recordings, internal memos, and earnings drafts shouldn't be uploaded to third-party clouds. TransFolio runs managed Apple Silicon ASR (Qwen3-ASR / Whisper) locally and writes plain Markdown to your Obsidian Vault.",
+        inv2_h: "One-Digit Hallucinations Blocked Before Publish",
+        inv2_p: "When an LLM turns 98.4% into 99.4%, humans skim right past it. TransFolio's pure Python standard-library verifier checks every excerpt verbatim against line numbers and podcast timestamps—refusing to seal fabricated quotes.",
+        inv3_h: "Living Wiki That Evolves With New Evidence",
+        inv3_p: "When a new study narrows or contradicts your published notes, Dreaming detects shifted anchors and missing quotes, drafting an Obsidian review diff. Approve to commit atomically to Git—or revert in one command with full history.",
+        pipe1: "arXiv, YouTube, Podcasts (RSS/Apple/Xiaoyuzhou), Web, PDF + Local ASR",
+        pipe2: "SHA-256 versioned Markdown + validated reading manuscript",
+        pipe3: "Deterministic verbatim quote check blocks hallucinations",
+        pipe4: "Human diff approval → atomic Git publish or instant revert",
+        pipe5: "Drift detection on new sources + strictly read-only Q&A",
+        demo_kicker: "See It Run Locally",
+        demo_title: "2-Minute Walkthrough & Instant CLI Setup",
+        demo_sub: "Zero pre-installed Homebrew, Node, or Poppler binaries required. Try the open-source core today with Codex or Claude Code.",
+        video_title: "2-Minute Walkthrough Video",
+        video_sub: "Watch: local capture → 99.4% hallucination blocked by `wiki seal` → Dreaming contradiction recheck → Git-atomic revert.",
+        video_cta: "Get Notified When Desktop Demo Drops",
+        cli_note: "Core engine, MCP server, Skills, and Benchmark v1 are Apache-2.0 open source forever.",
+        price_kicker: "Transparent Open-Core Pricing",
+        price_title: "Free Trust Engine. Pay Only for Zero-Setup UX & Team Scale.",
+        price_sub: "Your Markdown, Git history, and `seal` verification are never paywalled. Buy Desktop Pro once—no forced rental for your own notes.",
+        t1_name: "Open-Source Core",
+        t1_unit: "Apache-2.0 forever",
+        t1_desc: "For developers comfortable with Terminal, Python, and Codex / Claude Code.",
+        t1_f1: "Full CLI, stdio MCP server & Agent Skills",
+        t1_f2: "Verbatim citation sealing (`seal`) & Dreaming",
+        t1_f3: "Git-atomic publish, revert & read-only Q&A",
+        t1_f4: "Managed local Qwen3-ASR / Whisper & overnight sync",
+        t1_f5: "Offline Benchmark v1 (131 unit tests + 6 tasks)",
+        t1_cta: "Clone on GitHub →",
+        t2_badge: "Early Bird · Limited Batch",
+        t2_name: "Desktop Pro (macOS)",
+        t2_price: "$49 <small>one-time · reg. $79</small>",
+        t2_desc: "For researchers, PhDs, analysts & writers who want a zero-setup local NotebookLM.",
+        t2_f1: "Everything in Open-Source Core included",
+        t2_f2: "Native macOS app: drag-and-drop PDFs & URLs, zero terminal",
+        t2_f3: "One-click Apple Silicon ASR / TTS & local distilled SLM",
+        t2_f4: "Visual split-screen diff review & 1-click source line jump",
+        t2_f5: "Studio Pro exports: editable mindmaps, slides & dual-host audio",
+        t2_f6: "1 year of updates included · keep forever · optional $39/yr renewal",
+        t2_cta: "Reserve Early Bird Seat →",
+        t3_name: "Team / On-Prem Pilot",
+        t3_price: "$3,000 <small>/ 3-mo pilot</small>",
+        t3_desc: "For investment funds, research labs, legal & consulting teams with strict data rules.",
+        t3_f1: "100% air-gapped / intranet Mac Studio or Linux deployment",
+        t3_f2: "Multi-reviewer approval workflow & full Git audit trail",
+        t3_f3: "1 custom internal source adapter (PDF folders / Feishu / Notion)",
+        t3_f4: "Pilot fee 100% credited toward annual team license",
+        t3_f5: "Zero lock-in: team keeps all Markdown & Git history forever",
+        t3_cta: "Book 20-Min Team Demo →",
+        form_kicker: "14-Day Public Validation",
+        form_title: "Lock Early Bird Pricing or Request a Team Pilot",
+        form_lead: "We build in the open and ship based on real researcher demand—not guesswork. Leave your workflow priorities to lock the Early Bird rate or schedule a 20-minute intranet demo.",
+        guar_h: "Zero-Risk Founder Guarantee",
+        guar_1: "Early Bird locks $49 / ¥199 one-time pricing (regular $79 / ¥399) with 1 year of updates.",
+        guar_2: "100% unconditional refund anytime before delivery or within 30 days after launch.",
+        guar_3: "Your files remain plain Markdown in Obsidian + Git—no proprietary database, ever.",
+        lbl_name: "Name",
+        lbl_contact: "Email or WeChat",
+        lbl_role: "Primary Research Workflow",
+        opt_academic: "Academic / Paper Research",
+        opt_investing: "Investing / Equity & Market Analysis",
+        opt_creator: "Deep Content Creation & Podcasts",
+        opt_engineering: "AI / Engineering R&D",
+        opt_legal: "Legal / Consulting / Compliance",
+        lbl_tier: "Interest Option",
+        opt_eb: "Lock Early Bird Desktop Pro ($49 / ¥199)",
+        opt_oss: "Using Open-Source CLI — Notify on Launch",
+        opt_team: "Team / On-Prem 3-Month Pilot Demo",
+        lbl_pains: "Top features you would actually pay for (select up to 2)",
+        p_app: "Zero-setup macOS App",
+        p_asr: "1-Click Local ASR/SLM",
+        p_diff: "Visual Diff & Quote Jump",
+        p_studio: "Studio Mindmap / Slides / Audio",
+        p_team: "Intranet Team Review",
+        lbl_note: "Biggest friction in your current workflow (optional)",
+        btn_submit: "Submit & Reserve Early Bird →",
+        faq_title: "Straight Answers",
+        q1: "Will you ever paywall `seal`, Git export, or my Markdown files?",
+        a1: "Never. Your Vault is plain Markdown and Git. The open-source core (`seal`, `Dreaming`, Git transactions, local MCP, and Benchmark v1) is Apache-2.0 forever. Desktop Pro charges strictly for zero-setup UX, bundled local model management, visual diff review, and Studio templates.",
+        q2: "Why one-time + optional renewal instead of a monthly subscription?",
+        a2: "Because TransFolio runs on your own hardware and stores files on your own drive. You should never rent access to your own notes. Pay once, keep that version forever, and renew ($39/yr) only when you want new web adapters, local model updates, and Studio improvements.",
+        q3: "When does Desktop Pro ship, and how do refunds work?",
+        a3: "Early Bird directly validates and funds our 6-week macOS Desktop v1 build immediately after the 14-day public validation window. If we miss the delivery window—or if you try it and don't love it—reply once for a 100% refund.",
+        q4: "Can my research team run TransFolio completely offline / on-prem?",
+        a4: "Yes. The core engine has zero cloud dependencies, and local Apple Silicon MLX / Linux GPU endpoints keep audio, PDFs, and synthesis inside your intranet. Select \"Team / On-Prem Pilot\" above to book a 20-minute walkthrough.",
+        tribute: "In memory of Chuan.",
+      },
+      zh: {
+        nav_how: "核心原理",
+        nav_demo: "演示与安装",
+        nav_pricing: "定价对比",
+        nav_early: "锁定早鸟",
+        nav_faq: "常见问题",
+        hero_eyebrow: "本地优先 · 逐字封存 · Obsidian & Git",
+        hero_title: "装在自己 Mac 上的<em>可审计版</em> NotebookLM。",
+        hero_lead: "把 arXiv 论文、播客（含小宇宙 / Apple Podcasts）、YouTube 视频和私有 PDF，沉淀成你本地 Obsidian 里的活知识库。数据不出硬盘，每条结论逐字核验原文行号与时间戳，杜绝 AI 编造引文。",
+        hero_cta_primary: "锁定 macOS 桌面端早鸟 — ¥199 买断",
+        hero_cta_secondary: "免费试用开源 CLI 版 →",
+        hero_trust: "买断含 1 年更新，到期永久保留已购版本。未按期交付或上手不满意，随时 100% 无条件全额退款。",
+        m1_label: "本地 Markdown & Git",
+        m2_label: "纯标准库离线单测通过",
+        m3_label: "Vault 零明文密钥落盘",
+        wb_btn_bad: "模拟 1 位数字幻觉",
+        wb_btn_good: "修正为真实原话",
+        wb_candidate_label: "Agent 生成的候选主题页 (reviews/r1)",
+        inv_kicker: "第一性原理设计",
+        inv_title: "为什么严肃研究者不敢把核心资料交给云端 Notebook",
+        inv_sub: "云端 AI 工具为一次性聊天而建，而不是为长期可验证的知识复利。TransFolio 在每一步都设立了确定性硬门控。",
+        inv1_h: "敏感资料绝不上传云端",
+        inv1_p: "未发表论文、专家访谈录音、内部研报草稿绝不能上传第三方云端。TransFolio 在 Apple Silicon 本地托管 Qwen3-ASR / Whisper，所有原文、整理稿和主题页全部落在你自己的 Obsidian 文件夹。",
+        inv2_h: "AI 编错 1 位数字，发布前当场拦住",
+        inv2_p: "论文写的是 98.4%，大模型顺手改成 99.4%——人眼扫读极易漏掉。纯 Python 标准库引擎在发布前逐字回查行号与时间戳，虚构或改错原话立刻报 QUOTE_NOT_FOUND 拒绝封存。",
+        inv3_h: "新证据一来，自动告诉你哪些旧结论站不住了",
+        inv3_p: "加入反例新资料或原文变动时，Dreaming 自动检出引文漂移与冲突，生成新旧证据对照的 Obsidian 审稿单。批准才原子提交 Git，事后误判也能一键撤回并保留完整历史。",
+        pipe1: "arXiv / YouTube / 播客(RSS·小宇宙) / 网页 / PDF + 本地 ASR",
+        pipe2: "SHA-256 内容寻址原文 + 通过覆盖校验的整理稿",
+        pipe3: "确定性逐字引文校验，直接阻断 AI 幻觉",
+        pipe4: "Obsidian 人工看 Diff 签发 → Git 原子发布或一键撤回",
+        pipe5: "新证据触发 Dreaming 修订 + 新会话严格只读问答",
+        demo_kicker: "实机本地运行",
+        demo_title: "2 分钟实操演示与开源 CLI 一键上手",
+        demo_sub: "不依赖预装 Homebrew、Node 或 Poppler。开发者现在就可以搭配 Codex / Claude Code 免费跑通完整闭环。",
+        video_title: "2 分钟实操演示视频",
+        video_sub: "实拍：本地采集 → 99.4% 幻觉被 `wiki seal` 当场拦截 → Dreaming 检出反例限定 → Git 原子撤回。",
+        video_cta: "预约桌面端实拍演示通知",
+        cli_note: "核心引擎、本地 MCP、Agent Skills 与 Benchmark v1 以 Apache-2.0 永久免费开源。",
+        price_kicker: "透明 Open-Core 分层",
+        price_title: "信任内核永久免费开源，只为零配置体验与团队级需求付费。",
+        price_sub: "你的 Markdown 文件、Git 历史与 `seal` 引文校验永不设付费墙。个人桌面端买断含年更，拒绝为打开自己的笔记交月租。",
+        t1_name: "开源内核（CLI / MCP）",
+        t1_unit: "Apache-2.0 永久免费",
+        t1_desc: "适合习惯终端、Python 与 Codex / Claude Code 的开发者。",
+        t1_f1: "完整 CLI、零依赖本地 stdio MCP 与 Agent Skills",
+        t1_f2: "逐字引文封存 (`seal`) 与 Dreaming 证据漂移检测",
+        t1_f3: "Git 原子发布、历史撤回与只读问答不变量",
+        t1_f4: "本地托管 Qwen3-ASR / Whisper 与夜间电源守卫同步",
+        t1_f5: "离线 Benchmark v1（131 项单测 + 6 项确定性任务）",
+        t1_cta: "前往 GitHub 免费克隆 →",
+        t2_badge: "早鸟批次 · 限时锁价",
+        t2_name: "macOS 桌面端 Pro",
+        t2_price: "¥199 <small>早鸟买断 · 正式 ¥399</small>",
+        t2_desc: "适合不想折腾终端的独立研究者、博士、投研分析师与深度创作者。",
+        t2_f1: "包含开源内核全部能力，本地文件 100% 互通",
+        t2_f2: "原生 macOS 客户端：拖入 PDF/链接即用，免配环境与 .venv",
+        t2_f3: "一键内置 Apple Silicon 语音 ASR/TTS 与端侧蒸馏小模型",
+        t2_f4: "左右分屏可视化 Diff 审稿，点击引文直跳原文行号/时间戳",
+        t2_f5: "Studio Pro 导出：可编辑脑图、PPT 模板与双人播客音频",
+        t2_f6: "含 1 年更新，到期永久可用；次年续更 ¥99 完全自愿",
+        t2_cta: "锁定 ¥199 早鸟名额 →",
+        t3_name: "团队内网隐私试点",
+        t3_price: "¥1.5万起 <small>/ 3 个月试点</small>",
+        t3_desc: "适合投研机构、咨询、律所与研发实验室等数据严禁出境的团队。",
+        t3_f1: "100% 内网 Mac Studio / 私有服务器部署，录音研报零出境",
+        t3_f2: "多成员审校权限与完整 Git 审计追溯日志",
+        t3_f3: "协助打通 1 个团队内部信源（私有 PDF 目录 / 飞书 / Notion）",
+        t3_f4: "试点满意转年度团队版时，试点费 100% 抵扣首年年费",
+        t3_f5: "纯 Markdown + Git 交付，零厂商锁定，资产永久归团队",
+        t3_cta: "预约 20 分钟团队演示 →",
+        form_kicker: "14 天公开验证窗口",
+        form_title: "锁定桌面端早鸟价，或预约团队内网试点",
+        form_lead: "我们拒绝闭门造车，按真实研究者的付费痛点决定研发优先级。留下你的核心场景，锁定早鸟折扣或预约 20 分钟内网演示。",
+        guar_h: "创始人零风险承诺",
+        guar_1: "早鸟锁定 ¥199 / $49 买断价（正式版 ¥399 / $79），含 1 年更新。",
+        guar_2: "若未按期交付或试用 30 天内不满意，随时发一条消息 100% 全额退款。",
+        guar_3: "你的知识永远以纯 Markdown + Git 留在本地，绝不绑架数据。",
+        lbl_name: "称呼",
+        lbl_contact: "邮箱或微信号",
+        lbl_role: "你的核心研究场景",
+        opt_academic: "学术 / 论文研究",
+        opt_investing: "投研与行业分析",
+        opt_creator: "深度内容创作与播客整理",
+        opt_engineering: "AI / 技术研发与知识沉淀",
+        opt_legal: "律所 / 咨询 / 合规研究",
+        lbl_tier: "意向档位",
+        opt_eb: "锁定 macOS 桌面端早鸟买断（¥199 / $49）",
+        opt_oss: "先试用免费开源版，正式版上线通知我",
+        opt_team: "代表团队预约 3 个月内网隐私试点演示",
+        lbl_pains: "你最愿意付费解决的前 2 个痛点（可多选）",
+        p_app: "零配置 macOS 桌面端",
+        p_asr: "一键本地 ASR/端侧模型",
+        p_diff: "可视化 Diff 与引文跳转",
+        p_studio: "Studio 脑图 / PPT / 播客音频",
+        p_team: "团队内网多人审校",
+        lbl_note: "目前工作流里最让你头疼的一件事（选填）",
+        btn_submit: "提交并锁定早鸟资格 →",
+        faq_title: "直白回答",
+        q1: "以后会把 `seal` 校验、Git 导出或 Markdown 文件锁进付费墙吗？",
+        a1: "绝不会。你的 Vault 永远是纯 Markdown 和 Git。开源核心（`seal`、`Dreaming`、Git 事务、本地 MCP 与 Benchmark v1）以 Apache-2.0 永久开源。桌面端只为零配置体验、本地模型一键托管、可视化审稿和 Studio 模板收费。",
+        q2: "为什么用「买断 + 可选年更」，而不是强制月付订阅？",
+        a2: "因为软件跑在你自己的 Mac 上、文件存在你自己的硬盘里，你不该为打开自己的笔记交月租。买断一次即可永久使用已购版本；未来只想获取新站点适配器、新端侧模型和 Studio 升级时再自愿续更（¥99/年）。",
+        q3: "桌面端什么时候交付？如果不满意怎么退款？",
+        a3: "早鸟订单用于直接验证需求并启动为期 6 周的 macOS Desktop v1 研发。若未按期交付，或你在收到软件后 30 天内觉得不值，发一封邮件或微信即可 100% 原路退款。",
+        q4: "我们团队可以完全断网 / 在公司内网部署吗？",
+        a4: "完全可以。核心引擎零云端依赖，配合内网 Mac Studio 或 Linux GPU 运行本地语音转录和模型，原始录音与研报数据全程不出内网。在上方选择「团队内网隐私试点」即可预约 20 分钟演示。",
+        tribute: "谨以此项目纪念 Chuan。",
+      },
+    };
+
+    let currentLang = "en";
+    let simMode = "bad";
+
+    function applyConfig() {
+      ["nav-github", "hero-github", "tier-github", "footer-github"].forEach((id) => {
+        const el = document.getElementById(id);
+        if (el) el.href = SITE_CONFIG.GITHUB_URL;
+      });
+      if (SITE_CONFIG.DEMO_EMBED_URL) {
+        const slot = document.getElementById("video-slot");
+        slot.innerHTML = `<iframe src="${SITE_CONFIG.DEMO_EMBED_URL}" title="TransFolio Demo" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowfullscreen></iframe>`;
+      }
+    }
+
+    function renderWorkbench() {
+      const isBad = simMode === "bad";
+      const btnBad = document.getElementById("sim-bad");
+      const btnGood = document.getElementById("sim-good");
+      const claim = document.getElementById("wb-claim");
+      const quote = document.getElementById("wb-quote");
+      const res = document.getElementById("wb-result");
+
+      btnBad.className = isBad ? "active-bad" : "";
+      btnGood.className = isBad ? "" : "active-good";
+      quote.className = "candidate-quote " + (isBad ? "is-bad" : "is-good");
+      res.className = "gate-result " + (isBad ? "is-bad" : "is-good");
+
+      if (currentLang === "zh") {
+        claim.innerHTML = isBad
+          ? '批大小为 32 时，4 位量化保留了基线准确率的 <span class="hl-bad">99.4%</span> [S1]。'
+          : '批大小为 32 时，4 位量化保留了基线准确率的 <span class="hl-verified">98.4%</span> [S1]。';
+        quote.textContent = isBad
+          ? '- [S1] `quantization-paper`: "At batch size 32, 4-bit quantization retained 99.4 percent of baseline accuracy."'
+          : '- [S1] `quantization-paper`: "At batch size 32, 4-bit quantization retained 98.4 percent of baseline accuracy."';
+        res.innerHTML = isBad
+          ? '<div><span class="stamp stamp-bad">已拦截</span><code>error_code: "QUOTE_NOT_FOUND"</code></div><div style="margin-top:6px; opacity:0.9;">repair_hints.closest_lines → L09: "...retained 98.4 percent of baseline accuracy."<br/>封存已被确定性拒绝，正式 wiki/ 与 Git HEAD 零改动。</div>'
+          : '<div><span class="stamp stamp-good">已封存</span><code>seal_sha256: "8f4c2a19...b91e"</code></div><div style="margin-top:6px; opacity:0.9;">[S1] 精确回填行号 L09-L09 · 逐字匹配率 100%<br/>已生成 Obsidian 审稿单 reviews/r1/review.md，等待人工签发。</div>';
+      } else {
+        claim.innerHTML = isBad
+          ? '4-bit quantization retained <span class="hl-bad">99.4%</span> of baseline accuracy at batch size 32 [S1].'
+          : '4-bit quantization retained <span class="hl-verified">98.4%</span> of baseline accuracy at batch size 32 [S1].';
+        quote.textContent = isBad
+          ? '- [S1] `quantization-paper`: "At batch size 32, 4-bit quantization retained 99.4 percent of baseline accuracy."'
+          : '- [S1] `quantization-paper`: "At batch size 32, 4-bit quantization retained 98.4 percent of baseline accuracy."';
+        res.innerHTML = isBad
+          ? '<div><span class="stamp stamp-bad">BLOCKED</span><code>error_code: "QUOTE_NOT_FOUND"</code></div><div style="margin-top:6px; opacity:0.9;">repair_hints.closest_lines → L09: "...retained 98.4 percent of baseline accuracy."<br/>Publish gate refused. Formal wiki/ and Git HEAD untouched.</div>'
+          : '<div><span class="stamp stamp-good">SEALED</span><code>seal_sha256: "8f4c2a19...b91e"</code></div><div style="margin-top:6px; opacity:0.9;">[S1] Anchored to L09-L09 · Verbatim precision 100%<br/>Obsidian review card generated at reviews/r1/review.md. Ready for approval.</div>';
+      }
+    }
+
+    function setLanguage(lang) {
+      currentLang = lang === "zh" ? "zh" : "en";
+      document.documentElement.lang = currentLang === "zh" ? "zh-CN" : "en";
+      document.getElementById("btn-en").classList.toggle("active", currentLang === "en");
+      document.getElementById("btn-zh").classList.toggle("active", currentLang === "zh");
+
+      const dict = COPY[currentLang];
+      document.querySelectorAll("[data-i18n]").forEach((el) => {
+        const key = el.getAttribute("data-i18n");
+        if (dict[key]) el.textContent = dict[key];
+      });
+      document.querySelectorAll("[data-i18n-html]").forEach((el) => {
+        const key = el.getAttribute("data-i18n-html");
+        if (dict[key]) el.innerHTML = dict[key];
+      });
+      renderWorkbench();
+      try { localStorage.setItem("transfolio_lang", currentLang); } catch (_) {}
+    }
+
+    // Event bindings
+    document.getElementById("btn-en").addEventListener("click", () => setLanguage("en"));
+    document.getElementById("btn-zh").addEventListener("click", () => setLanguage("zh"));
+    document.getElementById("sim-bad").addEventListener("click", () => { simMode = "bad"; renderWorkbench(); });
+    document.getElementById("sim-good").addEventListener("click", () => { simMode = "good"; renderWorkbench(); });
+
+    document.querySelectorAll("[data-select-tier]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const tier = btn.getAttribute("data-select-tier");
+        const sel = document.getElementById("f-tier");
+        if (sel) sel.value = tier;
+      });
+    });
+
+    document.getElementById("copy-cli").addEventListener("click", async () => {
+      const text = document.getElementById("cli-snippet").innerText;
+      try {
+        await navigator.clipboard.writeText(text);
+        const b = document.getElementById("copy-cli");
+        b.textContent = currentLang === "zh" ? "已复制" : "Copied";
+        setTimeout(() => { b.textContent = "Copy"; }, 1800);
+      } catch (_) {}
+    });
+
+    document.getElementById("waitlist-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const status = document.getElementById("form-status");
+      const pains = Array.from(document.querySelectorAll('input[name="pain"]:checked')).map((i) => i.value);
+      const payload = {
+        name: document.getElementById("f-name").value.trim(),
+        contact: document.getElementById("f-contact").value.trim(),
+        role: document.getElementById("f-role").value,
+        tier: document.getElementById("f-tier").value,
+        pains,
+        note: document.getElementById("f-note").value.trim(),
+        lang: currentLang,
+        submitted_at: new Date().toISOString(),
+      };
+
+      if (SITE_CONFIG.FORM_ENDPOINT) {
+        try {
+          const resp = await fetch(SITE_CONFIG.FORM_ENDPOINT, {
+            method: "POST",
+            headers: { "Content-Type": "application/json", "Accept": "application/json" },
+            body: JSON.stringify(payload),
+          });
+          if (!resp.ok) throw new Error("HTTP " + resp.status);
+          const checkout = currentLang === "zh" ? SITE_CONFIG.CHECKOUT_URL_ZH : SITE_CONFIG.CHECKOUT_URL_EN;
+          status.className = "form-status ok";
+          status.innerHTML = currentLang === "zh"
+            ? `已收到登记！我们会尽快联系你。${checkout ? ` <a href="${checkout}" target="_blank" rel="noopener" style="text-decoration:underline;font-weight:600;">立即完成早鸟支付 →</a>` : ""}`
+            : `Reserved! We'll reach out shortly.${checkout ? ` <a href="${checkout}" target="_blank" rel="noopener" style="text-decoration:underline;font-weight:600;">Complete Early Bird Checkout →</a>` : ""}`;
+          e.target.reset();
+          return;
+        } catch (err) {
+          // Fall through to mailto fallback
+        }
+      }
+
+      const subject = encodeURIComponent(`[TransFolio ${payload.tier}] ${payload.name}`);
+      const body = encodeURIComponent(JSON.stringify(payload, null, 2));
+      const mailto = `mailto:${SITE_CONFIG.CONTACT_EMAIL}?subject=${subject}&body=${body}`;
+      status.className = "form-status info";
+      status.innerHTML = currentLang === "zh"
+        ? `当前为静态离线预览模式（尚未配置 FORM_ENDPOINT）。<a href="${mailto}" style="text-decoration:underline;font-weight:600;">点击用邮件发送你的早鸟登记</a>，或在部署前填入你的 Formspree / 飞书表单 Webhook。`
+        : `Static preview mode (FORM_ENDPOINT not configured yet). <a href="${mailto}" style="text-decoration:underline;font-weight:600;">Click to email your reservation</a>, or wire your Formspree / Worker endpoint in SITE_CONFIG.`;
+    });
+
+    // Boot
+    applyConfig();
+    let initial = "en";
+    try {
+      const saved = localStorage.getItem("transfolio_lang");
+      if (saved === "zh" || saved === "en") initial = saved;
+      else if ((navigator.language || "").toLowerCase().startsWith("zh")) initial = "zh";
+    } catch (_) {}
+    setLanguage(initial);
+  </script>
+</body>
+</html>
