@@ -25,6 +25,11 @@ def main() -> int:
     env.update(PYTHONPATH=str(ROOT / "src"), GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", PYTHONDONTWRITEBYTECODE="1")
     narration: list[str] = []
 
+    def emit(line: str) -> None:
+        narration.append(line)
+        if not args.json:
+            print(line, flush=True)
+
     def run(vault: Path, *argv: str) -> dict:
         proc = subprocess.run([sys.executable, "-m", "knowledge_wiki", "--vault", str(vault), *argv], cwd=ROOT, env=env, capture_output=True, text=True, timeout=30)
         try:
@@ -46,7 +51,7 @@ def main() -> int:
             if not demo.get("ok"):
                 raise AssertionError("wiki demo failed")
             data = demo["data"]
-            narration.append("Act 1 — Demo Vault: local-inference published; podcast digest validated; Dreaming proposal pending.")
+            emit("Act 1 — Demo Vault: local-inference published; podcast digest validated; Dreaming proposal pending.")
             pause()
             prep = run(vault, "prepare", "hallucination-check", "--source", "demo-quantization-paper", "--title", "Hallucination Check")
             if not prep.get("ok"):
@@ -62,7 +67,7 @@ def main() -> int:
             closest = hints.get("closest_lines", [])
             if sealed.get("ok") is not False or sealed.get("error_code") != "QUOTE_NOT_FOUND" or not closest:
                 raise AssertionError(f"hallucination was not blocked with closest_lines: {sealed}")
-            narration.append("Act 2 — Hallucination blocked: QUOTE_NOT_FOUND with closest_lines.")
+            emit("Act 2 — Hallucination blocked: QUOTE_NOT_FOUND with closest_lines.")
             pause()
             proposal = data["pending_dream_proposal"]
             review = run(vault, "review", proposal["proposal_id"])
@@ -70,7 +75,7 @@ def main() -> int:
                 raise AssertionError("Dreaming review failed")
             rd = review["data"]
             card = rd.get("review_card", {})
-            narration.append("Act 3 — Dreaming review: " + json.dumps({"dream_status": rd.get("dream_status"), "citation_count": rd.get("citation_count", card.get("citation_count")), "review_card_summary": {key: card.get(key) for key in ("title", "operation", "status", "summary_excerpt")}}, ensure_ascii=False))
+            emit("Act 3 — Dreaming review: " + json.dumps({"dream_status": rd.get("dream_status"), "citation_count": rd.get("citation_count", card.get("citation_count")), "review_card_summary": {key: card.get(key) for key in ("title", "operation", "status", "summary_excerpt")}}, ensure_ascii=False))
             pause()
             before = run(vault, "status")["data"].get("git_head")
             for command in (("topics",), ("search", "quantization"), ("show", "local-inference")):
@@ -79,12 +84,10 @@ def main() -> int:
             after = run(vault, "status")["data"].get("git_head")
             if not before or before != after:
                 raise AssertionError("read-only commands changed Git HEAD")
-            narration.append("Act 4 — Read-only Q&A: topics, search, show; Git HEAD unchanged.")
+            emit("Act 4 — Read-only Q&A: topics, search, show; Git HEAD unchanged.")
             result = {"demo_ok": True, "topic": "local-inference", "digest_valid": data["digest"]["valid"], "hallucination_blocked": True, "error_code": sealed["error_code"], "closest_lines_count": len(closest), "dream_review_ok": True, "dream_status": rd.get("dream_status"), "citation_count": rd.get("citation_count", card.get("citation_count")), "review_card_summary": {key: card.get(key) for key in ("title", "operation", "status", "summary_excerpt")}, "readonly_head_unchanged": True, "acts": narration}
         if args.json:
             print(json.dumps(result, ensure_ascii=False))
-        else:
-            print("\n".join(narration))
         return 0
     except (AssertionError, KeyError, OSError, TypeError, ValueError) as exc:
         if args.json:
