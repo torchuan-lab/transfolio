@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Standalone full and bilingual `translation.md` manuscripts. `folio validate-translation` and `wiki_validate_translation` check evidence links, coverage, and target-language prose and write `translation_validation.json` beside the translation.
 - Native Bilibili video capture for public `BV`, `av`, and `b23.tv` links with part selection, timestamped subtitles, Shorts labeling, and resumable ASR fallback.
 - Milestone 4 offline four-act walkthrough (`scripts/run_demo_walkthrough.py`), scorecard Markdown renderer (`scripts/render_benchmark_report.py`), Benchmark v1 report, capture adapter guide, and demo recording guide.
 - README comparison matrix, profiled MCP client configuration/token footprint, and honest boundaries sections in English and Chinese.

@@ -24,7 +24,7 @@ from .asr_manager import (
     watch_local_asr,
 )
 from .capture import capture_url, import_local_file, read_source_evidence
-from .digest import DIGEST_DEPTHS, validate_digest
+from .digest import DIGEST_DEPTHS, TRANSLATION_MODES, validate_digest, validate_translation
 from .dream import prepare_dream
 from .errors import ErrorCode, WikiError, error_response, ok_response
 from .feeds import (
@@ -244,6 +244,20 @@ def build_parser() -> argparse.ArgumentParser:
         "--depth",
         choices=DIGEST_DEPTHS,
         help="Validation depth (defaults to frontmatter depth, or deep if absent).",
+    )
+
+    p_translation = sub.add_parser(
+        "validate-translation",
+        help="Validate a full or bilingual library translation against its source evidence.",
+    )
+    _add_human_option(p_translation)
+    p_translation.add_argument("source_id", help="Registered source ID.")
+    p_translation.add_argument("translation_path", help="Vault-relative or absolute path to translation.md.")
+    p_translation.add_argument("--version", help="Specific source version (defaults to current_version).")
+    p_translation.add_argument(
+        "--mode",
+        choices=TRANSLATION_MODES,
+        help="Validation mode (defaults to frontmatter translation_mode, or full if absent).",
     )
 
     # folio sources (read-only list)
@@ -1059,14 +1073,15 @@ def main(argv: list[str] | None = None) -> int:
             _emit_result(cmd, data, human=human)
             return 0
 
-        if cmd == "validate-digest":
-            report = validate_digest(
-                vault,
-                args.source_id,
-                Path(args.digest_path),
-                version=args.version,
-                depth=args.depth,
-            )
+        if cmd in ("validate-digest", "validate-translation"):
+            if cmd == "validate-translation":
+                report = validate_translation(
+                    vault, args.source_id, Path(args.translation_path), version=args.version, mode=args.mode,
+                )
+            else:
+                report = validate_digest(
+                    vault, args.source_id, Path(args.digest_path), version=args.version, depth=args.depth,
+                )
             if not report["valid"]:
                 first_err = report["errors"][0]
                 raise WikiError(

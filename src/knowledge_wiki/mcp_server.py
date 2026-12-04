@@ -1,6 +1,6 @@
 """Zero-dependency local MCP (Model Context Protocol) stdio server for Knowledge Wiki.
 
-Exposes Knowledge Wiki's deterministic capture, import, digest validation, and
+Exposes Knowledge Wiki's deterministic capture, import, manuscript validation, and
 read-only/workflow inspection tools over JSON-RPC 2.0 stdio so Coding Agents
 (Codex CLI, Claude Code, etc.) can acquire external sources reliably with host
 network access while keeping their shell sandbox locked down.
@@ -20,7 +20,7 @@ from .adapters.base import HttpFetcher
 from .asr import resolve_asr_adapter
 from .asr_manager import asr_status
 from .capture import capture_url, import_local_file, read_source_evidence
-from .digest import DIGEST_DEPTHS, validate_digest
+from .digest import DIGEST_DEPTHS, TRANSLATION_MODES, validate_digest, validate_translation
 from .dream import prepare_dream
 from .errors import ErrorCode, WikiError, error_response, ok_response
 from .feeds import add_subscription, check_subscriptions, list_episodes, list_subscriptions, remove_subscription, update_subscription_policy
@@ -150,6 +150,34 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 },
             },
             "required": ["source_id", "digest_path"],
+        },
+    },
+    {
+        "name": "wiki_validate_translation",
+        "description": (
+            "Validate library/<source-id>/<version>/translation.md against its pinned evidence. "
+            "Checks frontmatter, evidence links, coverage, and target-language prose in full or bilingual mode. "
+            "Writes translation_validation.json in the same library directory."
+        ),
+        "annotations": {
+            "readOnlyHint": False,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "source_id": {"type": "string", "description": "Registered source ID."},
+                "translation_path": {"type": "string", "description": "Vault-relative or absolute path to translation.md."},
+                "vault": {"type": "string", "description": "Optional Vault path."},
+                "version": {"type": "string", "description": "Optional specific source version (defaults to current_version)."},
+                "mode": {
+                    "type": "string", "enum": list(TRANSLATION_MODES),
+                    "description": "Optional validation mode (defaults to frontmatter translation_mode, or full if absent).",
+                },
+            },
+            "required": ["source_id", "translation_path"],
         },
     },
     {
@@ -721,14 +749,20 @@ class KnowledgeWikiMcpServer:
                     language=str(args.get("lang") or "unknown"),
                     public_safe=bool(args.get("public_safe", False)),
                 )
-            elif name == "wiki_validate_digest":
+            elif name in ("wiki_validate_digest", "wiki_validate_translation"):
                 source_id = str(args.get("source_id") or "").strip()
-                digest_path = str(args.get("digest_path") or "").strip()
-                if not source_id or not digest_path:
-                    raise WikiError(ErrorCode.INVALID_INPUT, "Missing required arguments: source_id and digest_path")
-                report = validate_digest(
-                    vault, source_id, Path(digest_path), version=args.get("version"), depth=args.get("depth"),
-                )
+                path_arg = "translation_path" if name == "wiki_validate_translation" else "digest_path"
+                raw_path = str(args.get(path_arg) or "").strip()
+                if not source_id or not raw_path:
+                    raise WikiError(ErrorCode.INVALID_INPUT, f"Missing required arguments: source_id and {path_arg}")
+                if name == "wiki_validate_translation":
+                    report = validate_translation(
+                        vault, source_id, Path(raw_path), version=args.get("version"), mode=args.get("mode"),
+                    )
+                else:
+                    report = validate_digest(
+                        vault, source_id, Path(raw_path), version=args.get("version"), depth=args.get("depth"),
+                    )
                 if not report["valid"]:
                     first_err = report["errors"][0]
                     raise WikiError(

@@ -192,7 +192,7 @@ TransFolio 内置零依赖本地 stdio MCP 服务（`io.github.tonylt/transfolio
 | --- | --- | --- | --- |
 | `bridge` | `codex`、`claude-code`、`folio agent` | 6 | 宿主机联网桥接工具（`wiki_capture`、`wiki_list_episodes`、`wiki_feed_*`、`wiki_asr_status`），本地 Vault 工作流交由 Skills + CLI 执行 |
 | `reader` | `claude-desktop`、`cursor`、`windsurf` | 8 | `wiki_topics`、`wiki_search`、`wiki_show`、`wiki_read_evidence`、`wiki_sources`、`wiki_status`、`wiki_lint`、`wiki_capture`，以及只读 Resources 和 Prompts。其中只有 `wiki_capture` 会写入 Vault。 |
-| `full` | 直接运行 `folio mcp` | 25 | 采集、订阅、定时同步、整理稿校验、准备、审阅、提案、状态、体检与恢复 |
+| `full` | 直接运行 `folio mcp` | 26 | 采集、订阅、定时同步、整理稿和译文校验、准备、审阅、提案、状态、体检与恢复 |
 
 运行以下命令生成可直接粘贴的客户端配置。等 TransFolio 发布到 PyPI 后，可追加 `--uvx`：
 
@@ -240,7 +240,7 @@ folio asr configure --endpoint https://api.example.com/v1/audio/transcriptions -
 #### 常用工作流命令
 
 ```bash
-# 采集、导入与整理稿校验
+# 采集、导入与稿件校验
 folio capture https://arxiv.org/abs/2505.17612
 folio capture 'https://www.youtube.com/watch?v=dQw4w9WgXcQ'
 folio capture 'https://www.xiaoyuzhoufm.com/episode/EPISODE_ID' --asr qwen3-asr # Replace EPISODE_ID
@@ -248,6 +248,7 @@ folio capture /path/to/local-paper.pdf
 folio import /path/to/local-paper.pdf --kind paper
 folio sources --human
 folio validate-digest "$SOURCE_ID" "$DIGEST_PATH" --version "$SOURCE_VERSION"
+folio validate-translation "$SOURCE_ID" "library/$SOURCE_ID/$SOURCE_VERSION/translation.md" --version "$SOURCE_VERSION"
 
 # 准备、封存、审阅、发布与 Dreaming
 folio prepare local-inference --source "$PAPER_ID" --source "$PODCAST_ID" --title "本地推理"
@@ -270,6 +271,8 @@ folio recover
 `folio lint` 只读检查已提交的 wiki 页面，找出链接问题、过期内容、相对日期、页面膨胀和索引超限（200 行 / 25 KB 热索引预算），并给出修复建议。MCP 的 `reader` 和 `full` Profile 支持 `wiki_lint`，`bridge` 可通过 `folio lint` 执行相同检查。
 
 `folio validate-digest` 和 `full` MCP profile 的 `wiki_validate_digest` 会读取整理稿 YAML frontmatter 中的 `depth`，缺省使用 `deep`。CLI 可用 `--depth skim`，MCP 参数可用 `"depth": "skim"`，校验 frontmatter、原文链接、摘要和导航；`deep` 会按来源类型执行完整校验。
+
+对固定来源版本做完整翻译时，在整理稿旁撰写 `translation.md`。用 `translation_mode: full` 撰写完整目标语言译文，或用 `translation_mode: bilingual` 逐段对照原文与译文。`folio validate-translation` 从 frontmatter 读取模式，也可传 `--mode full` 或 `--mode bilingual`。`full` MCP profile 提供 `wiki_validate_translation`，`bridge` 和 `reader` 可使用 CLI。校验报告 `translation_validation.json` 与译文同目录。排版与修复步骤见 [digest 技能说明](skills/digest/SKILL.md#write-and-validate-a-standalone-translation)。
 
 整理稿默认使用标准 Markdown 相对链接。偏好 Obsidian 双链时，在 Vault 的 `.knowledge-wiki/config.json` 中设置 `"link_style": "obsidian_wikilink"`。校验器兼容两种链接。可在 `.knowledge-wiki/glossary.json` 中提供拼写纠正和翻译时保留的术语，例如 `{"terms": {"Black well": "Blackwell"}, "whitelist": ["Blackwell"]}`。
 
@@ -314,6 +317,7 @@ folio feed digest-config --disable
 | `feed` | `add` / `policy` / `sync` / `digest-config` / `schedule {install,status,uninstall,print-config <systemd\|cron>}` / `list` / `check` / `remove` |
 | `asr` | `setup` / `configure` / `start` / `restart` / `status` / `watch` / `logs` / `stop` / `disable` |
 | `validate-digest` | `<source-id> <digest.md> [--version <version>] [--depth skim\|deep]` |
+| `validate-translation` | `<source-id> <translation.md> [--version <version>] [--mode full\|bilingual]` |
 | `prepare` | `<topic> [--title <title>] [--source <id>]… [--dream [--remove-source <id>]…]` |
 | `seal` / `amend` | 封存候选页（`<run-id> <candidate.md> --summary <summary.md>`）或修订待审提案 |
 | `review` / `proposals` | 查看审阅卡片（`--human`）/ 列出提案（`--status pending\|published\|rejected\|superseded\|all`） |
@@ -332,7 +336,7 @@ folio feed digest-config --disable
 | `GIT_AUTHOR_MISSING` | 让 AI 助手自动配置 Vault 提交作者信息（或重新运行 `./install.sh` 引导设置）。 |
 | `ADAPTER_UNSUPPORTED` / `FETCH_FAILED` | 查看 `stage`、`failure_category` 和 `repair_hints`，核对链接或改用 `folio import` 导入本地文件。 |
 | `ASR_UNAVAILABLE` / `ASR_FAILED` | 启动本地 ASR（`folio asr start`）或用相同 `--source-id` 导入已有转录文本。 |
-| `MISSING_SEGMENT` / `BROKEN_LINK` / `OVER_COMPRESSED` / `UNTRANSLATED_DIGEST` | 让 AI 助手按 `validation.json` / `repair_hints` 补齐缺失段落、拆分过粗时间块或完成翻译后重新校验。 |
+| `MISSING_SEGMENT` / `BROKEN_LINK` / `OVER_COMPRESSED` / `UNTRANSLATED_DIGEST` | 按 `validation.json` 或 `translation_validation.json` 中的 `repair_hints` 修复稿件，再用对应的 `validate-digest` 或 `validate-translation` 重新校验。 |
 | `QUOTE_NOT_FOUND` | 从 `repair_hints.closest_lines` 回查原文精确措辞；证据消失时修订或撤下对应论断。 |
 | `STALE_BASELINE` / `SEAL_MISMATCH` | 基于最新基线重新 `prepare`、封存并审批新修订。 |
 | `LOCK_TIMEOUT` | 等待当前 Vault 的其他写操作完成后重试。 |

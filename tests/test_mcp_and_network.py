@@ -85,7 +85,7 @@ class TestMcpProfilesAndExtensions(unittest.TestCase):
     def test_profiles_capabilities_resources_and_prompts(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td) / "vault"
-            expected = {"bridge": 6, "reader": 8, "full": 25}
+            expected = {"bridge": 6, "reader": 8, "full": 26}
             schemas = {}
             for profile, count in expected.items():
                 server = KnowledgeWikiMcpServer(default_vault=root, profile=profile)

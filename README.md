@@ -194,7 +194,7 @@ TransFolio's zero-dependency local MCP stdio server (`io.github.tonylt/transfoli
 | --- | --- | --- | --- |
 | `bridge` | `codex`, `claude-code`, `folio agent` | 6 | Host-network tools (`wiki_capture`, `wiki_list_episodes`, `wiki_feed_*`, `wiki_asr_status`) while Skills + CLI handle local Vault work |
 | `reader` | `claude-desktop`, `cursor`, `windsurf` | 8 | `wiki_topics`, `wiki_search`, `wiki_show`, `wiki_read_evidence`, `wiki_sources`, `wiki_status`, `wiki_lint`, and `wiki_capture`, plus read-only Resources and Prompts. Of these tools, only `wiki_capture` writes to the Vault. |
-| `full` | Direct `folio mcp` | 25 | Capture, feeds, schedule, digest validation, prepare, review, proposals, status, lint, and recovery |
+| `full` | Direct `folio mcp` | 26 | Capture, feeds, schedule, digest and translation validation, prepare, review, proposals, status, lint, and recovery |
 
 To generate ready-to-paste client configs, run the commands below. Add `--uvx` once TransFolio is published on PyPI:
 
@@ -242,7 +242,7 @@ All commands below auto-detect your active Vault (from current/parent Vault dire
 #### Common Workflow Commands
 
 ```bash
-# Capture, import & validate digest
+# Capture, import & validate manuscripts
 folio capture https://arxiv.org/abs/2505.17612
 folio capture 'https://www.youtube.com/watch?v=dQw4w9WgXcQ'
 folio capture 'https://www.xiaoyuzhoufm.com/episode/EPISODE_ID' --asr qwen3-asr # Replace EPISODE_ID
@@ -250,6 +250,7 @@ folio capture /path/to/local-paper.pdf
 folio import /path/to/local-paper.pdf --kind paper
 folio sources --human
 folio validate-digest "$SOURCE_ID" "$DIGEST_PATH" --version "$SOURCE_VERSION"
+folio validate-translation "$SOURCE_ID" "library/$SOURCE_ID/$SOURCE_VERSION/translation.md" --version "$SOURCE_VERSION"
 
 # Prepare, seal, review, publish & Dreaming
 folio prepare local-inference --source "$PAPER_ID" --source "$PODCAST_ID" --title "Local Inference"
@@ -272,6 +273,8 @@ folio recover
 `folio lint` checks committed pages for link and freshness issues, relative dates, page bloat, and index size (200-line / 25 KB hot-index budget). It returns diagnostics with repair hints and leaves the Vault untouched. MCP clients can use `wiki_lint` with the `reader` or `full` profile and `folio lint` with `bridge`.
 
 `folio validate-digest` and the full MCP profile's `wiki_validate_digest` read `depth` from the digest's YAML frontmatter and default to `deep`. Use `--depth skim` on the CLI or `"depth": "skim"` in MCP arguments to check frontmatter, evidence link, summary, and navigation. Use `deep` for full source-specific checks.
+
+For a complete translation of pinned evidence, draft `translation.md` next to the digest. Use `translation_mode: full` for target-language prose or `translation_mode: bilingual` for paired originals and translations. `folio validate-translation` reads the mode from frontmatter, with optional `--mode full` or `--mode bilingual`. The full MCP profile offers `wiki_validate_translation`, and `bridge` and `reader` can use the CLI fallback. The validator writes `translation_validation.json` alongside the translation. See the [digest skill](skills/digest/SKILL.md#write-and-validate-a-standalone-translation) for formatting and repair guidance.
 
 Digests use standard relative Markdown links by default. To prefer Obsidian links, set `"link_style": "obsidian_wikilink"` in the Vault's `.knowledge-wiki/config.json`. Validation accepts both formats. An optional `.knowledge-wiki/glossary.json` can supply spelling corrections and terms to preserve during translation, for example `{"terms": {"Black well": "Blackwell"}, "whitelist": ["Blackwell"]}`.
 
@@ -316,6 +319,7 @@ Existing Vaults without a saved preference use the system language. Run `folio -
 | `feed` | `add` / `policy` / `sync` / `digest-config` / `schedule {install,status,uninstall,print-config <systemd\|cron>}` / `list` / `check` / `remove` |
 | `asr` | `setup` / `configure` / `start` / `restart` / `status` / `watch` / `logs` / `stop` / `disable` |
 | `validate-digest` | `<source-id> <digest.md> [--version <version>] [--depth skim\|deep]` |
+| `validate-translation` | `<source-id> <translation.md> [--version <version>] [--mode full\|bilingual]` |
 | `prepare` | `<topic> [--title <title>] [--source <id>]... [--dream [--remove-source <id>]...]` |
 | `seal` / `amend` | Seal a candidate (`<run-id> <candidate.md> --summary <summary.md>`) or revise a pending proposal |
 | `review` / `proposals` | Inspect sealed `review_card` (`--human`) / list proposals (`--status pending\|published\|rejected\|superseded\|all`) |
@@ -334,7 +338,7 @@ Existing Vaults without a saved preference use the system language. Run `folio -
 | `GIT_AUTHOR_MISSING` | Ask your Agent to configure the Vault author identity (or re-run `./install.sh` to set it automatically). |
 | `ADAPTER_UNSUPPORTED` / `FETCH_FAILED` | Check `stage`, `failure_category`, and `repair_hints`, verify the URL, or fall back to `folio import`. |
 | `ASR_UNAVAILABLE` / `ASR_FAILED` | Start local ASR (`folio asr start`) or import an existing transcript with the same `--source-id`. |
-| `MISSING_SEGMENT` / `BROKEN_LINK` / `OVER_COMPRESSED` / `UNTRANSLATED_DIGEST` | Ask your Agent to fix the flagged sections in `validation.json` / `repair_hints` and re-run `validate-digest`. |
+| `MISSING_SEGMENT` / `BROKEN_LINK` / `OVER_COMPRESSED` / `UNTRANSLATED_DIGEST` | Fix the flagged sections using `repair_hints` in `validation.json` or `translation_validation.json`. Rerun `validate-digest` or `validate-translation` for the corresponding manuscript. |
 | `QUOTE_NOT_FOUND` | Check `repair_hints.closest_lines` for exact source wording; revise or drop unsupported claims. |
 | `STALE_BASELINE` / `SEAL_MISMATCH` | Re-run `prepare` on the latest baseline, re-seal, and approve the new revision. |
 | `LOCK_TIMEOUT` | Wait for concurrent Vault writes to finish and retry. |

@@ -12,16 +12,17 @@ from typing import Any
 from urllib.parse import quote, unquote
 
 from . import CONTRACT_VERSION
-from .asr import format_timestamp
+from .asr import format_timestamp, parse_timestamp
 from .errors import ErrorCode, WikiError
 from .evidence import _component, _inline_tags, _scalar, source_evidence_path
 from .feeds import is_short_clip_duration
 from .vault import (
-    Vault, atomic_write_json, read_glossary, read_link_style, read_preferred_language,
+    Vault, atomic_write_json, normalize_language_tag, read_glossary, read_link_style, read_preferred_language,
     sha256_bytes, utc_now_iso,
 )
 
 DIGEST_DEPTHS = ("skim", "deep")
+TRANSLATION_MODES = ("full", "bilingual")
 
 _WIKILINK_RE = re.compile(r"(?<![!\\])\[\[([^\]|\n]+)(?:\|[^\]\n]+)?\]\]")
 _WIKILINK_FULL_RE = re.compile(r"\[\[([^\]]+)\]\]")
@@ -36,6 +37,8 @@ _FRONTMATTER_RE = re.compile(r"\A---[ \t]*\n(.*?)^---[ \t]*(?:\n|\Z)", re.DOTALL
 _FRONTMATTER_FIELD_RE = re.compile(r"^([a-z_][\w-]*):[ \t]*(.*)$")
 _YAML_COMMENT_RE = re.compile(r'''"(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|[ \t]+\#.*$''')
 _OKF_SCALARS = ("type", "title", "description", "resource", "timestamp", "generated", "verified", "status", "depth")
+_TRANSLATION_SCALARS = (*_OKF_SCALARS[:-1], "translation_mode", "source_id", "source_version",
+                        "source_language", "target_language")
 _OKF_MARKERS = {"type", "resource", "sources", "depth", "generated", "verified"}
 _HEADING_RE = re.compile(r"^ {0,3}(#{1,6})[ \t]+(.+?)[ \t]*#*[ \t]*$")
 _FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
@@ -89,7 +92,7 @@ def _yaml_value(value: str) -> str:
     return _YAML_COMMENT_RE.sub(lambda m: "" if m[0].lstrip().startswith("#") else m[0], value).strip()
 
 
-def _frontmatter_fields(frontmatter: str) -> dict[str, list[str]]:
+def _frontmatter_fields(frontmatter: str, artifact: str = "digest") -> dict[str, list[str]]:
     fields: dict[str, list[str]] = {}
     active = None
     for line in frontmatter.splitlines():
@@ -97,7 +100,7 @@ def _frontmatter_fields(frontmatter: str) -> dict[str, list[str]]:
         if match:
             active = match[1]
             if active in fields:
-                raise WikiError(ErrorCode.INVALID_INPUT, f"Duplicate digest frontmatter field: {active}")
+                raise WikiError(ErrorCode.INVALID_INPUT, f"Duplicate {artifact} frontmatter field: {active}")
             fields[active] = [_yaml_value(match[2])]
         elif active and line.startswith((" ", "\t", "- ")) and line.strip() and not line.lstrip().startswith("#"):
             fields[active].append(_yaml_value(line))
@@ -117,7 +120,7 @@ def _source_entries(lines: list[str]) -> list[dict[str, str]]:
     return entries
 
 
-def _strip_code_blocks(text: str) -> str:
+def _strip_code_blocks(text: str, *, keep_line_numbers: bool = False) -> str:
     lines = []
     fence = ""
     for line in text.splitlines():
@@ -129,7 +132,13 @@ def _strip_code_blocks(text: str) -> str:
             fence = marker[1]
         elif not line.startswith(("    ", "\t")) and "〔来自 Shownotes 补充〕" not in line:
             lines.append(line)
-    return _INLINE_OR_COMMENT_RE.sub(lambda match: match[0] if match[1] else "", "\n".join(lines))
+            continue
+        if keep_line_numbers:
+            lines.append("")
+    return _INLINE_OR_COMMENT_RE.sub(
+        lambda match: match[0] if match[1] else "\n" * (match[0].count("\n") if keep_line_numbers else 0),
+        "\n".join(lines),
+    )
 
 
 def _is_cjk(ch: str) -> bool:
@@ -172,15 +181,19 @@ def _ts_to_seconds(ts: str) -> float:
     return int(h) * 3600 + int(m) * 60 + int(s)
 
 
-def _resolve_vault_link(vault: Vault, digest_path: Path, raw_target: str, *, is_wikilink: bool) -> Path | None:
+def _resolve_vault_link(
+    vault: Vault, digest_path: Path, raw_target: str, *, is_wikilink: bool, legacy_markdown: bool = True,
+) -> Path | None:
     target = unquote(raw_target.strip().split("#", 1)[0])
     if is_wikilink:
         candidates = [vault.root / target]
         if not target.endswith(".md"):
             candidates.append(vault.root / f"{target}.md")
     else:
-        # Older digests sometimes used Vault-relative Markdown links.
-        candidates = [digest_path.parent / target, vault.root / target]
+        candidates = [digest_path.parent / target]
+        if legacy_markdown:
+            # Older digests sometimes used Vault-relative Markdown links.
+            candidates.append(vault.root / target)
 
     for cand in candidates:
         try:
@@ -201,10 +214,15 @@ def _link_targets(body: str) -> list[tuple[str, bool]]:
 
 def _check_frontmatter(
     fields: dict[str, list[str]], kind: str, source_id: str, version: str, expected_path: str,
+    *, mode: str | None = None,
 ) -> dict[str, Any] | None:
-    missing = [field for field in (*_OKF_SCALARS, "tags", "sources") if not fields.get(field)]
+    artifact = "digest" if mode is None else "translation"
+    scalars = _OKF_SCALARS if mode is None else _TRANSLATION_SCALARS
+    expected = {"type": f"{kind}-{artifact}", "source_id": source_id, "source_version": version,
+                "translation_mode": mode}
+    missing = [field for field in (*scalars, "tags", "sources") if not fields.get(field)]
     invalid: list[str] = []
-    for field in _OKF_SCALARS:
+    for field in scalars:
         values = fields.get(field)
         if not values:
             continue
@@ -213,9 +231,11 @@ def _check_frontmatter(
             if (len(values) != 1 or not value.strip() or value.lower() in {"null", "~"}
                     or values[0].startswith(("[", "{"))):
                 invalid.append(field)
-            elif field == "type" and value != f"{kind}-digest":
+            elif field in expected and value != expected[field]:
                 invalid.append(field)
             elif field == "depth" and value not in DIGEST_DEPTHS:
+                invalid.append(field)
+            elif field in {"source_language", "target_language"} and not normalize_language_tag(value):
                 invalid.append(field)
             elif field == "timestamp":
                 datetime.fromisoformat(value)
@@ -246,7 +266,7 @@ def _check_frontmatter(
     if missing or invalid:
         return {
             "error_code": ErrorCode.INVALID_INPUT,
-            "message": "Digest has incomplete or invalid OKF frontmatter.",
+            "message": f"{artifact.capitalize()} has incomplete or invalid OKF frontmatter.",
             "repair_hints": {"missing_fields": missing, "invalid_fields": invalid,
                              "source": {"id": source_id, "version": version, "path": expected_path}},
         }
@@ -483,6 +503,17 @@ def _glossary_terms(glossary: dict[str, Any]) -> set[str]:
     return terms
 
 
+def _language_prose(text: str, glossary: dict[str, Any]) -> str:
+    text = _INLINE_CODE_RE.sub(" ", text)
+    text = _MDLINK_FULL_RE.sub(r"\1", text)
+    text = _WIKILINK_FULL_RE.sub(" ", text)
+    text = _SEG_ID_RE.sub(" ", _NON_PROSE_RE.sub(" ", text))
+    if terms := _glossary_terms(glossary):
+        terms_pattern = "|".join(re.escape(term) for term in sorted(terms, key=lambda t: (-len(t), t)))
+        text = re.sub(r"(?<![a-z0-9_])(?:" + terms_pattern + r")(?![a-z0-9_])", " ", text, flags=re.IGNORECASE)
+    return text
+
+
 def _language_ratio(text: str, target_language: str, glossary: dict[str, Any]) -> tuple[float, float] | None:
     """Measure the target writing system in prose. Same-script languages are indistinguishable here."""
     language, *subtags = target_language.split("-")
@@ -500,14 +531,7 @@ def _language_ratio(text: str, target_language: str, glossary: dict[str, Any]) -
             return None
         script = "LATIN"
 
-    text = _INLINE_CODE_RE.sub(" ", text)
-    text = _MDLINK_FULL_RE.sub(r"\1", text)
-    text = _WIKILINK_FULL_RE.sub(" ", text)
-    text = _SEG_ID_RE.sub(" ", _NON_PROSE_RE.sub(" ", text))
-    if terms := _glossary_terms(glossary):
-        terms_pattern = "|".join(re.escape(term) for term in sorted(terms, key=lambda t: (-len(t), t)))
-        text = re.sub(r"(?<![a-z0-9_])(?:" + terms_pattern + r")(?![a-z0-9_])", " ", text, flags=re.IGNORECASE)
-    names = [unicodedata.name(char, "") for char in text if char.isalpha()]
+    names = [unicodedata.name(char, "") for char in _language_prose(text, glossary) if char.isalpha()]
     minimum = {"CJK": 0.25, "HIRAGANA|KATAKANA": 0.08, "HANGUL": 0.25}.get(script, 0.60)
     names_for_script = tuple(script.split("|"))
     matching = sum(name.startswith(names_for_script) for name in names)
@@ -781,19 +805,7 @@ def _digest_kind(source_dir: Path, registry: dict[str, Any], transcript_path: Pa
     return registry.get("kind") or ("transcript" if transcript_path.is_file() else "article")
 
 
-def validate_digest(
-    vault: Vault,
-    source_id: str,
-    digest_path: Path,
-    *,
-    version: str | None = None,
-    depth: str | None = None,
-) -> dict[str, Any]:
-    """Validate a reading manuscript and write its report next to it under library/."""
-    if depth is not None and depth not in DIGEST_DEPTHS:
-        raise WikiError(ErrorCode.INVALID_INPUT, "Digest depth must be skim or deep.",
-                        repair_hints={"allowed_depths": list(DIGEST_DEPTHS)})
-
+def _ready_evidence(vault: Vault, source_id: str, version: str | None) -> tuple[dict[str, Any], str, Path]:
     reg_path = vault.checked_path(vault.source_registry_dir / f"{_component(source_id)}.json")
     if not reg_path.is_file():
         raise WikiError(ErrorCode.SOURCE_NOT_FOUND, f"Source '{source_id}' is not registered in vault.",
@@ -807,6 +819,23 @@ def validate_digest(
     if not evidence_path.is_file():
         raise WikiError(ErrorCode.SOURCE_UNAVAILABLE, f"Source evidence file missing: {evidence_path}",
                         repair_hints={"source_id": source_id, "version": resolved_version})
+    return registry, resolved_version, evidence_path
+
+
+def validate_digest(
+    vault: Vault,
+    source_id: str,
+    digest_path: Path,
+    *,
+    version: str | None = None,
+    depth: str | None = None,
+) -> dict[str, Any]:
+    """Validate a reading manuscript and write its report next to it under library/."""
+    if depth is not None and depth not in DIGEST_DEPTHS:
+        raise WikiError(ErrorCode.INVALID_INPUT, "Digest depth must be skim or deep.",
+                        repair_hints={"allowed_depths": list(DIGEST_DEPTHS)})
+
+    registry, resolved_version, evidence_path = _ready_evidence(vault, source_id, version)
     source_dir = evidence_path.parent
     evidence_rel = vault.relpath(evidence_path)
 
@@ -921,4 +950,354 @@ def validate_digest(
     }
     atomic_write_json(validation_path, report)
     report["validation_path"] = vault.relpath(validation_path)
+    return report
+
+
+_ORIGINAL_LABEL_RE = re.compile(
+    r"^ {0,3}(?:#{1,6}\s+)?\*{0,2}(?:original(?: (?:text|source))?|source(?: text)?|原文)"
+    r"\*{0,2}[ \t]*(?:[:：]\*{0,2}[ \t]*(.*))?$", re.IGNORECASE,
+)
+_TRANSLATED_LABEL_RE = re.compile(
+    r"^ {0,3}(?:#{1,6}\s+)?\*{0,2}(?:translation|translated text|译文)"
+    r"\*{0,2}[ \t]*(?:[:：]\*{0,2}[ \t]*(.*))?$", re.IGNORECASE,
+)
+_BLOCKQUOTE_RE = re.compile(r"^ {0,3}>")
+_MEDIA_TIME = r"\d{2,}:[0-5]\d:[0-5]\d(?:[.,]\d{1,3})?"
+_MEDIA_ANCHOR_RE = re.compile(
+    r"^ {0,3}(?:#{1,6}\s+)?(?:[*-]\s+)?(?P<opening>[`\[])?"
+    rf"(?P<start>{_MEDIA_TIME})(?:[ \t]*(?:-->|[-–—])[ \t]*(?P<end>{_MEDIA_TIME}))?",
+)
+
+
+def _translation_field(fields: dict[str, list[str]], name: str) -> str:
+    try:
+        values = fields.get(name, [])
+        return _scalar(values[0]) if len(values) == 1 else ""
+    except WikiError:
+        return ""
+
+
+def _translation_links(
+    vault: Vault, manuscript: Path, evidence: Path, body: str, errors: list[dict[str, Any]],
+) -> tuple[int, set[tuple[str, bool]], list[str]]:
+    checked = 0
+    evidence_targets: set[tuple[str, bool]] = set()
+    broken = []
+    for target, is_wikilink in _link_targets(body):
+        target = target.strip()
+        if _EXTERNAL_LINK_RE.match(target):
+            continue
+        checked += 1
+        relative = not Path(unquote(target.partition("#")[0])).is_absolute()
+        resolved = _resolve_vault_link(vault, manuscript, target, is_wikilink=is_wikilink, legacy_markdown=False)
+        if resolved is None or not relative:
+            broken.append(target)
+        elif resolved == evidence:
+            evidence_targets.add((target, is_wikilink))
+    if not any("#" not in target for target, _ in evidence_targets):
+        expected = quote(Path(os.path.relpath(evidence, manuscript.parent)).as_posix(), safe="/")
+        wikilink = f"[[{vault.relpath(evidence).removesuffix('.md')}|原始证据]]"
+        errors.append({
+            "error_code": ErrorCode.BROKEN_LINK,
+            "message": "Translation needs a clickable, fragment-free link to the pinned evidence.",
+            "repair_hints": {"expected_link": f"[原始证据]({expected})", "expected_wikilink": wikilink},
+        })
+    if broken:
+        errors.append({"error_code": ErrorCode.BROKEN_LINK, "message": "Translation contains broken local links.",
+                       "repair_hints": {"broken_links": broken}})
+    return checked, evidence_targets, broken
+
+
+def _bilingual_target_body(
+    body: str, evidence_targets: set[tuple[str, bool]],
+) -> tuple[str, int, int]:
+    lines = []
+    pending: list[str] = []
+    paired = 0
+    unpaired = 0
+    previous_target = False
+    in_original = False
+    has_original = False
+    for line in body.splitlines():
+        translated = _TRANSLATED_LABEL_RE.fullmatch(line)
+        boundary = (not translated and (_HEADING_RE.match(line) or _SEG_SUBBLOCK_START_RE.match(line)
+                                        or _MEDIA_ANCHOR_RE.match(line)
+                                        or _translation_line_anchors(line, evidence_targets)))
+        if original := _ORIGINAL_LABEL_RE.fullmatch(line):
+            in_original = True
+            has_original = bool(original[1])
+            pending.append(original[1] or "")
+        elif _BLOCKQUOTE_RE.match(line):
+            pending.append(line)
+        elif in_original and not translated and not boundary and (line.strip() or not has_original):
+            has_original = has_original or bool(line.strip())
+            pending.append(line)
+        else:
+            in_original = False
+            line = (translated[1] or "") if translated else line
+            if not line.strip():
+                if not pending:
+                    lines.append(line)
+                continue
+            has_target = bool(_effective_text_stats(_translation_prose(line, evidence_targets))[0])
+            if pending:
+                if any(text.strip(" >\t") for text in pending) and (previous_target or (not boundary and has_target)):
+                    paired += 1
+                else:
+                    unpaired += 1
+                    lines.extend(pending)
+                pending.clear()
+            lines.append(line)
+            previous_target = has_target
+    if pending:
+        if previous_target and any(text.strip(" >\t") for text in pending):
+            paired += 1
+        else:
+            unpaired += 1
+            lines.extend(pending)
+    return "\n".join(lines), paired, unpaired
+
+
+def _translation_prose(line: str, evidence_targets: set[tuple[str, bool]]) -> str:
+    if _HEADING_RE.match(line):
+        return ""
+    timestamp_line = line
+    if segment := _SEG_SUBBLOCK_START_RE.match(line):
+        timestamp_line = line[segment.end():].lstrip(" \t*:：")
+    if locator := _MEDIA_ANCHOR_RE.match(timestamp_line):
+        closing = {"`": "`", "[": "]"}.get(locator["opening"], "")
+        line = timestamp_line[locator.end():].removeprefix(closing).lstrip(" \t:：")
+    line = _INLINE_CODE_RE.sub(" ", line)
+    line = _MDLINK_FULL_RE.sub(
+        lambda m: "" if (m[2].strip("<>").strip(), False) in evidence_targets else m[0], line,
+    )
+    line = _WIKILINK_RE.sub(lambda m: "" if (m[1].strip(), True) in evidence_targets else m[0], line)
+    return _TEXT_LINE_RE.sub("", line)
+
+
+def _translation_blocks(body, locate, evidence_targets):
+    """Pair each locator with its translated text until the next locator."""
+    anchors = []
+    lines = []
+    for line in body.splitlines():
+        found = locate(line)
+        if found:
+            if anchors or lines:
+                yield anchors, "\n".join(lines)
+            anchors = found
+            lines = []
+        lines.append(_translation_prose(line, evidence_targets))
+    if anchors or lines:
+        yield anchors, "\n".join(lines)
+
+
+def _translation_line_anchors(
+    line: str, evidence_targets: set[tuple[str, bool]],
+) -> list[tuple[int, int]]:
+    anchors = _TEXT_LINE_RE.findall(line)
+    for target, style in _link_targets(line):
+        if (target.strip(), style) in evidence_targets:
+            if match := _LINK_LINE_RE.fullmatch(target.strip().partition("#")[2]):
+                anchors.append(match.groups(default=""))
+    return [(int(start), int(end or start)) for start, end in anchors]
+
+
+def _translation_source_lines(evidence_text: str) -> dict[int, str]:
+    if frontmatter := _FRONTMATTER_RE.match(evidence_text):
+        offset = evidence_text.count("\n", 0, frontmatter.end())
+        evidence_text = evidence_text[frontmatter.end():]
+    else:
+        offset = 0
+    evidence_body = _strip_code_blocks(evidence_text, keep_line_numbers=True)
+    evidence_body = _NON_PROSE_RE.sub(lambda m: "\n" * m[0].count("\n"), evidence_body)
+    return {number: line for number, line in enumerate(evidence_body.splitlines(), offset + 1)
+            if not _HEADING_RE.match(line) and _effective_text_stats(line)[0]}
+
+
+def _check_translation_document(
+    blocks: list[tuple[list[tuple[int, int]], str]], evidence_text: str, errors: list[dict[str, Any]],
+) -> tuple[str, dict[str, Any]]:
+    source_lines = _translation_source_lines(evidence_text)
+    evidence_size = len(evidence_text.splitlines())
+    anchored_lines: set[int] = set()
+    invalid = []
+    count = 0
+    for locators, prose in blocks:
+        filled = bool(_effective_text_stats(prose)[0])
+        for start, end in locators:
+            if not 1 <= start <= end <= evidence_size:
+                invalid.append(f"L{start}-L{end}")
+            elif filled:
+                count += 1
+                anchored_lines.update(range(start, end + 1))
+    missing = sorted(source_lines.keys() - anchored_lines)
+    if not count or invalid or missing:
+        errors.append({
+            "error_code": ErrorCode.INVALID_INPUT,
+            "message": "Align translated prose with the physical evidence lines, including the final passages.",
+            "repair_hints": {"expected_anchor": "evidence.md#L12-L18", "evidence_lines": evidence_size,
+                             "invalid_anchors": invalid[:20], "uncovered_source_lines": missing[:20]},
+        })
+    return "\n".join(source_lines.values()), {"line_anchor_count": count, "uncovered_source_line_count": len(missing)}
+
+
+def _translation_transcript_anchors(
+    line: str, segments: list[dict[str, Any]],
+) -> list[int]:
+    if _SEG_ID_RE.search(line):
+        return sorted(_extract_covered_segments(line, segments))
+    if match := _MEDIA_ANCHOR_RE.match(line):
+        start, end = match.group("start", "end")
+        if end is None:
+            exact = "." in start or "," in start
+            return [int(seg["id"]) for seg in segments
+                    if (float(seg["start"]) if exact else round(float(seg["start"]))) == parse_timestamp(start)]
+        lower, upper = parse_timestamp(start), parse_timestamp(end)
+        start_is_precise = "." in start or "," in start
+        end_is_precise = "." in end or "," in end
+        return [int(seg["id"]) for seg in segments if
+                lower <= (float(seg["start"]) if start_is_precise else round(float(seg["start"])))
+                and (float(seg["end"]) if end_is_precise else round(float(seg["end"]))) <= upper]
+    return []
+
+
+def _check_translation_transcript(
+    blocks: list[tuple[list[int], str]], segments: list[dict[str, Any]], errors: list[dict[str, Any]],
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    covered = {seg_id for ids, prose in blocks if _effective_text_stats(prose)[0] for seg_id in ids}
+    missing = [{"id": int(seg["id"]), "start": format_timestamp(float(seg["start"])),
+                "end": format_timestamp(float(seg["end"]))} for seg in segments if int(seg["id"]) not in covered]
+    total = len(segments)
+    if missing:
+        errors.append({"error_code": ErrorCode.MISSING_SEGMENT,
+                       "message": f"{len(missing)} of {total} non-empty transcript segments lack translated prose.",
+                       "repair_hints": {"missing_segments": missing[:20]}})
+    return {"total_segments": total, "covered_segments": total - len(missing),
+            "coverage_ratio": round((total - len(missing)) / total, 4) if total else 1.0}, missing
+
+
+def _translation_quality(
+    prose: str, source: str, target: str | None, glossary: dict[str, Any], errors: list[dict[str, Any]],
+) -> dict[str, Any]:
+    source_chars = _effective_text_stats(source)[0]
+    body_chars = _effective_text_stats(prose)[0]
+    floor = max(1, (source_chars + 4) // 5)
+    metrics = {"source_chars": source_chars, "translation_body_chars": body_chars,
+               "retention_ratio": round(body_chars / source_chars, 4) if source_chars else None,
+               "min_expected_body_chars": floor}
+    if body_chars < floor:
+        errors.append({"error_code": ErrorCode.OVER_COMPRESSED,
+                       "message": f"Effective translated prose is too short ({body_chars} < {floor} characters).",
+                       "repair_hints": {"reason": "document_density", **metrics}})
+    language = _language_ratio(prose, target, glossary) if target else None
+    if language is not None:
+        ratio, minimum = language
+        metrics.update(target_language=target, target_language_ratio=round(ratio, 4), min_target_language_ratio=minimum)
+    # The writing-system ratio cannot distinguish two languages that use the same script.
+    source_letters = "".join(char for char in _language_prose(source, glossary).casefold() if char.isalpha())
+    prose_letters = ["".join(char for char in line if char.isalpha())
+                     for line in _language_prose(prose, glossary).casefold().splitlines()]
+    copied = sum(len(line) for line in prose_letters if len(line) >= 16 and line in source_letters)
+    if not body_chars or (language is not None and ratio < minimum) or copied * 2 > sum(map(len, prose_letters)):
+        errors.append({"error_code": ErrorCode.UNTRANSLATED_DIGEST,
+                       "message": "Write translated prose in the declared target language.",
+                       "repair_hints": {"target_language": target,
+                                        "target_language_ratio": metrics.get("target_language_ratio"),
+                                        "min_target_language_ratio": metrics.get("min_target_language_ratio")}})
+    return metrics
+
+
+def validate_translation(
+    vault: Vault, source_id: str, translation_path: Path, *,
+    version: str | None = None, mode: str | None = None,
+) -> dict[str, Any]:
+    """Validate a standalone translation and write the pinned version's translation report."""
+    if mode is not None and mode not in TRANSLATION_MODES:
+        raise WikiError(ErrorCode.INVALID_INPUT, "Translation mode must be full or bilingual.",
+                        repair_hints={"allowed_modes": list(TRANSLATION_MODES)})
+    registry, version, evidence_path = _ready_evidence(vault, source_id, version)
+    manuscript = vault.checked_path(vault.root / translation_path)
+    library_version = vault.library_dir / source_id / version
+    report_path = vault.checked_path(library_version / "translation_validation.json")
+    if manuscript != library_version / "translation.md":
+        raise WikiError(ErrorCode.SCOPE_VIOLATION, "Put translation.md in the pinned source's library directory.",
+                        repair_hints={"expected_path": vault.relpath(library_version / "translation.md")})
+    if not manuscript.is_file():
+        raise WikiError(ErrorCode.INVALID_INPUT, f"Translation file not found: {vault.relpath(manuscript)}.")
+
+    manuscript_bytes = manuscript.read_bytes()
+    evidence_bytes = evidence_path.read_bytes()
+    text = manuscript_bytes.decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n")
+    evidence_text = evidence_bytes.decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n")
+    frontmatter = _FRONTMATTER_RE.match(text)
+    body = _strip_code_blocks(text[frontmatter.end():] if frontmatter else text)
+    fields: dict[str, list[str]] = {}
+    errors: list[dict[str, Any]] = []
+    if frontmatter:
+        try:
+            fields = _frontmatter_fields(frontmatter[1], "translation")
+        except WikiError as exc:
+            errors.append({"error_code": exc.error_code, "message": exc.message, "repair_hints": exc.repair_hints})
+    declared = _translation_field(fields, "translation_mode")
+    mode = mode or (declared if declared in TRANSLATION_MODES else "full")
+    expected_path = Path(os.path.relpath(evidence_path, manuscript.parent)).as_posix()
+    transcript_path = vault.checked_path(evidence_path.parent / "transcript.json")
+    kind = _digest_kind(evidence_path.parent, registry, transcript_path)
+    if issue := _check_frontmatter(fields, kind, source_id, version, expected_path, mode=mode):
+        errors.append(issue)
+    checked, evidence_targets, broken = _translation_links(vault, manuscript, evidence_path, body, errors)
+    target_body = body
+    pair_count = 0
+    if mode == "bilingual":
+        target_body, pair_count, unpaired = _bilingual_target_body(body, evidence_targets)
+        if not pair_count or unpaired:
+            errors.append({"error_code": ErrorCode.INVALID_INPUT,
+                           "message": "Pair each bilingual original block with adjacent translated prose.",
+                           "repair_hints": {"paired_original_blocks": pair_count, "unpaired_original_blocks": unpaired}})
+    coverage = None
+    missing_segments = []
+    metrics = {}
+    if kind == "transcript":
+        data = json.loads(transcript_path.read_text(encoding="utf-8")) if transcript_path.is_file() else {}
+        segments = [seg for seg in data.get("segments", []) if str(seg.get("text", "")).strip()]
+        if not transcript_path.is_file():
+            errors.append({"error_code": ErrorCode.SOURCE_UNAVAILABLE, "message": "Transcript segment data is missing.",
+                           "repair_hints": {"expected_path": vault.relpath(transcript_path)}})
+        blocks = list(_translation_blocks(target_body, lambda line: _translation_transcript_anchors(line, segments),
+                                          evidence_targets))
+        source = "\n".join(str(seg["text"]) for seg in segments)
+        coverage, missing_segments = _check_translation_transcript(blocks, segments, errors)
+    else:
+        blocks = list(_translation_blocks(target_body, lambda line: _translation_line_anchors(line, evidence_targets),
+                                          evidence_targets))
+        source, metrics = _check_translation_document(blocks, evidence_text, errors)
+
+    prose = "\n".join(prose for _, prose in blocks)
+    target = normalize_language_tag(_translation_field(fields, "target_language"))
+    metrics.update(_translation_quality(prose, source, target, read_glossary(vault), errors))
+    metrics.update(coverage_ratio=coverage["coverage_ratio"] if coverage else None)
+    if mode == "bilingual":
+        metrics["bilingual_pair_count"] = pair_count
+    report: dict[str, Any] = {
+        "contract_version": CONTRACT_VERSION,
+        "validated_at": utc_now_iso(),
+        "valid": not errors,
+        "source_id": source_id,
+        "version": version,
+        "mode": mode,
+        "evidence_path": vault.relpath(evidence_path),
+        "evidence_sha256": sha256_bytes(evidence_bytes),
+        "translation_path": vault.relpath(manuscript),
+        "translation_sha256": sha256_bytes(manuscript_bytes),
+        "links_checked": checked,
+        "links_to_evidence": any("#" not in target for target, _ in evidence_targets),
+        "broken_links": broken,
+        "coverage": coverage,
+        "missing_segments": missing_segments,
+        "quality_metrics": metrics,
+        "errors": errors,
+        "warnings": [],
+    }
+    atomic_write_json(report_path, report)
+    report["validation_path"] = vault.relpath(report_path)
     return report
