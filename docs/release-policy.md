@@ -32,7 +32,14 @@ Previews are distributed as Actions artifacts or as GitHub prereleases for opt-i
 ## Prepare and Verify a Build
 
 1. Create `release/<X.Y.Z>` from upstream `main`, or use the [hotfix base](#hotfixes) for a stable-only patch. Review the release scope and select the target version before changing metadata.
-2. Set the same version in `pyproject.toml` (`project.version`), `src/knowledge_wiki/__init__.py` (`__version__`), and both `version` and `packages[0].version` in `server.json`.
+2. Set the same version in each of these fields.
+
+   - `project.version` in `pyproject.toml`
+   - `__version__` in `src/knowledge_wiki/__init__.py`
+   - `version` and `packages[0].version` in `server.json`
+   - `version` in both `.codex-plugin/plugin.json` and `.claude-plugin/plugin.json`
+   - `plugins[0].version` for `transfolio` in `.claude-plugin/marketplace.json`
+
 3. Prepare notes with the user-facing changes, known issues, and any installation, migration or recovery steps. For a stable release, move the entries shipping from `[Unreleased]` into `## [X.Y.Z] - YYYY-MM-DD` in [CHANGELOG.md](../CHANGELOG.md) and retain the `[Unreleased]` heading. Check any existing heading for the target so the release has a single entry.
 4. Run the checks below from the repository root. The benchmark must report `fixture_integrity_ok: true` and `overall_pass: true`.
 
@@ -43,7 +50,7 @@ Previews are distributed as Actions artifacts or as GitHub prereleases for opt-i
    PYTHONPATH=src python3 benchmarks/v1/evaluate.py --mode reference
    ```
 
-5. In GitHub Actions, manually run **Release** on the branch containing the exact commit to test. Record the run ID and commit SHA. Wait for metadata and benchmark checks, the wheel and sdist build, `twine check`, and the fresh wheel smoke test to pass. The smoke test exercises `folio --help`, a synthetic demo Vault, topics, and MCP client config generation. Download the `dist` artifact from that run. A manual run builds and verifies the packages without publishing them. When source installation or bundled Skills change, also smoke-test the source installation and Skills in an isolated environment. Test migrations or updates against a copy of a representative Vault.
+5. In GitHub Actions, manually run **Release** on the branch containing the exact commit to test. Record the run ID and commit SHA. Wait for the `verify-and-build` job to pass. It checks release metadata, runs the unit suite, builds the wheel and sdist, runs `twine check`, and smoke-tests a fresh wheel install. The unit suite runs the Benchmark v1 reference gate once through `TestBenchmarkV1`. The smoke test exercises `folio --help`, a synthetic demo Vault, topics, and MCP client config generation. Download the `dist` artifact from that run. A manual run builds and verifies the packages without publishing them. When source installation or bundled Skills change, also smoke-test the source installation and Skills in an isolated environment. Test migrations or updates against a copy of a representative Vault.
 
 ## Share a Preview
 

@@ -5,7 +5,7 @@
 [![CI](https://github.com/tonylt/transfolio/actions/workflows/ci.yml/badge.svg)](https://github.com/tonylt/transfolio/actions/workflows/ci.yml)
 [![许可证 Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](https://www.python.org/downloads/)
-[![233 项离线单测与 6/6 项基准任务](https://img.shields.io/badge/tests-233%20%E7%A6%BB%E7%BA%BF%E5%8D%95%E6%B5%8B%20%2B%206%2F6%20Benchmark-brightgreen)](#进阶与开发者参考)
+[![离线单测与 6 项基准任务](https://img.shields.io/badge/tests-%E7%A6%BB%E7%BA%BF%E5%8D%95%E6%B5%8B%20%2B%206%20%E9%A1%B9%E5%9F%BA%E5%87%86%E4%BB%BB%E5%8A%A1-brightgreen)](#进阶与开发者参考)
 [![兼容 OKF v0.3](https://img.shields.io/badge/OKF-v0.3%20%E5%85%BC%E5%AE%B9-blueviolet)](#浏览你的知识库支持-obsidiannotionlogseq-与任意-markdown-工具)
 [![TransFolio 官网](https://img.shields.io/badge/Website-transfolio-blue)](https://tonylt.github.io/transfolio/)
 
@@ -102,6 +102,25 @@ pipx install 'git+ssh://git@github.com/tonylt/transfolio.git'
 
 </details>
 
+<details>
+<summary><strong>安装 Codex 或 Claude Code 插件（可选）</strong></summary>
+
+插件提供 `capture`、`digest` 和 `llm-wiki` 三个技能。技能使用已有的 `folio` 和 Vault，需要 MCP 时可复用现有配置。如果还没安装 `folio` 或初始化 Vault，请先按上面的安装步骤操作。
+
+在已克隆的仓库根目录运行对应客户端的命令。
+
+```bash
+# Codex
+codex plugin marketplace add .
+codex plugin add transfolio@transfolio
+
+# Claude Code
+claude plugin marketplace add ./
+claude plugin install transfolio@transfolio
+```
+
+</details>
+
 ---
 
 ## 日常使用：直接与 AI 助手对话
@@ -135,6 +154,7 @@ pipx install 'git+ssh://git@github.com/tonylt/transfolio.git'
 - **YouTube 视频与频道**：支持单条视频（`watch` / `youtu.be` / `live` / `shorts`，优先人工字幕）；发频道或播放列表链接时展示 10 期发现卡并显式标注 Shorts，回复序号即可批量选集或订阅。
 - **B 站视频**支持用 `folio capture` 采集公开的 `BV`、`av` 和 `b23.tv` 链接。默认采集第一 P，可用 `?p=N` 指定分 P。90 秒以内（含 90 秒）标为短视频。优先采集公开的 JSON 或 SRT 字幕。字幕缺失或需要登录时，可用已配置的 ASR 转录公开音频。若采集停在 `partial_asr`，可配置 ASR 后重试同一分 P，或用返回的 `source_id` 执行 `folio import "<file>" --kind transcript --source-id "<source-id>"`。
 - **播客与持续追更**：支持公开 RSS/Atom、Apple Podcasts 与**小宇宙（Xiaoyuzhou FM）**，统一追踪 YouTube 频道、播客与 arXiv 研究主题。
+- **公司财报与投资者关系（IR）**支持[订阅公开 RSS/Atom](#订阅公司投资者关系源)，并从受支持的视频、音频、网页或 PDF 采集财报电话会、业绩公告和申报文件。
 - **网页文章、本地 PDF 与受限平台专属降级**：自动提取干净 Markdown 正文与 `## Page N` 分页 PDF；遇到微信公众号、X、登录墙或扫描 PDF 时给出平台专属的一步 `folio import` 降级指引（绝不保存明文登录凭证）。
 
 ---
@@ -276,6 +296,22 @@ folio recover
 
 整理稿默认使用标准 Markdown 相对链接。偏好 Obsidian 双链时，在 Vault 的 `.knowledge-wiki/config.json` 中设置 `"link_style": "obsidian_wikilink"`。校验器兼容两种链接。可在 `.knowledge-wiki/glossary.json` 中提供拼写纠正和翻译时保留的术语，例如 `{"terms": {"Black well": "Blackwell"}, "whitelist": ["Blackwell"]}`。
 
+#### 订阅公司投资者关系源
+
+在已配置的 Vault 中订阅公司的公开 RSS/Atom 源并浏览近期条目。以下以 NVIDIA Newsroom 为例。
+
+```bash
+IR_FEED='https://nvidianews.nvidia.com/cats/press_release.xml'
+folio feed add "$IR_FEED"
+folio episodes "$IR_FEED"
+```
+
+从 `data.items` 选择条目。带有 `episode_hint` 的条目，用返回的值执行 `folio capture "$IR_FEED" --episode "<episode-hint>"`。如果业绩公告或申报文件提供直达 `url`，用该地址执行 `folio capture "<item-url>"`。
+
+预览和采集结果里的 `earnings_context` 会在有据可查时提供公司、股票代码、财务期间、事件类型和发布日期等信息。采集后，这些信息也会保存在来源的 `metadata.json` 中。
+
+用 `feed add` 返回的 `data.subscription.sub_id` 执行 `folio feed check "<sub-id>"` 查看新条目。核对后可加上 `--mark-seen`，将本批条目标记为已读。
+
 #### 订阅自动同步与定时调度
 
 订阅支持 `notify`、`capture`、`digest` 三种模式。自动精读受三重独立费用闸门保护（全局默认 `enabled=false` + 订阅设为 `mode=digest` + 本轮显式传 `--with-digest`），且绝不自动发布到正式 `wiki/`。
@@ -313,7 +349,7 @@ folio feed digest-config --disable
 | `capture` | `<url-or-pdf> [--asr <auto\|none\|qwen3-asr\|whisper>] [--asr-endpoint <url>] [--lang <tag>] [--download-media] [--episode <hint>]` |
 | `import` | `<path> --kind <paper\|transcript\|article> [--title <title>] [--source-id <id>] [--url <url>] [--lang <tag>] [--public-safe]` |
 | `sources` / `evidence` | 列出已登记来源 / 分窗查看带行号的 `evidence.md`（`--start-line`、`--max-lines`） |
-| `episodes` | `<url> [--limit <n>]`（只读查看 YouTube 频道/播放列表或播客近期列表，含 Shorts 与采集状态） |
+| `episodes` | `<url> [--limit <n>]`（只读查看频道、播放列表、播客或公司 IR 源的近期条目，含采集状态，以及可用的短视频标记和财报上下文） |
 | `feed` | `add` / `policy` / `sync` / `digest-config` / `schedule {install,status,uninstall,print-config <systemd\|cron>}` / `list` / `check` / `remove` |
 | `asr` | `setup` / `configure` / `start` / `restart` / `status` / `watch` / `logs` / `stop` / `disable` |
 | `validate-digest` | `<source-id> <digest.md> [--version <version>] [--depth skim\|deep]` |
@@ -345,9 +381,9 @@ folio feed digest-config --disable
 </details>
 
 <details>
-<summary><strong>贡献者指南：233 项离线单测与 Benchmark v1</strong></summary>
+<summary><strong>贡献者指南：离线单测与 Benchmark v1</strong></summary>
 
-运行完整离线单元测试（**233 个单测**，零外部 API 调用）与不可变离线基准测试（**6/6 项任务**）：
+运行完整离线单元测试（零外部 API 调用），以及不可变基准 Benchmark v1 的全部 **6 项任务**。
 
 ```bash
 PYTHONPATH=src python3 -m unittest discover -s tests -v

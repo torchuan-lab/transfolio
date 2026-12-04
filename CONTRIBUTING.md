@@ -50,6 +50,17 @@ PYTHONPATH=src python3 benchmarks/v1/evaluate.py --mode reference
 - All unit tests must pass in a clean environment with no network access and no prebuilt `.venv`.
 - `benchmarks/v1` must report `"overall_pass": true` and `"fixture_integrity_ok": true`.
 
+### GitHub Actions CI
+
+Pull requests into `main` run **Pull request policy** to check branch and commit metadata and summarize changes to Python comments. The test matrix is skipped when the PR diff is available and all changes are confined to `docs/**`, `README.zh-CN.md`, `CHANGELOG.md`, `CONTRIBUTING.md`, or `SECURITY.md`. Changes to the English `README.md` trigger the full matrix because the release metadata check reads its MCP Registry ownership marker. If CI cannot compare the PR base and head, it also runs the full matrix.
+
+| Event | Ubuntu | Self-hosted macOS ARM64 |
+| --- | --- | --- |
+| Pull request into `main` with the test matrix enabled | Python 3.11, 3.12, 3.13 | Python 3.11, 3.12, 3.13 |
+| Push to `main` | Python 3.12 | Python 3.11, 3.12, 3.13 |
+
+Each test job runs the Benchmark v1 reference gate once through `TestBenchmarkV1` in the unit test suite. Run both local verification commands above before opening a PR. See the [CI workflow](.github/workflows/ci.yml).
+
 ## Adding a New Capture Adapter
 
 Capture adapters live under `src/knowledge_wiki/adapters/` and inherit from `BaseAdapter` in `src/knowledge_wiki/adapters/base.py`:

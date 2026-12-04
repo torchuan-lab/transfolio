@@ -7,7 +7,7 @@ English | [中文](./README.zh-CN.md)
 [![CI](https://github.com/tonylt/transfolio/actions/workflows/ci.yml/badge.svg)](https://github.com/tonylt/transfolio/actions/workflows/ci.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](https://www.python.org/downloads/)
-[![233 offline tests and 6/6 benchmark tasks](https://img.shields.io/badge/tests-233%20offline%20%2B%206%2F6%20benchmark-brightgreen)](#advanced--developer-reference)
+[![Offline tests and 6 benchmark tasks](https://img.shields.io/badge/tests-offline%20%2B%206%20benchmark%20tasks-brightgreen)](#advanced--developer-reference)
 [![OKF v0.3 compatible](https://img.shields.io/badge/OKF-v0.3%20Compatible-blueviolet)](#browse-your-vault-obsidian-notion-logseq-or-any-markdown-editor)
 [![TransFolio website](https://img.shields.io/badge/Website-transfolio-blue)](https://tonylt.github.io/transfolio/)
 
@@ -104,6 +104,25 @@ After updating an older source checkout, rerun `./install.sh` if `folio` is miss
 
 </details>
 
+<details>
+<summary><strong>Install the Codex or Claude Code plugin (optional)</strong></summary>
+
+The plugin installs the `capture`, `digest`, and `llm-wiki` skills. The skills use your existing `folio` installation and Vault, and can reuse your MCP configuration when needed. Follow the setup above if you still need to install `folio` or initialize a Vault.
+
+From the root of the cloned repository, run the commands for your client.
+
+```bash
+# Codex
+codex plugin marketplace add .
+codex plugin add transfolio@transfolio
+
+# Claude Code
+claude plugin marketplace add ./
+claude plugin install transfolio@transfolio
+```
+
+</details>
+
 ---
 
 ## How to Use TransFolio in Your AI Agent
@@ -137,6 +156,7 @@ Talk naturally to **Claude Code, Codex, OpenCode, or Pi** (or launch directly vi
 - **YouTube videos & channels** — single videos (`watch`, `youtu.be`, `live`, `shorts`) with manual captions preferred; channel/playlist URLs render a 10-episode discovery card with Shorts tagged so you pick only what matters.
 - **Bilibili videos** support public `BV`, `av`, and `b23.tv` links with `folio capture`. It captures part 1 by default and accepts `?p=N` to select another part. Clips up to 90 seconds are marked as Shorts. When public JSON or SRT subtitles are unavailable or require login, configured ASR can transcribe public audio. To resume a `partial_asr` capture, retry the same part after setting up ASR or run `folio import "<file>" --kind transcript --source-id "<source-id>"` with the returned ID.
 - **Podcasts & recurring feeds** — public RSS/Atom feeds, Apple Podcasts, and Xiaoyuzhou FM (小宇宙), with unified subscription tracking for YouTube, podcasts, and arXiv topics.
+- **Company earnings & investor relations (IR)** — [follow public RSS/Atom feeds](#follow-company-investor-relations-feeds) and capture earnings calls, releases, and filings from supported video, audio, web, or PDF sources.
 - **Web articles, local PDFs & restricted-platform fallback** — clean Markdown extraction for web pages, page-anchored (`## Page N`) PDF extraction, and platform-specific `folio import` fallback guidance for paywalled pages, WeChat, X, or scanned PDFs (never storing plaintext credentials).
 
 ---
@@ -278,6 +298,22 @@ For a complete translation of pinned evidence, draft `translation.md` next to th
 
 Digests use standard relative Markdown links by default. To prefer Obsidian links, set `"link_style": "obsidian_wikilink"` in the Vault's `.knowledge-wiki/config.json`. Validation accepts both formats. An optional `.knowledge-wiki/glossary.json` can supply spelling corrections and terms to preserve during translation, for example `{"terms": {"Black well": "Blackwell"}, "whitelist": ["Blackwell"]}`.
 
+#### Follow Company Investor Relations Feeds
+
+From your configured Vault, subscribe to a public company RSS/Atom feed and browse its latest items. NVIDIA Newsroom is one example.
+
+```bash
+IR_FEED='https://nvidianews.nvidia.com/cats/press_release.xml'
+folio feed add "$IR_FEED"
+folio episodes "$IR_FEED"
+```
+
+Pick an item from `data.items`. For an item with `episode_hint`, pass the returned hint to `folio capture "$IR_FEED" --episode "<episode-hint>"`. For a release or filing with a direct `url`, use `folio capture "<item-url>"`.
+
+When available, `earnings_context` in the preview and capture result includes details such as the company, ticker, fiscal period, event type, and publication date. Captured sources keep that context in `metadata.json`.
+
+Use `data.subscription.sub_id` from `feed add` with `folio feed check "<sub-id>"` to review new items. Add `--mark-seen` after reviewing them to record the batch as seen.
+
 #### Automated Feed Sync & Scheduling
 
 Subscriptions support `notify`, `capture`, and `digest` modes. Automatic LLM digesting is protected by a triple lock: global `enabled=false` default, subscription `mode=digest`, and explicit `--with-digest`. Auto-digest never publishes to `wiki/`.
@@ -315,7 +351,7 @@ Existing Vaults without a saved preference use the system language. Run `folio -
 | `capture` | `<url-or-pdf> [--asr <auto\|none\|qwen3-asr\|whisper>] [--asr-endpoint <url>] [--lang <tag>] [--download-media] [--episode <hint>]` |
 | `import` | `<path> --kind <paper\|transcript\|article> [--title <title>] [--source-id <id>] [--url <url>] [--lang <tag>] [--public-safe]` |
 | `sources` / `evidence` | List registered sources / read line-numbered `evidence.md` window (`--start-line`, `--max-lines`) |
-| `episodes` | `<url> [--limit <n>]` — list recent channel/playlist/podcast episodes with Shorts & capture status |
+| `episodes` | `<url> [--limit <n>]` — list recent channel, playlist, podcast, or company IR feed items with capture status, Shorts labels, and earnings context when available |
 | `feed` | `add` / `policy` / `sync` / `digest-config` / `schedule {install,status,uninstall,print-config <systemd\|cron>}` / `list` / `check` / `remove` |
 | `asr` | `setup` / `configure` / `start` / `restart` / `status` / `watch` / `logs` / `stop` / `disable` |
 | `validate-digest` | `<source-id> <digest.md> [--version <version>] [--depth skim\|deep]` |
@@ -347,9 +383,9 @@ Existing Vaults without a saved preference use the system language. Run `folio -
 </details>
 
 <details>
-<summary><strong>For Contributors: 233 Offline Tests &amp; Benchmark v1</strong></summary>
+<summary><strong>For Contributors: Offline Tests &amp; Benchmark v1</strong></summary>
 
-Run the deterministic offline test suite (**233 unit tests**, zero external API calls) and immutable Benchmark v1 (**6/6 tasks**):
+Run the deterministic offline test suite (zero external API calls) and all **6 tasks** in the immutable Benchmark v1.
 
 ```bash
 PYTHONPATH=src python3 -m unittest discover -s tests -v

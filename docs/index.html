@@ -1075,7 +1075,7 @@
           <div class="eyebrow" data-i18n="hero_eyebrow">Local-First · Verbatim Sealed · Obsidian & Git</div>
           <h1 data-i18n-html="hero_title">Your Private, <em>Auditable</em> NotebookLM — on Obsidian & Git.</h1>
           <p class="hero-lead" data-i18n="hero_lead">
-            Turn arXiv papers, podcasts, YouTube videos, and private PDFs into a living local research wiki. Every claim is deterministically sealed against exact source lines—zero cloud lock-in, zero silent hallucinations.
+            Build a local Obsidian research wiki from arXiv papers, YouTube videos, public Bilibili videos, podcasts, earnings calls, and PDFs. TransFolio checks quoted excerpts against exact source lines or timestamps before publication. You review the reasoning and scope.
           </p>
 
           <div class="hero-cta-row">
@@ -1092,8 +1092,8 @@
               <div class="metric-label" data-i18n="m1_label">Local Markdown & Git</div>
             </div>
             <div>
-              <div class="metric-val">174 / 174</div>
-              <div class="metric-label" data-i18n="m2_label">Offline Stdlib Tests Passing</div>
+              <div class="metric-val">Python</div>
+              <div class="metric-label" data-i18n="m2_label">Offline standard library tests</div>
             </div>
             <div>
               <div class="metric-val">0 Keys</div>
@@ -1201,15 +1201,15 @@
         <div class="pipeline" aria-label="Workflow architecture">
           <div class="pipe-step">
             <strong>1. Capture</strong>
-            <span data-i18n="pipe1">arXiv, YouTube, Podcasts (RSS/Apple/Xiaoyuzhou), Web, PDF + Local ASR</span>
+            <span data-i18n="pipe1">arXiv, YouTube, Bilibili, podcasts (RSS/Apple/Xiaoyuzhou), investor relations feeds, web, PDF + local ASR</span>
           </div>
           <div class="pipe-step">
             <strong>2. Evidence & Digest</strong>
-            <span data-i18n="pipe2">SHA-256 versioned Markdown + validated reading manuscript</span>
+            <span data-i18n="pipe2">SHA-256 versioned Markdown. Coverage checks for digests and standalone translations (full or bilingual).</span>
           </div>
           <div class="pipe-step">
             <strong>3. Seal Gate</strong>
-            <span data-i18n="pipe3">Deterministic verbatim quote check blocks hallucinations</span>
+            <span data-i18n="pipe3">Deterministic verbatim quote check blocks misquoted excerpts</span>
           </div>
           <div class="pipe-step">
             <strong>4. Obsidian Review</strong>
@@ -1295,7 +1295,7 @@
               <li><span class="chk">✓</span><span data-i18n="t1_f2">Verbatim citation sealing (`seal`) & Dreaming</span></li>
               <li><span class="chk">✓</span><span data-i18n="t1_f3">Git-atomic publish, revert & read-only Q&A</span></li>
               <li><span class="chk">✓</span><span data-i18n="t1_f4">Managed local Qwen3-ASR / Whisper & overnight sync</span></li>
-              <li><span class="chk">✓</span><span data-i18n="t1_f5">Offline Benchmark v1 (131 unit tests + 6 tasks)</span></li>
+              <li><span class="chk">✓</span><span data-i18n="t1_f5">Offline Benchmark v1 (6 deterministic tasks)</span></li>
             </ul>
             <a id="tier-github" href="https://github.com/tonylt/transfolio" target="_blank" rel="noopener" class="btn btn-outline" data-i18n="t1_cta">Clone on GitHub →</a>
           </div>
@@ -1482,12 +1482,12 @@
         nav_faq: "FAQ",
         hero_eyebrow: "Local-First · Verbatim Sealed · Obsidian & Git",
         hero_title: "Your Private, <em>Auditable</em> NotebookLM — on Obsidian & Git.",
-        hero_lead: "Turn arXiv papers, podcasts, YouTube videos, and local PDFs into a living Obsidian research wiki. Every cited excerpt is deterministically verified against exact source lines or timestamps before publish, while you review the reasoning and scope.",
+        hero_lead: "Build a local Obsidian research wiki from arXiv papers, YouTube videos, public Bilibili videos, podcasts, earnings calls, and PDFs. TransFolio checks quoted excerpts against exact source lines or timestamps before publication. You review the reasoning and scope.",
         hero_cta_primary: "Watch Live Demo & Try Free →",
         hero_cta_secondary: "View Open-Source Repo on GitHub ↗",
         hero_trust: "Apache-2.0 open-source core is free forever. Optional Desktop Pro is a one-time purchase with 1 year of updates and a 100% refund guarantee.",
         m1_label: "Local Markdown & Git",
-        m2_label: "Offline Stdlib Tests Passing",
+        m2_label: "Offline standard library tests",
         m3_label: "Secrets Stored in Vault",
         wb_btn_bad: "1-Digit Hallucination",
         wb_btn_good: "Verified Quote",
@@ -1503,8 +1503,8 @@
         inv2_p: "For example, if a draft alters 98.4% to 99.4%, TransFolio's pure Python standard-library verifier checks every listed excerpt verbatim against source lines and timestamps—blocking misquoted text while leaving inference quality to human review.",
         inv3_h: "Living Wiki That Evolves With New Evidence",
         inv3_p: "When a new study narrows or contradicts your published notes, Dreaming detects shifted anchors and missing quotes, drafting an Obsidian review diff. Approve to commit atomically to Git—or revert in one command with full history.",
-        pipe1: "arXiv, YouTube, Podcasts (RSS/Apple/Xiaoyuzhou), Web, PDF + Local ASR",
-        pipe2: "SHA-256 versioned Markdown + validated reading manuscript",
+        pipe1: "arXiv, YouTube, Bilibili, podcasts (RSS/Apple/Xiaoyuzhou), investor relations feeds, web, PDF + local ASR",
+        pipe2: "SHA-256 versioned Markdown. Coverage checks for digests and standalone translations (full or bilingual).",
         pipe3: "Deterministic verbatim quote check blocks misquoted excerpts",
         pipe4: "Human diff approval → atomic Git publish or instant revert",
         pipe5: "Drift detection on new sources + strictly read-only Q&A",
@@ -1523,7 +1523,7 @@
         t1_f2: "Verbatim citation sealing (`seal`) & Dreaming",
         t1_f3: "Git-atomic publish, revert & read-only Q&A",
         t1_f4: "Managed local Qwen3-ASR / Whisper & overnight sync",
-        t1_f5: "Offline Benchmark v1 (174 unit tests + 6 tasks)",
+        t1_f5: "Offline Benchmark v1 (6 deterministic tasks)",
         t1_cta: "Clone on GitHub →",
         t2_badge: "Early Bird · Limited Batch",
         t2_name: "Desktop Pro (macOS)",
@@ -1591,12 +1591,12 @@
         nav_faq: "常见问题",
         hero_eyebrow: "本地优先 · 逐字封存 · Obsidian & Git",
         hero_title: "装在自己 Mac 上的<em>可审计版</em> NotebookLM。",
-        hero_lead: "把 arXiv 论文、播客（含小宇宙 / Apple Podcasts）、YouTube 视频和本地 PDF，沉淀成你 Obsidian 里的活知识库。每条引用的原文摘录均经确定性逐字核验并回填行号或时间戳，在发布前拦截改错原话，推论逻辑与适用条件则交由你在审稿单中把关。",
+        hero_lead: "将 arXiv 论文、YouTube 视频、B 站公开视频、播客、财报电话会和 PDF 整理到本地 Obsidian 知识库。发布前，TransFolio 按原文行号或时间戳逐字核对引文，由你审阅推论和适用范围。",
         hero_cta_primary: "查看演示并免费试用 →",
         hero_cta_secondary: "前往 GitHub 开源仓库 ↗",
         hero_trust: "Apache-2.0 开源内核永久免费。可选 macOS 桌面端采用买断含 1 年更新，支持 100% 无条件退款承诺。",
         m1_label: "本地 Markdown & Git",
-        m2_label: "纯标准库离线单测通过",
+        m2_label: "纯标准库离线回归测试",
         m3_label: "Vault 零明文密钥落盘",
         wb_btn_bad: "模拟 1 位数字幻觉",
         wb_btn_good: "修正为真实原话",
@@ -1612,8 +1612,8 @@
         inv2_p: "例如论文写的是 98.4%，草稿顺手改成 99.4%——人眼扫读极易漏掉。纯 Python 标准库引擎在发布前逐字回查已列摘录的行号与时间戳，当场报 QUOTE_NOT_FOUND 拒绝封存；观点推论是否成立仍交由人工审稿把关。",
         inv3_h: "新证据一来，自动告诉你哪些旧结论站不住了",
         inv3_p: "加入反例新资料或原文变动时，Dreaming 自动检出引文漂移与冲突，生成新旧证据对照的 Obsidian 审稿单。批准才原子提交 Git，事后误判也能一键撤回并保留完整历史。",
-        pipe1: "arXiv / YouTube / 播客(RSS·小宇宙) / 网页 / PDF + 本地 ASR",
-        pipe2: "SHA-256 内容寻址原文 + 通过覆盖校验的整理稿",
+        pipe1: "arXiv / YouTube / B 站 / 播客（RSS、Apple、小宇宙）/ 投资者关系订阅源 / 网页 / PDF + 本地 ASR",
+        pipe2: "以 SHA-256 记录 Markdown 版本。支持整理稿和独立译稿的覆盖校验，译稿可选全文或双语对照。",
         pipe3: "确定性逐字引文校验，拦截篡改或虚构摘录",
         pipe4: "Obsidian 人工看 Diff 签发 → Git 原子发布或一键撤回",
         pipe5: "新证据触发 Dreaming 修订 + 新会话严格只读问答",
@@ -1632,7 +1632,7 @@
         t1_f2: "逐字引文封存 (`seal`) 与 Dreaming 证据漂移检测",
         t1_f3: "Git 原子发布、历史撤回与只读问答不变量",
         t1_f4: "本地托管 Qwen3-ASR / Whisper 与夜间电源守卫同步",
-        t1_f5: "离线 Benchmark v1（174 项单测 + 6 项确定性任务）",
+        t1_f5: "离线 Benchmark v1（6 项确定性任务）",
         t1_cta: "前往 GitHub 免费克隆 →",
         t2_badge: "早鸟批次 · 限时锁价",
         t2_name: "macOS 桌面端 Pro",

@@ -289,16 +289,16 @@ def build_parser() -> argparse.ArgumentParser:
         help="Maximum number of lines to return (default: 200).",
     )
 
-    # folio episodes <url> (read-only channel/show discovery)
+    feed_url_help = (
+        "URL for a YouTube channel or playlist, a podcast RSS/Atom feed, an Apple Podcasts show, "
+        "or a public company investor relations (IR) RSS/Atom feed."
+    )
     p_eps = sub.add_parser(
         "episodes",
-        help="List recent videos/episodes from a YouTube channel/playlist or Podcast feed (read-only).",
+        help="List recent YouTube videos, podcast episodes, or company IR feed items (read-only).",
     )
     _add_human_option(p_eps)
-    p_eps.add_argument(
-        "url",
-        help="YouTube channel/playlist URL, Podcast RSS feed URL, or Apple Podcasts show URL.",
-    )
+    p_eps.add_argument("url", help=feed_url_help)
     p_eps.add_argument(
         "--limit",
         type=int,
@@ -309,20 +309,20 @@ def build_parser() -> argparse.ArgumentParser:
     # folio feed {add,list,remove,check}
     p_feed = sub.add_parser(
         "feed",
-        help="Subscribe to and track YouTube channels, podcasts, or arXiv research topics.",
+        help="Follow YouTube channels and playlists, podcasts, company IR feeds, or arXiv research topics.",
     )
     feed_sub = p_feed.add_subparsers(dest="feed_action", required=True)
 
     p_fadd = feed_sub.add_parser(
         "add",
-        help="Add a subscription for a YouTube channel, podcast feed, or research topic.",
+        help="Add a subscription for a YouTube channel or playlist, podcast, company IR feed, or research topic.",
     )
     _add_human_option(p_fadd)
     p_fadd.add_argument(
         "url",
         nargs="?",
         default=None,
-        help="YouTube channel/playlist or Podcast RSS/Apple show URL.",
+        help=feed_url_help,
     )
     p_fadd.add_argument(
         "--topic",
@@ -365,7 +365,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_fchk = feed_sub.add_parser(
         "check",
-        help="Check one or all subscriptions for new uncaptured videos, episodes, or papers.",
+        help="Check one or all subscriptions for new uncaptured items.",
     )
     _add_human_option(p_fchk)
     p_fchk.add_argument(

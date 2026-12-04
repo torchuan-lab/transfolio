@@ -11,10 +11,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Company investor relations RSS/Atom subscriptions and structured `earnings_context` for earnings calls, releases, and filings, with previews in feed discovery and incremental checks.
 - Standalone full and bilingual `translation.md` manuscripts. `folio validate-translation` and `wiki_validate_translation` check evidence links, coverage, and target-language prose and write `translation_validation.json` beside the translation.
 - Native Bilibili video capture for public `BV`, `av`, and `b23.tv` links with part selection, timestamped subtitles, Shorts labeling, and resumable ASR fallback.
+- Codex and Claude Code plugins and marketplace manifests for installing the `capture`, `digest`, and `llm-wiki` skills from a source checkout.
 - Milestone 4 offline four-act walkthrough (`scripts/run_demo_walkthrough.py`), scorecard Markdown renderer (`scripts/render_benchmark_report.py`), Benchmark v1 report, capture adapter guide, and demo recording guide.
 - README comparison matrix, profiled MCP client configuration/token footprint, and honest boundaries sections in English and Chinese.
 - Milestone 2 CLI-first workflow, synthetic `folio demo` Vault, profiled MCP tools, read-only Resources and Prompts, and generated client configuration snippets.
-- GitHub Actions CI matrix running unit tests and offline `benchmarks/v1` across Ubuntu/macOS and Python 3.11–3.13.
+- GitHub Actions CI for unit tests and the offline Benchmark v1 reference gate.
 - Repository governance and security documentation (`SECURITY.md`, `CONTRIBUTING.md`, `CHANGELOG.md`, GitHub Issue/PR templates).
 - Project URL metadata in `pyproject.toml`.
 - Official MCP Registry `server.json` manifest and README `mcp-name` ownership marker.
@@ -28,6 +29,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Read-only `folio feed schedule print-config <systemd|cron>` command rendering copy-ready Linux/WSL systemd user units (with `PYTHONPATH` and `PYTHONUTF8=1`) and crontab entries.
 
 ### Changed
+- Pull requests confined to designated documentation paths run the PR policy check and skip the test matrix. Other pull requests into `main` test Python 3.11–3.13 on Ubuntu and self-hosted macOS ARM64. Pushes to `main` test Python 3.12 on Ubuntu and all three versions on macOS ARM64.
+- CI and Release run the full Benchmark v1 reference gate once per test job through the unit test suite.
 - Unified the CLI as `folio`. Once `folio` is ready, source setup and updates remove `wiki` and `transfolio` launchers managed by that checkout.
 - Standardized `install.sh` status messages to English for cross-locale CLI compatibility.
 - Streamlined `./install.sh` onboarding summary (PATH quick-fix, `TRANSFOLIO_VAULT`, `folio agent` / `folio demo --human` / `folio asr setup` paths), `folio demo` `try_commands`, `skills/capture/SKILL.md`, and bilingual READMEs (MCP profile comparison table, local vs `--uvx` config examples, and WSL note).
