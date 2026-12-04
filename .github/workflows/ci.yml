@@ -88,21 +88,8 @@ jobs:
           git config --file "$git_config" user.email "ci@transfolio.local"
           printf 'GIT_CONFIG_GLOBAL=%s\n' "$git_config" >> "$GITHUB_ENV"
 
-      - name: Run zero-dependency unit test suite
+      # TestBenchmarkV1 runs the full reference gate during discovery.
+      - name: Run unit tests and Benchmark v1
         env:
           PYTHONPATH: src
         run: python3 -m unittest discover -s tests -q
-
-      - name: Run offline benchmarks/v1 reference gate
-        env:
-          PYTHONPATH: src
-        run: |
-          python3 benchmarks/v1/evaluate.py --mode reference --out scorecard.json
-          python3 -c '
-          import json, pathlib
-          sc = json.loads(pathlib.Path("scorecard.json").read_text(encoding="utf-8"))
-          assert sc["fixture_integrity_ok"] is True, sc
-          assert sc["summary"]["overall_pass"] is True, sc
-          s = sc["summary"]
-          print("Benchmark v1 passed:", s["tasks_passed"], "/", s["tasks_total"])
-          '

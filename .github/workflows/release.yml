@@ -31,12 +31,9 @@ jobs:
           else
             python3 scripts/check_release_metadata.py
           fi
-      - name: Run unit tests
+      # TestBenchmarkV1 runs the full reference gate during discovery.
+      - name: Run unit tests and Benchmark v1
         run: PYTHONPATH=src python3 -m unittest discover -s tests -q
-      - name: Run benchmark gate
-        run: |
-          PYTHONPATH=src python3 benchmarks/v1/evaluate.py --mode reference --out scorecard.json
-          python3 -c 'import json; s=json.load(open("scorecard.json", encoding="utf-8")); assert s["fixture_integrity_ok"] is True and s["summary"]["overall_pass"] is True'
       - name: Build and check distributions
         run: |
           python3 -m pip install --upgrade build twine
