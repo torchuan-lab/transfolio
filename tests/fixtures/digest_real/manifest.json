@@ -1,0 +1,19 @@
+{
+  "files": {
+    "attention.md": {
+      "origin": "https://arxiv.org/abs/1706.03762",
+      "sha256": "5ab5a13149b7e5c622d4e946cd4ec06025b1038e1c1e636c6d182b18925f065c",
+      "transformation": "Structured English paraphrase of selected method, results and limitations from the public paper."
+    },
+    "podcasting.srt": {
+      "origin": "https://mp3s.nashownotes.com/PC20-278-Captions.srt",
+      "sha256": "bcb2aaa8af3991a29a21907cbef27965cded13078372aea68e59572d6003486a",
+      "transformation": "First two public publisher cues from the Podcasting 2.0 episode 278 capture in capture_real/publisher.srt."
+    },
+    "sorting.md": {
+      "origin": "https://docs.python.org/3/howto/sorting.html",
+      "sha256": "150c29e06e32bdb49684472fd720bcd2a0058ab685221bc556f73a06bc76f7b7",
+      "transformation": "Structured English paraphrase of the public Sorting HOWTO, with an original minimal code example."
+    }
+  }
+}

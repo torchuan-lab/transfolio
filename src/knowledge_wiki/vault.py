@@ -458,6 +458,26 @@ def write_preferred_language(vault: Vault, value: str) -> str:
     return tag
 
 
+def read_link_style(vault: Vault) -> str:
+    """Return the preferred digest link syntax, defaulting to portable Markdown."""
+    config = json.loads(vault.checked_path(vault.config_path).read_text(encoding="utf-8"))
+    if config.get("link_style") == "obsidian_wikilink":
+        return "obsidian_wikilink"
+    return "standard_markdown"
+
+
+def read_glossary(vault: Vault) -> dict[str, Any]:
+    """Read optional digest spelling and translation context from a regular Vault file."""
+    path = vault.checked_path(vault.state_dir / "glossary.json")
+    if not path.is_file():
+        return {}
+    try:
+        glossary = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return glossary if isinstance(glossary, dict) else {}
+
+
 def init_vault(
     vault_path: Path,
     *,

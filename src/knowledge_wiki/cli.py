@@ -24,7 +24,7 @@ from .asr_manager import (
     watch_local_asr,
 )
 from .capture import capture_url, import_local_file, read_source_evidence
-from .digest import validate_digest
+from .digest import DIGEST_DEPTHS, validate_digest
 from .dream import prepare_dream
 from .errors import ErrorCode, WikiError, error_response, ok_response
 from .feeds import (
@@ -227,7 +227,7 @@ def build_parser() -> argparse.ArgumentParser:
     # folio validate-digest <source-id> <digest.md>
     p_val = sub.add_parser(
         "validate-digest",
-        help="Validate a library digest's links and segment coverage.",
+        help="Validate a library digest against its source evidence.",
     )
     _add_human_option(p_val)
     p_val.add_argument("source_id", help="Registered source ID.")
@@ -238,6 +238,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--version",
         default=None,
         help="Specific source version (defaults to current_version).",
+    )
+    p_val.add_argument(
+        "--depth",
+        choices=DIGEST_DEPTHS,
+        help="Validation depth (defaults to frontmatter depth, or deep if absent).",
     )
 
     # folio sources (read-only list)
@@ -1057,6 +1062,7 @@ def main(argv: list[str] | None = None) -> int:
                 args.source_id,
                 Path(args.digest_path),
                 version=args.version,
+                depth=args.depth,
             )
             if not report["valid"]:
                 first_err = report["errors"][0]

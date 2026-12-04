@@ -251,9 +251,15 @@ folio revert "$PUBLISHED_COMMIT" --reason "Revert to pre-revision conclusion"
 folio recover
 ```
 
+`folio validate-digest` and the full MCP profile's `wiki_validate_digest` read `depth` from the digest's YAML frontmatter and default to `deep`. Use `--depth skim` on the CLI or `"depth": "skim"` in MCP arguments to check the frontmatter, evidence link, summary, and navigation. Use `deep` for the source-specific checks. If the MCP profile omits the validation tool, run `folio validate-digest`.
+
+Digests use relative Markdown links by default. To prefer Obsidian links, set `"link_style": "obsidian_wikilink"` in the Vault's `.knowledge-wiki/config.json`. Validation accepts both formats. An optional `.knowledge-wiki/glossary.json` can supply spelling corrections and terms to preserve during translation, for example `{"terms": {"Black well": "Blackwell"}, "whitelist": ["Blackwell"]}`.
+
 #### Automated Feed Sync & Scheduling
 
 Subscriptions support `notify`, `capture`, and `digest` modes. Automatic LLM digesting is protected by a triple lock: global `enabled=false` default, subscription `mode=digest`, and explicit `--with-digest`. Auto-digest never publishes to `wiki/`.
+
+Auto-digest runs in a temporary workspace containing the captured source version. For custom command backends, the working directory and `{vault}` refer to that workspace. Only the validated digest and its report are copied back to `library/`, with one repair attempt available.
 
 ```bash
 # Zero-token overnight capture & local ASR (macOS launchd)
@@ -289,7 +295,7 @@ Existing Vaults without a saved preference use the system language. Run `folio -
 | `episodes` | `<url> [--limit <n>]` — list recent channel/playlist/podcast episodes with capture status |
 | `feed` | `add` / `policy` / `sync` / `digest-config` / `schedule {install,status,uninstall,print-config <systemd\|cron>}` / `list` / `check` / `remove` |
 | `asr` | `setup` / `configure` / `start` / `restart` / `status` / `watch` / `logs` / `stop` / `disable` |
-| `validate-digest` | `<source-id> <digest.md> [--version <version>]` |
+| `validate-digest` | `<source-id> <digest.md> [--version <version>] [--depth skim\|deep]` |
 | `prepare` | `<topic> [--title <title>] [--source <id>]... [--dream [--remove-source <id>]...]` |
 | `seal` / `amend` | Seal a candidate (`<run-id> <candidate.md> --summary <summary.md>`) or revise a pending proposal |
 | `review` / `proposals` | Inspect sealed `review_card` (`--human`) / list proposals (`--status pending\|published\|rejected\|superseded\|all`) |

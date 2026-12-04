@@ -249,9 +249,15 @@ folio revert "$PUBLISHED_COMMIT" --reason "恢复到修订前的结论"
 folio recover
 ```
 
+`folio validate-digest` 和 `full` MCP profile 的 `wiki_validate_digest` 会读取整理稿 YAML frontmatter 中的 `depth`，缺省使用 `deep`。CLI 可用 `--depth skim`，MCP 参数可用 `"depth": "skim"`，校验 frontmatter、原文链接、摘要和导航。`deep` 会按来源类型执行完整校验。当前 MCP profile 未启用校验工具时，可用 `folio validate-digest`。
+
+整理稿默认使用标准 Markdown 相对链接。偏好 Obsidian 双链时，在 Vault 的 `.knowledge-wiki/config.json` 中设置 `"link_style": "obsidian_wikilink"`。校验器兼容两种链接。可在 `.knowledge-wiki/glossary.json` 中提供拼写纠正和翻译时保留的术语，例如 `{"terms": {"Black well": "Blackwell"}, "whitelist": ["Blackwell"]}`。
+
 #### 订阅自动同步与定时调度
 
 订阅支持 `notify`、`capture`、`digest` 三种模式。自动精读受三重独立费用闸门保护（全局默认 `enabled=false` + 订阅设为 `mode=digest` + 本轮显式传 `--with-digest`），且绝不自动发布到正式 `wiki/`。
+
+自动精读在包含该来源版本的临时工作区中运行。自定义命令的工作目录和 `{vault}` 均指向该工作区。校验失败后可修复一次，通过的精读稿及校验报告会写回 `library/`。
 
 ```bash
 # 免费夜间采集 + 本地 ASR（macOS launchd）
@@ -287,7 +293,7 @@ folio feed digest-config --disable
 | `episodes` | `<url> [--limit <n>]`（只读查看 YouTube 频道/播放列表或播客近期列表） |
 | `feed` | `add` / `policy` / `sync` / `digest-config` / `schedule {install,status,uninstall,print-config <systemd\|cron>}` / `list` / `check` / `remove` |
 | `asr` | `setup` / `configure` / `start` / `restart` / `status` / `watch` / `logs` / `stop` / `disable` |
-| `validate-digest` | `<source-id> <digest.md> [--version <version>]` |
+| `validate-digest` | `<source-id> <digest.md> [--version <version>] [--depth skim\|deep]` |
 | `prepare` | `<topic> [--title <title>] [--source <id>]… [--dream [--remove-source <id>]…]` |
 | `seal` / `amend` | 封存候选页（`<run-id> <candidate.md> --summary <summary.md>`）或修订待审提案 |
 | `review` / `proposals` | 查看审阅卡片（`--human`）/ 列出提案（`--status pending\|published\|rejected\|superseded\|all`） |

@@ -20,7 +20,7 @@ from .adapters.base import HttpFetcher
 from .asr import resolve_asr_adapter
 from .asr_manager import asr_status
 from .capture import capture_url, import_local_file, read_source_evidence
-from .digest import validate_digest
+from .digest import DIGEST_DEPTHS, validate_digest
 from .dream import prepare_dream
 from .errors import ErrorCode, WikiError, error_response, ok_response
 from .feeds import add_subscription, check_subscriptions, list_episodes, list_subscriptions, remove_subscription, update_subscription_policy
@@ -127,9 +127,8 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
         "name": "wiki_validate_digest",
         "description": (
             "Validate a reading manuscript in library/<source-id>/<version>/digest.md against its evidence: "
-            "enforces clickable evidence links, 100% transcript segment coverage, anti-over-compression "
-            "(global retention, <=10-min block granularity, and per-block local density), and Chinese translation "
-            "checks for non-CJK transcripts."
+            "checks evidence links and frontmatter. Skim checks the summary and navigation. "
+            "Deep also checks source-specific structure and evidence anchors or transcript coverage and density."
         ),
         "annotations": {
             "readOnlyHint": False,
@@ -144,6 +143,10 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 "digest_path": {"type": "string", "description": "Vault-relative or absolute path to digest.md."},
                 "vault": {"type": "string", "description": "Optional Vault path."},
                 "version": {"type": "string", "description": "Optional specific source version (defaults to current_version)."},
+                "depth": {
+                    "type": "string", "enum": list(DIGEST_DEPTHS),
+                    "description": "Optional validation depth (defaults to frontmatter depth, or deep if absent).",
+                },
             },
             "required": ["source_id", "digest_path"],
         },
@@ -703,7 +706,9 @@ class KnowledgeWikiMcpServer:
                 digest_path = str(args.get("digest_path") or "").strip()
                 if not source_id or not digest_path:
                     raise WikiError(ErrorCode.INVALID_INPUT, "Missing required arguments: source_id and digest_path")
-                report = validate_digest(vault, source_id, Path(digest_path), version=args.get("version"))
+                report = validate_digest(
+                    vault, source_id, Path(digest_path), version=args.get("version"), depth=args.get("depth"),
+                )
                 if not report["valid"]:
                     first_err = report["errors"][0]
                     raise WikiError(
@@ -1017,7 +1022,7 @@ class KnowledgeWikiMcpServer:
                 return {"jsonrpc": "2.0", "id": msg_id, "error": {"code": -32602, "message": "Unknown prompt or missing required argument"}}
             content = {
                 "transfolio_qa": f"Answer this question using only published topics: {args[required]}. Use wiki_topics, wiki_search, wiki_show, and wiki_read_evidence; cite verified lines/timestamps, never mix unapproved drafts, and state gaps explicitly.",
-                "transfolio_capture": f"Capture {args[required]} with wiki_capture, then draft a faithful chunked digest and run validate-digest.",
+                "transfolio_capture": f"Capture {args[required]} with wiki_capture, then draft a faithful digest and run folio validate-digest.",
                 "transfolio_dream_check": f"Run folio prepare {args[required]} --dream; inspect source_diagnostics and citation_diagnostics, then stop for human approval before publish.",
             }[name]
             return {"jsonrpc": "2.0", "id": msg_id, "result": {"description": prompt["description"], "messages": [{"role": "user", "content": {"type": "text", "text": content}}]}}

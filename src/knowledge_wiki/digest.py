@@ -1,29 +1,80 @@
-"""Deterministic validator for整理文稿 (library digests) and transcript segment coverage."""
+"""Deterministic validation of portable library digests against captured evidence."""
 
 from __future__ import annotations
 
 import json
+import os
 import re
+import unicodedata
+from datetime import datetime
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote, unquote
 
 from . import CONTRACT_VERSION
 from .asr import format_timestamp
-from .feeds import is_short_clip_duration
 from .errors import ErrorCode, WikiError
-from .vault import Vault, atomic_write_json, sha256_file, utc_now_iso
+from .evidence import _component, _inline_tags, _scalar, source_evidence_path
+from .feeds import is_short_clip_duration
+from .vault import (
+    Vault, atomic_write_json, read_glossary, read_link_style, read_preferred_language,
+    sha256_bytes, utc_now_iso,
+)
 
-_WIKILINK_RE = re.compile(r"\[\[([^\]|#]+)(?:#[^\]|]+)?(?:\|[^\]]+)?\]\]")
+DIGEST_DEPTHS = ("skim", "deep")
+
+_WIKILINK_RE = re.compile(r"(?<![!\\])\[\[([^\]|\n]+)(?:\|[^\]\n]+)?\]\]")
 _WIKILINK_FULL_RE = re.compile(r"\[\[([^\]]+)\]\]")
-_MDLINK_RE = re.compile(r"\[[^\]]+\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
-_MDLINK_FULL_RE = re.compile(r"\[([^\]]+)\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
+_MDLINK_FULL_RE = re.compile(r'(?<![!\\])\[([^\]\n]+)\]\((<[^>\n]+>|[^)\s]+)(?:\s+"[^"]*")?\)')
+_EXTERNAL_LINK_RE = re.compile(r"^(?:[a-z][a-z0-9+.-]*:|//|#)", re.IGNORECASE)
 _SEG_ID_RE = re.compile(r"\bSEG-(\d{1,6})\b")
 _SEG_RANGE_RE = re.compile(r"\bSEG-(\d{1,6})\s*[-–~]\s*SEG-(\d{1,6})\b")
 _BRACKET_SEG_RE = re.compile(r"\[\s*SEG-\d{1,6}(?:\s*[-–~]\s*SEG-\d{1,6})?\s*\]")
 _TS_RANGE_RE = re.compile(r"(\d{2}:\d{2}:\d{2})\s*[-–]\s*(\d{2}:\d{2}:\d{2})")
 _TS_SINGLE_RE = re.compile(r"\b\d{1,2}:\d{2}:\d{2}\b")
-_FRONTMATTER_RE = re.compile(r"\A---\s*\n(?:.*?\n)?---[ \t]*(?:\n|\Z)", re.DOTALL)
-_HEADING_RE = re.compile(r"^(#{1,6})\s+(.*)$")
+_FRONTMATTER_RE = re.compile(r"\A---[ \t]*\n(.*?)^---[ \t]*(?:\n|\Z)", re.DOTALL | re.MULTILINE)
+_FRONTMATTER_FIELD_RE = re.compile(r"^([a-z_][\w-]*):[ \t]*(.*)$")
+_YAML_COMMENT_RE = re.compile(r'''"(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|[ \t]+\#.*$''')
+_OKF_SCALARS = ("type", "title", "description", "resource", "timestamp", "generated", "verified", "status", "depth")
+_OKF_MARKERS = {"type", "resource", "sources", "depth", "generated", "verified"}
+_HEADING_RE = re.compile(r"^ {0,3}(#{1,6})[ \t]+(.+?)[ \t]*#*[ \t]*$")
+_FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
+_INLINE_CODE_RE = re.compile(r"(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)", re.DOTALL)
+_INLINE_OR_COMMENT_RE = re.compile(_INLINE_CODE_RE.pattern + r"|<!--.*?(?:-->|\Z)", re.DOTALL)
+_NON_PROSE_RE = re.compile(
+    r"\$\$.*?\$\$|\\\[.*?\\\]|\\\(.*?\\\)|\$(?!\s)[^\n$]+?(?<!\s)\$"
+    r"|(?:https?://|www\.)\S+", re.DOTALL,
+)
+_LINE_ANCHOR = r"L(\d+)(?:[-–]L?(\d+))?"
+_LINK_LINE_RE = re.compile(_LINE_ANCHOR, re.IGNORECASE)
+_TEXT_LINE_RE = re.compile(r"(?<![\w/])evidence\.md(?:`)?\s*(?:#|:|：)\s*" + _LINE_ANCHOR + r"\b", re.IGNORECASE)
+_SKIM_SECTIONS = {
+    "summary": r"摘要|速览|概览|\bsummary\b|\boverview\b",
+    "navigation": r"导航|目录|章节|\bnavigation\b|\bcontents\b|\boutline\b|\bchapters\b",
+}
+_OVERVIEW_HEADING_RE = re.compile(
+    r"(?:摘要(?:与要点)?|速览|概览|导航|目录|summary|overview|navigation|(?:table of )?contents)"
+    r"(?:\s*[/｜|：:]\s*.*)?", re.IGNORECASE,
+)
+_DEEP_SECTIONS = {
+    "paper": {
+        "5Cs": r"\b5\s*cs\b|\bfive cs\b",
+        "method": r"方法|设计|\bmethods?\b|\bmethodology\b|\barchitecture\b",
+        "results": r"结果|实验|\bresults?\b|\bevaluation\b|\bexperiments?\b",
+        "limitations": r"局限|复现|失效|\blimitations?\b|\bcritique\b|\breimplementation\b",
+    },
+    "article": {
+        "thesis": r"论点|主张|核心结论|\bthesis\b|\btakeaways?\b|\bcore claim\b",
+        "argument": r"论证|脉络|\bargument\b|\breasoning\b",
+        "details": r"细节|架构|代码|配置|机制|\bdetails\b|\bimplementation\b|\barchitecture\b|\bconfiguration\b",
+        "applicability": r"边界|时效|适用|\bapplicability\b|\blimitations?\b|\bboundaries\b|\bscope\b",
+    },
+}
+_CLICHE_RE = re.compile(
+    r"值得注意的是|综上所述|总而言之|深刻揭示了|赋能|颠覆性突破|范式转移|全面而深入地探讨|"
+    r"在这个背景下|这对未来具有深远意义|\b(?:delve(?:s|d)?|tapestry|game[ -]changer|"
+    r"it is worth noting|in conclusion|paradigm shift|in today's fast-paced world)\b", re.IGNORECASE,
+)
 _COVERAGE_LABEL_RE = re.compile(r"\*{0,2}覆盖(?:段落|范围)?\s*[：:]\*{0,2}")
 _MD_PUNCT_WS_RE = re.compile(r"[#*_>`|\-–—｜\[\]()\s]+")
 _SEG_SUBBLOCK_START_RE = re.compile(
@@ -33,9 +84,52 @@ _SEG_SUBBLOCK_START_RE = re.compile(
 )
 
 
-def _strip_frontmatter(text: str) -> str:
-    """Strip leading YAML frontmatter block if present."""
-    return _FRONTMATTER_RE.sub("", text, count=1)
+def _yaml_value(value: str) -> str:
+    # Preserve comment characters within quoted scalars and URI fragments.
+    return _YAML_COMMENT_RE.sub(lambda m: "" if m[0].lstrip().startswith("#") else m[0], value).strip()
+
+
+def _frontmatter_fields(frontmatter: str) -> dict[str, list[str]]:
+    fields: dict[str, list[str]] = {}
+    active = None
+    for line in frontmatter.splitlines():
+        match = _FRONTMATTER_FIELD_RE.fullmatch(line)
+        if match:
+            active = match[1]
+            if active in fields:
+                raise WikiError(ErrorCode.INVALID_INPUT, f"Duplicate digest frontmatter field: {active}")
+            fields[active] = [_yaml_value(match[2])]
+        elif active and line.startswith((" ", "\t", "- ")) and line.strip() and not line.lstrip().startswith("#"):
+            fields[active].append(_yaml_value(line))
+    return fields
+
+
+def _source_entries(lines: list[str]) -> list[dict[str, str]]:
+    entries: list[dict[str, str]] = []
+    for line in lines:
+        if line.startswith("- "):
+            entries.append({})
+            line = line[2:]
+        field = _FRONTMATTER_FIELD_RE.fullmatch(line.strip())
+        if not entries or not field or field[1] in entries[-1]:
+            raise WikiError(ErrorCode.INVALID_INPUT, "Expected a sources list with id, version, and path fields.")
+        entries[-1][field[1]] = _scalar(field[2])
+    return entries
+
+
+def _strip_code_blocks(text: str) -> str:
+    lines = []
+    fence = ""
+    for line in text.splitlines():
+        marker = _FENCE_RE.match(line)
+        if fence:
+            if marker and marker[1].startswith(fence) and not marker[2].strip():
+                fence = ""
+        elif marker:
+            fence = marker[1]
+        elif not line.startswith(("    ", "\t")) and "〔来自 Shownotes 补充〕" not in line:
+            lines.append(line)
+    return _INLINE_OR_COMMENT_RE.sub(lambda match: match[0] if match[1] else "", "\n".join(lines))
 
 
 def _is_cjk(ch: str) -> bool:
@@ -57,8 +151,9 @@ def _effective_text_stats(text: str) -> tuple[int, int]:
             return ""
         return label
 
-    cleaned = _WIKILINK_FULL_RE.sub(_replace_wikilink, text)
+    cleaned = _WIKILINK_FULL_RE.sub(_replace_wikilink, _INLINE_CODE_RE.sub(" ", text))
     cleaned = _MDLINK_FULL_RE.sub(r"\1", cleaned)
+    cleaned = _NON_PROSE_RE.sub(" ", cleaned)
     cleaned = _BRACKET_SEG_RE.sub("", cleaned)
     cleaned = _SEG_RANGE_RE.sub("", cleaned)
     cleaned = _SEG_ID_RE.sub("", cleaned)
@@ -78,31 +173,109 @@ def _ts_to_seconds(ts: str) -> float:
 
 
 def _resolve_vault_link(vault: Vault, digest_path: Path, raw_target: str, *, is_wikilink: bool) -> Path | None:
-    target = raw_target.strip()
-    if not target or target.startswith(("http://", "https://", "mailto:", "#")):
-        return None
-    target_no_anchor = target.split("#", 1)[0].strip()
-    if not target_no_anchor:
-        return None
-
-    candidates: list[Path] = []
+    target = unquote(raw_target.strip().split("#", 1)[0])
     if is_wikilink:
-        candidates.append(vault.root / target_no_anchor)
-        if not target_no_anchor.endswith(".md"):
-            candidates.append(vault.root / f"{target_no_anchor}.md")
+        candidates = [vault.root / target]
+        if not target.endswith(".md"):
+            candidates.append(vault.root / f"{target}.md")
     else:
-        candidates.append((digest_path.parent / target_no_anchor).resolve())
-        candidates.append((vault.root / target_no_anchor).resolve())
+        # Older digests sometimes used Vault-relative Markdown links.
+        candidates = [digest_path.parent / target, vault.root / target]
 
     for cand in candidates:
         try:
             resolved = cand.resolve()
-            resolved.relative_to(vault.root.resolve())
-        except ValueError:
+        except (OSError, RuntimeError, ValueError):
             continue
-        if resolved.exists():
+        if resolved.is_relative_to(vault.root) and resolved.exists():
             return resolved
-    return candidates[0] if candidates else None
+    return None
+
+
+def _link_targets(body: str) -> list[tuple[str, bool]]:
+    visible = _INLINE_CODE_RE.sub(" ", body)
+    wikilinks = [(match[1], True) for match in _WIKILINK_RE.finditer(visible)]
+    markdown = [(match[2].strip("<>"), False) for match in _MDLINK_FULL_RE.finditer(visible)]
+    return wikilinks + markdown
+
+
+def _check_frontmatter(
+    fields: dict[str, list[str]], kind: str, source_id: str, version: str, expected_path: str,
+) -> dict[str, Any] | None:
+    missing = [field for field in (*_OKF_SCALARS, "tags", "sources") if not fields.get(field)]
+    invalid: list[str] = []
+    for field in _OKF_SCALARS:
+        values = fields.get(field)
+        if not values:
+            continue
+        try:
+            value = _scalar(values[0])
+            if (len(values) != 1 or not value.strip() or value.lower() in {"null", "~"}
+                    or values[0].startswith(("[", "{"))):
+                invalid.append(field)
+            elif field == "type" and value != f"{kind}-digest":
+                invalid.append(field)
+            elif field == "depth" and value not in DIGEST_DEPTHS:
+                invalid.append(field)
+            elif field == "timestamp":
+                datetime.fromisoformat(value)
+        except (ValueError, WikiError):
+            invalid.append(field)
+
+    if tags := fields.get("tags"):
+        try:
+            if tags[0]:
+                _inline_tags(tags[0])
+                if len(tags) > 1:
+                    invalid.append("tags")
+            elif len(tags) == 1 or any(not tag.startswith("- ") or not _scalar(tag[2:]).strip() for tag in tags[1:]):
+                invalid.append("tags")
+        except WikiError:
+            invalid.append("tags")
+
+    if sources := fields.get("sources"):
+        try:
+            entries = _source_entries(sources[1:])
+            if sources[0] or not entries or any(not all(entry.get(k) for k in ("id", "version", "path")) for entry in entries):
+                invalid.append("sources")
+            elif not any(e["id"] == source_id and e["version"] == version and e["path"] == expected_path for e in entries):
+                invalid.append("sources")
+        except WikiError:
+            invalid.append("sources")
+
+    if missing or invalid:
+        return {
+            "error_code": ErrorCode.INVALID_INPUT,
+            "message": "Digest has incomplete or invalid OKF frontmatter.",
+            "repair_hints": {"missing_fields": missing, "invalid_fields": invalid,
+                             "source": {"id": source_id, "version": version, "path": expected_path}},
+        }
+    return None
+
+
+def _nonempty_headings(body: str) -> list[str]:
+    """Recognize heading hierarchies, including sections whose prose is under subheadings."""
+    headings: list[str] = []
+    parents: list[tuple[int, str]] = []
+    for line in body.splitlines():
+        if match := _HEADING_RE.fullmatch(line):
+            level = len(match[1])
+            while parents and parents[-1][0] >= level:
+                parents.pop()
+            parents.append((level, match[2]))
+        elif _effective_text_stats(line)[0]:
+            headings.extend(title for _, title in parents)
+    return headings
+
+
+def _check_sections(body: str, required: dict[str, str]) -> dict[str, Any] | None:
+    headings = _nonempty_headings(body)
+    missing = [name for name, pattern in required.items()
+               if not any(re.search(pattern, heading, re.IGNORECASE) for heading in headings)]
+    if missing:
+        return {"error_code": ErrorCode.INVALID_INPUT, "message": "Digest needs populated sections.",
+                "repair_hints": {"missing_sections": missing}}
+    return None
 
 
 def _extract_covered_segments(digest_text: str, segments: list[dict[str, Any]]) -> set[int]:
@@ -112,12 +285,9 @@ def _extract_covered_segments(digest_text: str, segments: list[dict[str, Any]]) 
 
     for start_str, end_str in _SEG_RANGE_RE.findall(digest_text):
         lo, hi = int(start_str), int(end_str)
-        if lo <= hi:
-            for seg_id in range(lo, hi + 1):
-                if seg_id in valid_ids:
-                    covered.add(seg_id)
+        covered.update(seg_id for seg_id in valid_ids if lo <= seg_id <= hi)
 
-    for seg_str in _SEG_ID_RE.findall(digest_text):
+    for seg_str in _SEG_ID_RE.findall(_SEG_RANGE_RE.sub(" ", digest_text)):
         seg_id = int(seg_str)
         if seg_id in valid_ids:
             covered.add(seg_id)
@@ -173,6 +343,7 @@ def _build_block(
         "source_chars": source_chars,
         "body_chars": body_chars,
         "cjk_chars": cjk_chars,
+        "prose": prose,
         "retention_ratio": retention_ratio,
     }
 
@@ -216,16 +387,16 @@ def _split_seg_subblocks(
 
 
 def _extract_chronological_blocks(
-    digest_text: str,
+    body: str,
     segments: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
     """Extract chronological transcript blocks from a digest for fidelity and density checks."""
-    body = _strip_frontmatter(digest_text)
     seg_by_id = {int(s["id"]): s for s in segments}
 
     sections: list[tuple[str | None, list[str]]] = []
     current_heading: str | None = None
     current_lines: list[str] = []
+    overview_level: int | None = None
 
     for line in body.splitlines():
         m = _HEADING_RE.match(line)
@@ -234,7 +405,14 @@ def _extract_chronological_blocks(
                 sections.append((current_heading, current_lines))
             current_heading = m.group(2).strip()
             current_lines = []
-        else:
+            level = len(m[1])
+            if overview_level is not None and level <= overview_level:
+                overview_level = None
+            if overview_level is None and _OVERVIEW_HEADING_RE.fullmatch(current_heading):
+                overview_level = level
+            if overview_level is not None:
+                current_heading = None
+        elif overview_level is None:
             current_lines.append(line)
     if current_heading is not None or current_lines:
         sections.append((current_heading, current_lines))
@@ -261,12 +439,17 @@ def _extract_chronological_blocks(
                     sub_covered: set[int] = set()
                     for sb in subblocks:
                         sub_covered.update(sb["segment_ids"])
-                    # Split only when sub-blocks genuinely partition the timestamp chapter.
-                    if not section_seg_ids or len(sub_covered & section_seg_ids) >= int(len(section_seg_ids) * 0.8):
+                    # Split only when sub-blocks partition the complete timestamp chapter.
+                    if sub_covered == section_seg_ids and sum(len(sb["segment_ids"]) for sb in subblocks) == len(sub_covered):
                         blocks.extend(subblocks)
                         continue
 
-            blocks.append(_build_block(heading, section_seg_ids, body_text, seg_by_id))
+            block = _build_block(heading, section_seg_ids, body_text, seg_by_id)
+            if heading_span > block["duration_seconds"]:
+                block["duration_seconds"] = heading_span
+                block["start_sec"] = min(a for a, _ in ts_windows)
+                block["end_sec"] = max(b for _, b in ts_windows)
+            blocks.append(block)
         else:
             heading_has_seg = bool(heading and (_SEG_RANGE_RE.search(heading) or _SEG_ID_RE.search(heading)))
             body_has_seg = bool(_SEG_RANGE_RE.search(body_text) or _SEG_ID_RE.search(body_text))
@@ -289,316 +472,453 @@ def _extract_chronological_blocks(
     return blocks
 
 
+def _glossary_terms(glossary: dict[str, Any]) -> set[str]:
+    terms: set[str] = set()
+    for key in ("whitelist", "do_not_translate", "terms"):
+        values = glossary.get(key)
+        if isinstance(values, dict):
+            values = [*values, *values.values()]
+        if isinstance(values, list):
+            terms.update(value.strip() for value in values if isinstance(value, str) and value.strip())
+    return terms
+
+
+def _language_ratio(text: str, target_language: str, glossary: dict[str, Any]) -> tuple[float, float] | None:
+    """Measure the target writing system in prose. Same-script languages are indistinguishable here."""
+    language, *subtags = target_language.split("-")
+    scripts = {
+        "ar": "ARABIC", "bg": "CYRILLIC", "el": "GREEK", "fa": "ARABIC", "he": "HEBREW",
+        "hi": "DEVANAGARI", "ja": "HIRAGANA|KATAKANA", "ko": "HANGUL", "ru": "CYRILLIC",
+        "th": "THAI", "uk": "CYRILLIC", "ur": "ARABIC", "zh": "CJK",
+    }
+    explicit = {"Latn": "LATIN", "Cyrl": "CYRILLIC", "Arab": "ARABIC", "Hang": "HANGUL",
+                "Hans": "CJK", "Hant": "CJK", "Grek": "GREEK", "Deva": "DEVANAGARI"}
+    script = next((explicit[s] for s in subtags if s in explicit), scripts.get(language))
+    if script is None:
+        if language not in {"af", "ca", "cs", "da", "de", "en", "es", "fi", "fr", "hr", "hu", "id", "it",
+                            "ms", "nl", "no", "pl", "pt", "ro", "sk", "sv", "tr", "vi"}:
+            return None
+        script = "LATIN"
+
+    text = _INLINE_CODE_RE.sub(" ", text)
+    text = _MDLINK_FULL_RE.sub(r"\1", text)
+    text = _WIKILINK_FULL_RE.sub(" ", text)
+    text = _SEG_ID_RE.sub(" ", _NON_PROSE_RE.sub(" ", text))
+    if terms := _glossary_terms(glossary):
+        terms_pattern = "|".join(re.escape(term) for term in sorted(terms, key=lambda t: (-len(t), t)))
+        text = re.sub(r"(?<![a-z0-9_])(?:" + terms_pattern + r")(?![a-z0-9_])", " ", text, flags=re.IGNORECASE)
+    names = [unicodedata.name(char, "") for char in text if char.isalpha()]
+    minimum = {"CJK": 0.25, "HIRAGANA|KATAKANA": 0.08, "HANGUL": 0.25}.get(script, 0.60)
+    names_for_script = tuple(script.split("|"))
+    matching = sum(name.startswith(names_for_script) for name in names)
+    return (matching / len(names) if names else 1.0), minimum
+
+
+def _validate_transcript(
+    body: str,
+    digest_total_chars: int,
+    t_data: dict[str, Any],
+    *,
+    depth: str,
+    target_language: str | None,
+    glossary: dict[str, Any],
+    errors: list[dict[str, Any]],
+    warnings: list[str],
+) -> tuple[dict[str, Any] | None, list[dict[str, Any]], dict[str, Any]]:
+    """Verify chronological coverage and fidelity against transcript segments."""
+    missing_segments: list[dict[str, Any]] = []
+    non_empty_segments = [s for s in t_data.get("segments", []) if str(s.get("text", "")).strip()]
+    all_source_text = "".join(str(s.get("text", "")) for s in non_empty_segments)
+    source_non_ws = re.sub(r"\s+", "", all_source_text)
+    source_cjk_chars = sum(1 for ch in source_non_ws if _is_cjk(ch))
+    source_is_cjk = bool(source_non_ws) and source_cjk_chars / len(source_non_ws) >= 0.20
+    inferred_source_language = "zh" if source_is_cjk else "non-cjk"
+    source_language = str(t_data.get("language") or inferred_source_language)
+    if source_is_cjk and target_language is None:
+        source_language = "zh"
+    duration_seconds = round(max((float(s.get("end", 0.0)) for s in non_empty_segments), default=0.0), 1)
+    source_chars = len(all_source_text)
+    metrics = {
+        "depth": depth,
+        "source_language": source_language,
+        "source_is_cjk": source_is_cjk,
+        "duration_seconds": duration_seconds,
+        "duration_display": format_timestamp(duration_seconds),
+        "is_short_clip": is_short_clip_duration(t_data.get("duration_seconds") or duration_seconds),
+        "source_chars": source_chars,
+        "digest_total_chars": digest_total_chars,
+    }
+    if depth == "skim":
+        digest_body_chars = _effective_text_stats(body)[0]
+        metrics.update(digest_body_chars=digest_body_chars,
+                       retention_ratio=round(digest_body_chars / source_chars, 4) if source_chars else 1.0)
+        return None, missing_segments, metrics
+
+    blocks = [block for block in _extract_chronological_blocks(body, non_empty_segments) if block["segment_ids"]]
+    covered_ids = {seg_id for block in blocks if block["body_chars"] for seg_id in block["segment_ids"]}
+    for seg in non_empty_segments:
+        if int(seg["id"]) not in covered_ids:
+            missing_segments.append(
+                {
+                    "id": int(seg["id"]),
+                    "start": format_timestamp(float(seg.get("start", 0.0))),
+                    "end": format_timestamp(float(seg.get("end", 0.0))),
+                }
+            )
+    total = len(non_empty_segments)
+    covered_count = total - len(missing_segments)
+    ratio = (covered_count / total) if total > 0 else 1.0
+    coverage = {
+        "total_segments": total,
+        "covered_segments": covered_count,
+        "coverage_ratio": round(ratio, 4),
+    }
+    if missing_segments:
+        errors.append(
+            {
+                "error_code": ErrorCode.MISSING_SEGMENT,
+                "message": f"{len(missing_segments)} of {total} non-empty transcript segment(s) are not mapped in digest.",
+                "repair_hints": {"missing_segments": missing_segments[:20]},
+            }
+        )
+
+    digest_body_chars = sum(b["body_chars"] for b in blocks)
+    body_cjk_chars = sum(b["cjk_chars"] for b in blocks)
+    cjk_ratio = round(body_cjk_chars / digest_body_chars, 4) if digest_body_chars > 0 else 0.0
+    retention_ratio = round(digest_body_chars / source_chars, 4) if source_chars > 0 else 1.0
+    metrics.update(digest_body_chars=digest_body_chars, retention_ratio=retention_ratio, cjk_ratio=cjk_ratio)
+
+    if source_is_cjk:
+        min_global_ratio = 0.38
+        warn_global_ratio = 0.50
+        min_block_ratio = 0.30
+        min_chars_for_global_check = 400
+    else:
+        min_global_ratio = 0.20
+        warn_global_ratio = 0.26
+        min_block_ratio = 0.15
+        min_chars_for_global_check = 600
+
+    # Legacy manuscripts had an implicit Chinese target for non-Chinese sources.
+    if target_language:
+        language = _language_ratio("\n".join(block["prose"] for block in blocks), target_language, glossary)
+    else:
+        language = (cjk_ratio, 0.25) if not source_is_cjk else None
+    if language is not None:
+        target_ratio, minimum_target_ratio = language
+        metrics.update(target_language=target_language or "zh", target_language_ratio=round(target_ratio, 4))
+    if language is not None and (target_language or source_chars >= 400) and digest_body_chars > 0 and target_ratio < minimum_target_ratio:
+        errors.append(
+            {
+                "error_code": ErrorCode.UNTRANSLATED_DIGEST,
+                "message": (
+                    f"Chronological digest prose is below the target writing system floor for {target_language or 'zh'} "
+                    f"({target_ratio:.1%} < {minimum_target_ratio:.1%})."
+                ),
+                "repair_hints": {
+                    "cjk_ratio": cjk_ratio,
+                    "min_cjk_ratio": 0.25,
+                    "target_language": target_language or "zh",
+                    "target_language_ratio": round(target_ratio, 4),
+                    "min_target_language_ratio": minimum_target_ratio,
+                    "digest_body_chars": digest_body_chars,
+                    "source_chars": source_chars,
+                },
+            }
+        )
+
+    # 2. Global over-compression check.
+    if source_chars >= min_chars_for_global_check and retention_ratio < min_global_ratio:
+        min_expected_body_chars = int(source_chars * min_global_ratio)
+        errors.append(
+            {
+                "error_code": ErrorCode.OVER_COMPRESSED,
+                "message": (
+                    f"Chronological digest body ({digest_body_chars} chars) is over-compressed vs transcript "
+                    f"({source_chars} chars, retention {retention_ratio:.1%} < {min_global_ratio:.0%}; "
+                    f"expected at least {min_expected_body_chars} effective body chars)."
+                ),
+                "repair_hints": {
+                    "reason": "global_over_compressed",
+                    "digest_body_chars": digest_body_chars,
+                    "source_chars": source_chars,
+                    "retention_ratio": retention_ratio,
+                    "min_required_ratio": min_global_ratio,
+                    "min_expected_body_chars": min_expected_body_chars,
+                },
+            }
+        )
+    elif source_chars >= min_chars_for_global_check and retention_ratio < warn_global_ratio:
+        warnings.append(
+            f"Chronological digest body ({digest_body_chars} chars vs {source_chars} source chars, "
+            f"retention {retention_ratio:.1%}) is compact; verify no arguments, examples, or numbers were omitted."
+        )
+
+    # 3. Coarse single-block spanning check.
+    coarse_blocks: list[dict[str, Any]] = []
+    for blk in blocks:
+        if blk["duration_seconds"] > 600.0 or blk["source_chars"] > 12000:
+            coarse_blocks.append(
+                {
+                    "label": blk["label"],
+                    "start": format_timestamp(blk["start_sec"]),
+                    "end": format_timestamp(blk["end_sec"]),
+                    "duration_seconds": blk["duration_seconds"],
+                    "source_chars": blk["source_chars"],
+                    "body_chars": blk["body_chars"],
+                }
+            )
+    if coarse_blocks:
+        errors.append(
+            {
+                "error_code": ErrorCode.OVER_COMPRESSED,
+                "message": (f"{len(coarse_blocks)} chronological block(s) span > 10 minutes or > 12,000 source chars; "
+                            "split into finer 3-5 minute sections."),
+                "repair_hints": {"reason": "coarse_blocks", "max_block_duration_seconds": 600,
+                                 "max_block_source_chars": 12000, "coarse_blocks": coarse_blocks[:20]},
+            }
+        )
+
+    # 4. Local per-block density check.
+    under_detailed_blocks: list[dict[str, Any]] = []
+    for blk in blocks:
+        if blk["source_chars"] >= 1000 and blk["retention_ratio"] < min_block_ratio:
+            under_detailed_blocks.append(
+                {
+                    "label": blk["label"],
+                    "start": format_timestamp(blk["start_sec"]),
+                    "end": format_timestamp(blk["end_sec"]),
+                    "source_chars": blk["source_chars"],
+                    "body_chars": blk["body_chars"],
+                    "min_expected_body_chars": int(blk["source_chars"] * min_block_ratio),
+                    "retention_ratio": blk["retention_ratio"],
+                }
+            )
+    if under_detailed_blocks:
+        errors.append(
+            {
+                "error_code": ErrorCode.OVER_COMPRESSED,
+                "message": (
+                    f"{len(under_detailed_blocks)} chronological block(s) fall below the local density floor "
+                    f"({min_block_ratio:.0%}); expand these under-detailed sections."
+                ),
+                "repair_hints": {
+                    "reason": "under_detailed_blocks",
+                    "min_block_ratio": min_block_ratio,
+                    "under_detailed_blocks": under_detailed_blocks[:20],
+                },
+            }
+        )
+
+    metrics.update(
+        min_required_ratio=min_global_ratio,
+        block_count=len(blocks),
+        max_block_duration_seconds=round(max((b["duration_seconds"] for b in blocks), default=0.0), 1),
+        max_block_source_chars=max((b["source_chars"] for b in blocks), default=0),
+        coarse_blocks=coarse_blocks[:20],
+        under_detailed_blocks=under_detailed_blocks[:20],
+    )
+    return coverage, missing_segments, metrics
+
+
+def _validate_line_anchors(
+    body: str,
+    linked_fragments: list[str],
+    evidence_lines: int,
+    errors: list[dict[str, Any]],
+) -> int:
+    anchors = _TEXT_LINE_RE.findall(body)
+    for fragment in linked_fragments:
+        if match := _LINK_LINE_RE.fullmatch(fragment):
+            anchors.append(match.groups(default=""))
+    invalid = [(a, b) for a, b in anchors if not 1 <= int(a) <= int(b or a) <= evidence_lines]
+    if not anchors or invalid:
+        errors.append({
+            "error_code": ErrorCode.INVALID_INPUT,
+            "message": "Include verifiable physical line anchors to evidence.md.",
+            "repair_hints": {"expected_anchor": "evidence.md#L12-L18", "evidence_lines": evidence_lines,
+                             "invalid_anchors": [f"L{a}-L{b}" if b else f"L{a}" for a, b in invalid]},
+        })
+    return len(anchors) - len(invalid)
+
+
+def _validate_document(
+    body: str, evidence_text: str, kind: str, depth: str, modern: bool,
+    linked_fragments: list[str], errors: list[dict[str, Any]],
+) -> dict[str, Any]:
+    source_body = _FRONTMATTER_RE.sub("", evidence_text, count=1)
+    source_chars = _effective_text_stats(_strip_code_blocks(source_body))[0]
+    manuscript = "\n".join(line for line in body.splitlines() if not _HEADING_RE.match(line))
+    digest_chars = _effective_text_stats(manuscript)[0]
+    metrics = {
+        "depth": depth, "source_chars": source_chars, "digest_body_chars": digest_chars,
+        "retention_ratio": round(digest_chars / source_chars, 4) if source_chars else 1.0,
+    }
+    if modern and depth == "deep" and kind in _DEEP_SECTIONS:
+        if issue := _check_sections(body, _DEEP_SECTIONS[kind]):
+            errors.append(issue)
+        floor = min((source_chars + 1) // 2, 400, max(70, (source_chars + 9) // 10))
+        metrics["min_expected_body_chars"] = floor
+        if digest_chars < floor:
+            errors.append({
+                "error_code": ErrorCode.OVER_COMPRESSED,
+                "message": f"Effective {kind} digest prose is too short ({digest_chars} < {floor} characters).",
+                "repair_hints": {"reason": "document_density", "min_expected_body_chars": floor,
+                                 "digest_body_chars": digest_chars, "source_chars": source_chars},
+            })
+        metrics["line_anchor_count"] = _validate_line_anchors(
+            body, linked_fragments, len(evidence_text.splitlines()), errors,
+        )
+    return metrics
+
+
+def _digest_kind(source_dir: Path, registry: dict[str, Any], transcript_path: Path) -> str:
+    metadata_path = source_dir / "metadata.json"
+    if metadata_path.is_file():
+        metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+        if metadata.get("kind") in ("paper", "article", "transcript"):
+            return metadata["kind"]
+    return registry.get("kind") or ("transcript" if transcript_path.is_file() else "article")
+
+
 def validate_digest(
     vault: Vault,
     source_id: str,
     digest_path: Path,
     *,
     version: str | None = None,
+    depth: str | None = None,
 ) -> dict[str, Any]:
-    """Validate a library digest against its source evidence, local links, and segment coverage."""
-    reg_path = vault.source_registry_dir / f"{source_id}.json"
+    """Validate a reading manuscript and write its report next to it under library/."""
+    if depth is not None and depth not in DIGEST_DEPTHS:
+        raise WikiError(ErrorCode.INVALID_INPUT, "Digest depth must be skim or deep.",
+                        repair_hints={"allowed_depths": list(DIGEST_DEPTHS)})
+
+    reg_path = vault.checked_path(vault.source_registry_dir / f"{_component(source_id)}.json")
     if not reg_path.is_file():
-        raise WikiError(
-            ErrorCode.SOURCE_NOT_FOUND,
-            f"Source '{source_id}' is not registered in vault.",
-            repair_hints={"source_id": source_id},
-        )
-    reg = json.loads(reg_path.read_text(encoding="utf-8"))
-    resolved_version = version or reg.get("current_version")
+        raise WikiError(ErrorCode.SOURCE_NOT_FOUND, f"Source '{source_id}' is not registered in vault.",
+                        repair_hints={"source_id": source_id})
+    registry = json.loads(reg_path.read_text(encoding="utf-8"))
+    resolved_version = version or registry.get("current_version")
     if not resolved_version:
-        raise WikiError(
-            ErrorCode.SOURCE_NOT_FOUND,
-            f"Source '{source_id}' has no ready version.",
-            repair_hints={"source_id": source_id, "status": reg.get("status")},
-        )
-
-    source_dir = vault.sources_dir / source_id / resolved_version
-    evidence_path = source_dir / "evidence.md"
+        raise WikiError(ErrorCode.SOURCE_NOT_FOUND, f"Source '{source_id}' has no ready version.",
+                        repair_hints={"source_id": source_id, "status": registry.get("status")})
+    evidence_path = source_evidence_path(vault, source_id, resolved_version)
     if not evidence_path.is_file():
-        raise WikiError(
-            ErrorCode.SOURCE_UNAVAILABLE,
-            f"Source evidence file missing: {evidence_path}",
-            repair_hints={"source_id": source_id, "version": resolved_version},
-        )
-
-    abs_digest = digest_path if digest_path.is_absolute() else (vault.root / digest_path)
-    abs_digest = abs_digest.resolve()
-    digest_rel = vault.relpath(abs_digest)
-    if not abs_digest.is_file():
-        raise WikiError(
-            ErrorCode.INVALID_INPUT,
-            f"Digest file not found: {digest_rel}",
-            repair_hints={"digest_path": digest_rel},
-        )
-
-    digest_text = abs_digest.read_text(encoding="utf-8")
+        raise WikiError(ErrorCode.SOURCE_UNAVAILABLE, f"Source evidence file missing: {evidence_path}",
+                        repair_hints={"source_id": source_id, "version": resolved_version})
+    source_dir = evidence_path.parent
     evidence_rel = vault.relpath(evidence_path)
-    evidence_rel_no_ext = evidence_rel[:-3] if evidence_rel.endswith(".md") else evidence_rel
 
+    abs_digest = digest_path if digest_path.is_absolute() else vault.root / digest_path
+    abs_digest = vault.checked_path(abs_digest)
+    digest_rel = vault.relpath(abs_digest)
+    validation_path = vault.checked_path(abs_digest.parent / "validation.json")
+    if not abs_digest.is_relative_to(vault.library_dir) or abs_digest == validation_path:
+        raise WikiError(ErrorCode.SCOPE_VIOLATION, "Digest files must be under library/ and separate from validation.json.",
+                        repair_hints={"digest_path": digest_rel})
+    if not abs_digest.is_file():
+        raise WikiError(ErrorCode.INVALID_INPUT, f"Digest file not found: {digest_rel}",
+                        repair_hints={"digest_path": digest_rel})
+
+    digest_bytes = abs_digest.read_bytes()
+    evidence_bytes = evidence_path.read_bytes()
+    digest_text = digest_bytes.decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n")
+    evidence_text = evidence_bytes.decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n")
+    frontmatter = _FRONTMATTER_RE.match(digest_text)
+    body = _strip_code_blocks(digest_text[frontmatter.end():] if frontmatter else digest_text)
+    errors: list[dict[str, Any]] = []
+    warnings: list[str] = []
+    fields = _frontmatter_fields(frontmatter[1]) if frontmatter else {}
+    try:
+        declared_depth = _scalar(fields["depth"][0]) if "depth" in fields else None
+    except WikiError:
+        declared_depth = None
+    resolved_depth = depth or (declared_depth if declared_depth in DIGEST_DEPTHS else "deep")
+    modern = bool(_OKF_MARKERS.intersection(fields)) or depth is not None
+    if frontmatter is None and digest_text.startswith("---\n"):
+        first_paragraph = digest_text.partition("\n\n")[0]
+        modern = modern or any(match[1] in _OKF_MARKERS for line in first_paragraph.splitlines()[1:]
+                               if (match := _FRONTMATTER_FIELD_RE.fullmatch(line)))
+    transcript_path = vault.checked_path(source_dir / "transcript.json")
+    kind = _digest_kind(source_dir, registry, transcript_path)
+    expected_path = Path(os.path.relpath(evidence_path, abs_digest.parent)).as_posix()
+    markdown_path = quote(expected_path, safe="/")
     links_checked = 0
     broken_links: list[str] = []
-    links_to_evidence = False
-
-    for target in _WIKILINK_RE.findall(digest_text):
-        links_checked += 1
-        resolved = _resolve_vault_link(vault, abs_digest, target, is_wikilink=True)
-        if resolved is None:
-            continue
-        if not resolved.exists():
-            broken_links.append(f"[[{target}]]")
-        elif resolved.resolve() == evidence_path.resolve():
-            links_to_evidence = True
-
-    for target in _MDLINK_RE.findall(digest_text):
-        if target.startswith(("http://", "https://", "mailto:", "#")):
+    evidence_links: list[str] = []
+    for target, is_wikilink in _link_targets(body):
+        target = target.strip()
+        if _EXTERNAL_LINK_RE.match(target):
             continue
         links_checked += 1
-        resolved = _resolve_vault_link(vault, abs_digest, target, is_wikilink=False)
+        resolved = _resolve_vault_link(vault, abs_digest, target, is_wikilink=is_wikilink)
         if resolved is None:
-            continue
-        if not resolved.exists():
-            broken_links.append(target)
-        elif resolved.resolve() == evidence_path.resolve():
-            links_to_evidence = True
+            broken_links.append(f"[[{target.partition('#')[0]}]]" if is_wikilink else target)
+        elif resolved == evidence_path:
+            evidence_links.append(target.partition("#")[2])
 
-    if not links_to_evidence and (evidence_rel in digest_text or evidence_rel_no_ext in digest_text):
-        # Accept explicit text reference only if formatted as a link; otherwise warn.
-        pass
-
-    warnings: list[str] = []
-    errors: list[dict[str, Any]] = []
-
-    if not links_to_evidence:
-        errors.append(
-            {
-                "error_code": ErrorCode.BROKEN_LINK,
-                "message": f"Digest does not contain a clickable link back to {evidence_rel}.",
-                "repair_hints": {"expected_wikilink": f"[[{evidence_rel_no_ext}|原始证据]]"},
-            }
-        )
+    if not evidence_links:
+        wikilink = f"[[{evidence_rel.removesuffix('.md')}|原始证据]]"
+        expected_link = wikilink if read_link_style(vault) == "obsidian_wikilink" else f"[原始证据]({markdown_path})"
+        errors.append({
+            "error_code": ErrorCode.BROKEN_LINK,
+            "message": f"Digest does not contain a clickable link back to {evidence_rel}.",
+            "repair_hints": {"expected_link": expected_link, "expected_wikilink": wikilink},
+        })
     if broken_links:
-        errors.append(
-            {
-                "error_code": ErrorCode.BROKEN_LINK,
-                "message": f"Digest contains {len(broken_links)} broken local link(s).",
-                "repair_hints": {"broken_links": broken_links},
-            }
-        )
+        errors.append({
+            "error_code": ErrorCode.BROKEN_LINK, "message": f"Digest contains {len(broken_links)} broken local link(s).",
+            "repair_hints": {"broken_links": broken_links},
+        })
 
-    coverage: dict[str, Any] | None = None
+    if modern:
+        if issue := _check_frontmatter(fields, kind, source_id, resolved_version, expected_path):
+            errors.append(issue)
+    if resolved_depth == "skim":
+        if issue := _check_sections(body, _SKIM_SECTIONS):
+            errors.append(issue)
+    clean_prose = _NON_PROSE_RE.sub(" ", _INLINE_CODE_RE.sub(" ", body))
+    clean_prose = re.sub(r'(?m)^\s*>[^\n]*|“[^”\n]*”|"[^"\n]*"', " ", clean_prose)
+    cliches = _CLICHE_RE.findall(clean_prose)
+    if len(cliches) >= 3 and len(cliches) * 300 >= len(clean_prose):
+        warnings.append(f"UNSLOP_WARNING: {len(cliches)} stock phrases in the digest; replace them with concrete details.")
+
+    coverage = None
     missing_segments: list[dict[str, Any]] = []
-    quality_metrics: dict[str, Any] | None = None
-    transcript_path = source_dir / "transcript.json"
-    if transcript_path.is_file():
+    if kind == "transcript" and transcript_path.is_file():
         t_data = json.loads(transcript_path.read_text(encoding="utf-8"))
-        non_empty_segments = [s for s in t_data.get("segments", []) if str(s.get("text", "")).strip()]
-        covered_ids = _extract_covered_segments(digest_text, non_empty_segments)
-        for seg in non_empty_segments:
-            if int(seg["id"]) not in covered_ids:
-                missing_segments.append(
-                    {
-                        "id": int(seg["id"]),
-                        "start": format_timestamp(float(seg.get("start", 0.0))),
-                        "end": format_timestamp(float(seg.get("end", 0.0))),
-                    }
-                )
-        total = len(non_empty_segments)
-        covered_count = total - len(missing_segments)
-        ratio = (covered_count / total) if total > 0 else 1.0
-        coverage = {
-            "total_segments": total,
-            "covered_segments": covered_count,
-            "coverage_ratio": round(ratio, 4),
-        }
-        if missing_segments:
-            errors.append(
-                {
-                    "error_code": ErrorCode.MISSING_SEGMENT,
-                    "message": f"{len(missing_segments)} of {total} non-empty transcript segment(s) are not mapped in digest.",
-                    "repair_hints": {"missing_segments": missing_segments[:20]},
-                }
-            )
-
-        all_source_text = "".join(str(s.get("text", "")) for s in non_empty_segments)
-        source_non_ws = re.sub(r"\s+", "", all_source_text)
-        source_cjk_chars = sum(1 for ch in source_non_ws if _is_cjk(ch))
-        source_cjk_ratio = (source_cjk_chars / len(source_non_ws)) if source_non_ws else 0.0
-        source_is_cjk = source_cjk_ratio >= 0.20
-        source_language = "zh" if source_is_cjk else (str(t_data.get("language") or "non-cjk"))
-
-        blocks = _extract_chronological_blocks(digest_text, non_empty_segments)
-        duration_seconds = round(
-            max((float(s.get("end", 0.0)) for s in non_empty_segments), default=0.0),
-            1,
+        coverage, missing_segments, metrics = _validate_transcript(
+            body, len(digest_text.strip()), t_data, depth=resolved_depth,
+            target_language=read_preferred_language(vault)[0] if modern else None,
+            glossary=read_glossary(vault) if modern else {}, errors=errors, warnings=warnings,
         )
-        duration_display = format_timestamp(duration_seconds)
-        source_chars = sum(len(str(s.get("text", ""))) for s in non_empty_segments)
-        digest_total_chars = len(digest_text.strip())
-        digest_body_chars = sum(b["body_chars"] for b in blocks)
-        body_cjk_chars = sum(b["cjk_chars"] for b in blocks)
-        cjk_ratio = round(body_cjk_chars / digest_body_chars, 4) if digest_body_chars > 0 else 0.0
-        retention_ratio = round(digest_body_chars / source_chars, 4) if source_chars > 0 else 1.0
+    else:
+        if kind == "transcript" and modern and resolved_depth == "deep":
+            errors.append({"error_code": ErrorCode.SOURCE_UNAVAILABLE, "message": "Transcript segment data is missing.",
+                           "repair_hints": {"expected_path": vault.relpath(transcript_path)}})
+        metrics = _validate_document(body, evidence_text, kind, resolved_depth, modern, evidence_links, errors)
+    metrics["coverage_ratio"] = coverage["coverage_ratio"] if coverage else None
 
-        if source_is_cjk:
-            min_global_ratio = 0.38
-            warn_global_ratio = 0.50
-            min_block_ratio = 0.30
-            min_chars_for_global_check = 400
-        else:
-            min_global_ratio = 0.20
-            warn_global_ratio = 0.26
-            min_block_ratio = 0.15
-            min_chars_for_global_check = 600
-
-        # 1. Untranslated / verbatim non-CJK copy check.
-        if (not source_is_cjk) and source_chars >= 400 and digest_body_chars > 0 and cjk_ratio < 0.25:
-            errors.append(
-                {
-                    "error_code": ErrorCode.UNTRANSLATED_DIGEST,
-                    "message": (
-                        f"Chronological digest body has low Chinese character ratio ({cjk_ratio:.1%} < 25.0%) "
-                        f"for non-CJK transcript ({source_language}) and appears untranslated or verbatim copied."
-                    ),
-                    "repair_hints": {
-                        "cjk_ratio": cjk_ratio,
-                        "min_cjk_ratio": 0.25,
-                        "digest_body_chars": digest_body_chars,
-                        "source_chars": source_chars,
-                    },
-                }
-            )
-
-        # 2. Global over-compression check.
-        if source_chars >= min_chars_for_global_check and retention_ratio < min_global_ratio:
-            min_expected_body_chars = int(source_chars * min_global_ratio)
-            errors.append(
-                {
-                    "error_code": ErrorCode.OVER_COMPRESSED,
-                    "message": (
-                        f"Chronological digest body ({digest_body_chars} chars) is over-compressed vs transcript "
-                        f"({source_chars} chars, retention {retention_ratio:.1%} < {min_global_ratio:.0%}; "
-                        f"expected at least {min_expected_body_chars} effective body chars)."
-                    ),
-                    "repair_hints": {
-                        "reason": "global_over_compressed",
-                        "digest_body_chars": digest_body_chars,
-                        "source_chars": source_chars,
-                        "retention_ratio": retention_ratio,
-                        "min_required_ratio": min_global_ratio,
-                        "min_expected_body_chars": min_expected_body_chars,
-                    },
-                }
-            )
-        elif source_chars >= min_chars_for_global_check and retention_ratio < warn_global_ratio:
-            warnings.append(
-                f"Chronological digest body ({digest_body_chars} chars vs {source_chars} source chars, "
-                f"retention {retention_ratio:.1%}) is compact; verify no arguments, examples, or numbers were omitted."
-            )
-
-        # 3. Coarse single-block spanning check for long transcripts.
-        coarse_blocks: list[dict[str, Any]] = []
-        if duration_seconds > 900.0 or source_chars >= 15000:
-            for blk in blocks:
-                if blk["duration_seconds"] > 600.0 or blk["source_chars"] > 12000:
-                    coarse_blocks.append(
-                        {
-                            "label": blk["label"],
-                            "start": format_timestamp(blk["start_sec"]),
-                            "end": format_timestamp(blk["end_sec"]),
-                            "duration_seconds": blk["duration_seconds"],
-                            "source_chars": blk["source_chars"],
-                            "body_chars": blk["body_chars"],
-                        }
-                    )
-            if coarse_blocks:
-                errors.append(
-                    {
-                        "error_code": ErrorCode.OVER_COMPRESSED,
-                        "message": (
-                            f"{len(coarse_blocks)} chronological block(s) span > 10 minutes or > 12,000 source chars; "
-                            "split into finer 3-5 minute sections instead of monolithic segment ranges."
-                        ),
-                        "repair_hints": {
-                            "reason": "coarse_blocks",
-                            "max_block_duration_seconds": 600,
-                            "max_block_source_chars": 12000,
-                            "coarse_blocks": coarse_blocks[:20],
-                        },
-                    }
-                )
-
-        # 4. Local per-block density check.
-        under_detailed_blocks: list[dict[str, Any]] = []
-        for blk in blocks:
-            if blk["source_chars"] >= 1000 and blk["retention_ratio"] < min_block_ratio:
-                under_detailed_blocks.append(
-                    {
-                        "label": blk["label"],
-                        "start": format_timestamp(blk["start_sec"]),
-                        "end": format_timestamp(blk["end_sec"]),
-                        "source_chars": blk["source_chars"],
-                        "body_chars": blk["body_chars"],
-                        "min_expected_body_chars": int(blk["source_chars"] * min_block_ratio),
-                        "retention_ratio": blk["retention_ratio"],
-                    }
-                )
-        if under_detailed_blocks:
-            errors.append(
-                {
-                    "error_code": ErrorCode.OVER_COMPRESSED,
-                    "message": (
-                        f"{len(under_detailed_blocks)} chronological block(s) fall below the local density floor "
-                        f"({min_block_ratio:.0%}); expand these under-detailed sections."
-                    ),
-                    "repair_hints": {
-                        "reason": "under_detailed_blocks",
-                        "min_block_ratio": min_block_ratio,
-                        "under_detailed_blocks": under_detailed_blocks[:20],
-                    },
-                }
-            )
-
-        quality_metrics = {
-            "source_language": source_language,
-            "source_is_cjk": source_is_cjk,
-            "duration_seconds": duration_seconds,
-            "duration_display": duration_display,
-            "is_short_clip": is_short_clip_duration(t_data.get("duration_seconds") or duration_seconds),
-            "source_chars": source_chars,
-            "digest_total_chars": digest_total_chars,
-            "digest_body_chars": digest_body_chars,
-            "retention_ratio": retention_ratio,
-            "min_required_ratio": min_global_ratio,
-            "cjk_ratio": cjk_ratio,
-            "block_count": len(blocks),
-            "max_block_duration_seconds": round(max((b["duration_seconds"] for b in blocks), default=0.0), 1),
-            "max_block_source_chars": max((b["source_chars"] for b in blocks), default=0),
-            "coarse_blocks": coarse_blocks[:20],
-            "under_detailed_blocks": under_detailed_blocks[:20],
-        }
-
-    valid = len(errors) == 0
     report: dict[str, Any] = {
         "contract_version": CONTRACT_VERSION,
         "validated_at": utc_now_iso(),
-        "valid": valid,
+        "valid": not errors,
         "source_id": source_id,
         "version": resolved_version,
         "evidence_path": evidence_rel,
-        "evidence_sha256": sha256_file(evidence_path),
+        "evidence_sha256": sha256_bytes(evidence_bytes),
         "digest_path": digest_rel,
-        "digest_sha256": sha256_file(abs_digest),
+        "digest_sha256": sha256_bytes(digest_bytes),
         "links_checked": links_checked,
-        "links_to_evidence": links_to_evidence,
+        "links_to_evidence": bool(evidence_links),
         "broken_links": broken_links,
         "coverage": coverage,
         "missing_segments": missing_segments,
-        "quality_metrics": quality_metrics,
+        "quality_metrics": metrics,
         "errors": errors,
         "warnings": warnings,
     }
-    validation_path = abs_digest.parent / "validation.json"
     atomic_write_json(validation_path, report)
     report["validation_path"] = vault.relpath(validation_path)
     return report
