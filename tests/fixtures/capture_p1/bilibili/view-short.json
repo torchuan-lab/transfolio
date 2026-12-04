@@ -1,0 +1,27 @@
+{
+  "code": 0,
+  "data": {
+    "bvid": "BV1cP4y1F7oD",
+    "aid": 896728496,
+    "cid": 724619546,
+    "title": "30秒Python轻松入门 31绘制太极图案 每天30秒 轻松学编程",
+    "pubdate": 1653007128,
+    "desc": "",
+    "duration": 31,
+    "videos": 1,
+    "owner": {
+      "name": "童晶老师"
+    },
+    "pages": [
+      {
+        "cid": 724619546,
+        "page": 1,
+        "part": "P31-绘制太极图案",
+        "duration": 31
+      }
+    ],
+    "subtitle": {
+      "list": []
+    }
+  }
+}

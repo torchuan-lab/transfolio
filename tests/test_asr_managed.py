@@ -5,9 +5,11 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
 import tempfile
 import threading
 import time
+from types import SimpleNamespace
 from unittest import mock
 from urllib.request import Request, urlopen
 import unittest
@@ -16,7 +18,7 @@ from pathlib import Path
 from knowledge_wiki.asr import OpenAIHttpASRAdapter, read_vault_asr_config, resolve_asr_adapter
 from knowledge_wiki import asr_manager
 from knowledge_wiki.asr_manager import asr_status, configure_asr, disable_asr, preset_spec, setup_local_asr, format_asr_status_panel, read_asr_log_tail
-from knowledge_wiki.asr_server import cleanup_own_state_file, create_asr_http_server, start_idle_watchdog
+from knowledge_wiki.asr_server import _LazyEngineRunner, cleanup_own_state_file, create_asr_http_server, start_idle_watchdog
 from knowledge_wiki.capture import capture_url
 from knowledge_wiki.errors import ErrorCode, WikiError
 from knowledge_wiki.mcp_server import KnowledgeWikiMcpServer
@@ -43,6 +45,39 @@ class TestManagedAsr(unittest.TestCase):
         os.environ.clear()
         os.environ.update(self._old_env)
         self._tmp.cleanup()
+
+    def test_mlx_whisper_bounds_timestamps_to_decoded_audio(self) -> None:
+        audio_path = self.root / "clip.m4a"
+        samples = range(16010)
+        decoder = mock.Mock(return_value=samples)
+        in_range = {"start": 0.1, "end": 0.4, "text": "First."}
+        crossing_end = {"start": 0.8, "end": 1.2, "text": "Last."}
+        out_of_range = {"start": 1.3, "end": 1.6, "text": "Outside."}
+        transcribe = mock.Mock(side_effect=[
+            {"text": "First. Last. Outside.", "segments": [in_range, crossing_end, out_of_range]},
+            {"text": "Outside.", "segments": [out_of_range]},
+        ])
+        with mock.patch.dict(sys.modules, {
+            "mlx_whisper": SimpleNamespace(transcribe=transcribe),
+            "mlx_whisper.audio": SimpleNamespace(SAMPLE_RATE=16000, load_audio=decoder),
+        }):
+            runner = _LazyEngineRunner(engine="whisper", model="test-mlx-whisper")
+            result = runner.transcribe(audio_path, "en")
+            outside_only = runner.transcribe(audio_path, "en")
+
+        self.assertEqual(result, {
+            "text": "First. Last.",
+            "language": "en",
+            "duration": 1.000625,
+            "segments": [
+                {"id": 1, **in_range},
+                {"id": 2, "start": 0.8, "end": 1.0, "text": "Last."},
+            ],
+        })
+        self.assertEqual(outside_only["segments"], [])
+        self.assertEqual(outside_only["text"], "")
+        self.assertEqual(decoder.call_args_list, [mock.call(str(audio_path))] * 2)
+        self.assertEqual(transcribe.call_args_list, [mock.call(samples, path_or_hf_repo="test-mlx-whisper", language="en")] * 2)
 
     def test_local_http_asr_server_roundtrip_and_vault_auto_resolution(self) -> None:
         # Start our real pure-stdlib OpenAI-compatible HTTP ASR server on an ephemeral port.

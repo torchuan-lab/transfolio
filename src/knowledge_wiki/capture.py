@@ -11,6 +11,7 @@ from typing import Any, Callable
 from . import CONTRACT_VERSION
 from .adapters import (
     ArxivAdapter,
+    BilibiliAdapter,
     CapturePayload,
     HttpFetcher,
     LocalPdfAdapter,
@@ -43,6 +44,7 @@ DEFAULT_ADAPTERS: tuple[SourceAdapter, ...] = (
     YoutubeAdapter(),
     RssPodcastAdapter(),
     LocalPdfAdapter(),
+    BilibiliAdapter(),
     WebArticleAdapter(),
 )
 
@@ -82,6 +84,16 @@ def _infer_source_language(text: str) -> str:
     return "en" if sum(word in english for word in words) >= max(3, len(words) * 0.10) else "unknown"
 
 
+def _language_context(vault: Vault, source: str) -> dict[str, Any]:
+    preferred, configured = read_preferred_language(vault)
+    return {
+        "source_language": source,
+        "preferred_language": preferred,
+        "preferred_language_configured": configured,
+        "needs_translation": source != "unknown" and source.split("-")[0] != preferred.split("-")[0],
+    }
+
+
 def _capture_context(vault: Vault, payload: CapturePayload, language: str) -> dict[str, Any]:
     transcript = payload.transcript
     declared = (transcript.language if transcript else None, payload.metadata.get("language"), language)
@@ -91,13 +103,7 @@ def _capture_context(vault: Vault, payload: CapturePayload, language: str) -> di
         text = (" ".join(segment.text for segment in transcript.segments) if transcript
                 else payload.evidence_md.split("\n---\n", 1)[-1])
         source = _infer_source_language(text)
-    preferred, configured = read_preferred_language(vault)
-    result: dict[str, Any] = {
-        "source_language": source,
-        "preferred_language": preferred,
-        "preferred_language_configured": configured,
-        "needs_translation": source != "unknown" and source.split("-")[0] != preferred.split("-")[0],
-    }
+    result = _language_context(vault, source)
     if payload.kind == "transcript":
         duration = payload.metadata.get("duration_seconds")
         if not isinstance(duration, (float, int)) or not math.isfinite(duration) or duration <= 0:
@@ -274,6 +280,9 @@ def capture_url(
             },
         )
 
+    is_bilibili = isinstance(selected, BilibiliAdapter)
+    if is_bilibili:
+        url = selected.clean_url(url)
     if progress_fn is not None:
         progress_fn(f"[transfolio] [1/3] Routing via {selected.name}: {url}")
         progress_fn("[transfolio] [2/3] Fetching and extracting evidence...")
@@ -305,6 +314,14 @@ def capture_url(
             exc.repair_hints["subscription_id"] = existing_sub["sub_id"] if existing_sub else None
             exc.repair_hints["ask_subscribe"] = existing_sub is None
             exc.repair_hints["subscribe_command"] = f'folio --vault "{vault.root}" feed add "{target_url}"'
+        if is_bilibili and exc.stage == "asr":
+            partial = exc.partial_artifacts
+            duration = partial["duration_seconds"]
+            partial.update(
+                duration_display=format_duration_display(duration),
+                is_short_clip=is_short_clip_duration(duration),
+                **_language_context(vault, partial["source_language"]),
+            )
         _record_partial_failure(vault, url, exc)
         raise
 
@@ -384,6 +401,7 @@ def import_local_file(
     resuming = str(previous.get("status", "")).startswith("partial_")
     resumed_url = previous.get("original_url") if resuming else None
     resolved_url = original_url or resumed_url or src_path.as_uri()
+    canonical_url = resolved_url
     transcript: TranscriptDocument | None = None
     extra_metadata: dict[str, Any] = {"imported_filename": src_path.name}
     if resuming:
@@ -391,6 +409,12 @@ def import_local_file(
         for key in ("duration_seconds", "description", "shownotes", "chapters", "show_title", "episode_title"):
             if key in partial:
                 extra_metadata[key] = partial[key]
+        if resolved_source_id.startswith("bilibili-"):
+            for key in ("video_id", "cid", "page", "part_title", "author", "published", "parts"):
+                if key in partial:
+                    extra_metadata[key] = partial[key]
+            title = title or partial.get("title")
+            canonical_url = original_url or partial.get("canonical_url") or resolved_url
     warnings: list[str] = []
 
     if suffix == ".pdf":
@@ -406,7 +430,7 @@ def import_local_file(
             source_id=resolved_source_id,
             kind=kind,
             title=resolved_title,
-            canonical_url=resolved_url,
+            canonical_url=canonical_url,
             pdf_info=pdf_info,
             filename=src_path.name,
         )
@@ -441,7 +465,7 @@ def import_local_file(
             evidence_md = render_transcript_evidence_md(
                 title=resolved_title,
                 source_id=resolved_source_id,
-                canonical_url=resolved_url,
+                canonical_url=canonical_url,
                 transcript=transcript,
                 extra_meta={"imported_from": src_path.name},
             )
@@ -457,7 +481,7 @@ def import_local_file(
                         f"source_id: {resolved_source_id}",
                         f"kind: {kind}",
                         f"title: {json.dumps(resolved_title, ensure_ascii=False)}",
-                        f"canonical_url: {json.dumps(resolved_url, ensure_ascii=False)}",
+                        f"canonical_url: {json.dumps(canonical_url, ensure_ascii=False)}",
                         f"imported_from: {json.dumps(src_path.name, ensure_ascii=False)}",
                         "---",
                         "",
@@ -472,7 +496,7 @@ def import_local_file(
         kind=kind,
         title=resolved_title,
         original_url=resolved_url,
-        canonical_url=resolved_url,
+        canonical_url=canonical_url,
         evidence_md=evidence_md,
         public_safe=public_safe,
         transcript=transcript,

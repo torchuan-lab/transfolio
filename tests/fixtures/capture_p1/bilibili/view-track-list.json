@@ -1,0 +1,76 @@
+{
+  "code": 0,
+  "data": {
+    "bvid": "BV1GJ411x7h7",
+    "aid": 80433022,
+    "cid": 137649199,
+    "title": "【官方 MV】Never Gonna Give You Up - Rick Astley",
+    "pubdate": 1577835803,
+    "desc": "-",
+    "duration": 213,
+    "videos": 1,
+    "owner": {
+      "name": "索尼音乐中国"
+    },
+    "pages": [
+      {
+        "cid": 137649199,
+        "page": 1,
+        "part": "Never Gonna Give You Up - Rick Astley",
+        "duration": 213
+      }
+    ],
+    "subtitle": {
+      "list": [
+        {
+          "lan": "zh-CN",
+          "subtitle_url": ""
+        },
+        {
+          "lan": "zh-Hans",
+          "subtitle_url": ""
+        },
+        {
+          "lan": "zh-Hant",
+          "subtitle_url": ""
+        },
+        {
+          "lan": "zh-HK",
+          "subtitle_url": ""
+        },
+        {
+          "lan": "en-US",
+          "subtitle_url": ""
+        },
+        {
+          "lan": "ja",
+          "subtitle_url": ""
+        },
+        {
+          "lan": "ko",
+          "subtitle_url": ""
+        },
+        {
+          "lan": "de-DE",
+          "subtitle_url": ""
+        },
+        {
+          "lan": "ru",
+          "subtitle_url": ""
+        },
+        {
+          "lan": "iw",
+          "subtitle_url": ""
+        },
+        {
+          "lan": "ca",
+          "subtitle_url": ""
+        },
+        {
+          "lan": "ase",
+          "subtitle_url": ""
+        }
+      ]
+    }
+  }
+}

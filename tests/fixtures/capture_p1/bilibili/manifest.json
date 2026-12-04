@@ -1,0 +1,44 @@
+{
+  "files": {
+    "player-empty.json": {
+      "origin": "https://api.bilibili.com/x/player/v2?bvid=BV1cP4y1F7oD&cid=724619546",
+      "sanitization": "Kept the anonymous subtitle list. Removed player and viewer data.",
+      "sha256": "2f4b430abe9765bd584aeccc492d775dcb5bce772ed554920001cdfb016b2882"
+    },
+    "subtitle-en.srt": {
+      "origin": "synthetic",
+      "sanitization": "Hand-authored cues for deterministic subtitle parser coverage.",
+      "sha256": "a691d5c4ecb6545503c955512b9f314fae6d4c6ad2a7dffaf2edec3d460a578d"
+    },
+    "subtitle-public.json": {
+      "origin": "https://i0.hdslb.com/bfs/subtitle/fcd8b6ceaf9a063e5258657754442ede257ee29f.json",
+      "sanitization": "Kept the timestamps of the first two cues, substituted neutral cue text, and removed the remaining cues and styling.",
+      "sha256": "31d3a9c2e7883657c2d237c685897dc005aa65206a2ac5d7022d57138bd02071"
+    },
+    "subtitle-zh.json": {
+      "origin": "synthetic",
+      "sanitization": "Hand-authored cues for deterministic subtitle parser coverage.",
+      "sha256": "73daa94239f12270c0f8f6748c353ac886d11e114d4a876800c8f0cfcbbfcfe6"
+    },
+    "view-regular.json": {
+      "origin": "https://api.bilibili.com/x/web-interface/view?bvid=BV12iGvzZEDn",
+      "sanitization": "Kept video metadata and up to the first two parts. Kept language labels for tracks with empty subtitle URLs. Removed IDs unrelated to video routing and all links to other assets.",
+      "sha256": "6a2d2b004a63c1e673eb6b464638c59590a3f1fdc6d7968606a0424078e2e711"
+    },
+    "view-short.json": {
+      "origin": "https://api.bilibili.com/x/web-interface/view?bvid=BV1cP4y1F7oD",
+      "sanitization": "Kept video metadata and up to the first two parts. Kept language labels for tracks with empty subtitle URLs. Removed IDs unrelated to video routing and all links to other assets.",
+      "sha256": "3c682dedfeae8daa2f6daa41bd0e4b76f746d382f23d15f372b2854e23b60322"
+    },
+    "view-track-list.json": {
+      "origin": "https://api.bilibili.com/x/web-interface/view?bvid=BV1GJ411x7h7",
+      "sanitization": "Kept video metadata and up to the first two parts. Kept language labels for tracks with empty subtitle URLs. Removed IDs unrelated to video routing and all links to other assets.",
+      "sha256": "f3a320b4fbf371f56275ae49163385372d225e9fe14b21d43474dd8cf072eb16"
+    },
+    "watch-short.html": {
+      "origin": "https://www.bilibili.com/video/BV1cP4y1F7oD/",
+      "sanitization": "Kept the watch title and initial-state video metadata. Removed external scripts, visitor data, player configuration, and unrelated page assets.",
+      "sha256": "ffbb77a53614476d09ca59f534104361d77467f909c4418b1767812ef72436b2"
+    }
+  }
+}

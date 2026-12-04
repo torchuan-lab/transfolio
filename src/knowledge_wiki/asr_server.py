@@ -231,33 +231,40 @@ class _LazyEngineRunner:
                     tmp_ctx.cleanup()
 
         backend_kind, impl = loaded
-        if progress_cb:
-            progress_cb("transcribing", chunk_index=1, chunk_total=1)
         if backend_kind == "mlx_whisper":
+            from mlx_whisper.audio import SAMPLE_RATE, load_audio
+
+            samples = load_audio(str(audio_path))
+            duration = len(samples) / SAMPLE_RATE
+            max_end = (len(samples) * 1000 // SAMPLE_RATE) / 1000
             kwargs: dict[str, Any] = {"path_or_hf_repo": self.model}
             if language and language != "auto":
                 kwargs["language"] = language
-            result = impl.transcribe(str(audio_path), **kwargs)
+            if progress_cb:
+                progress_cb("transcribing", chunk_index=1, chunk_total=1)
+            result = impl.transcribe(samples, **kwargs)
             raw_segs = result.get("segments") or []
-            segs = [
-                {
-                    "id": idx,
-                    "start": round(float(s.get("start", 0.0)), 3),
-                    "end": round(float(s.get("end", s.get("start", 0.0))), 3),
-                    "text": str(s.get("text", "")).strip(),
-                }
-                for idx, s in enumerate(raw_segs, start=1)
-                if str(s.get("text", "")).strip()
-            ]
-            duration = segs[-1]["end"] if segs else None
+            segs = []
+            for segment in raw_segs:
+                text = str(segment.get("text", "")).strip()
+                raw_start = float(segment.get("start", 0.0))
+                start = round(max(raw_start, 0.0), 3)
+                end = min(round(float(segment.get("end", raw_start)), 3), max_end)
+                if text and start < end:
+                    segs.append({"id": len(segs) + 1, "start": start, "end": end, "text": text})
+            full_text = str(result.get("text", "")).strip()
+            if len(segs) != len(raw_segs):
+                full_text = " ".join(segment["text"] for segment in segs)
             return {
-                "text": str(result.get("text", "")).strip(),
+                "text": full_text,
                 "language": str(result.get("language") or language or "unknown"),
                 "duration": duration,
                 "segments": segs,
             }
 
         # faster-whisper
+        if progress_cb:
+            progress_cb("transcribing", chunk_index=1, chunk_total=1)
         kw: dict[str, Any] = {}
         if language and language != "auto":
             kw["language"] = language

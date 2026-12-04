@@ -135,8 +135,9 @@ Talk naturally to **Claude Code, Codex, OpenCode, or Pi** (or launch directly vi
 
 - **arXiv papers** — full metadata, authors/abstracts, and line-numbered full-text extraction.
 - **YouTube videos & channels** — single videos (`watch`, `youtu.be`, `live`, `shorts`) with manual captions preferred; channel/playlist URLs render a 10-episode discovery card with Shorts tagged so you pick only what matters.
+- **Bilibili videos** support public `BV`, `av`, and `b23.tv` links with `folio capture`. It captures part 1 by default and accepts `?p=N` to select another part. Clips up to 90 seconds are marked as Shorts. When public JSON or SRT subtitles are unavailable or require login, configured ASR can transcribe public audio. To resume a `partial_asr` capture, retry the same part after setting up ASR or run `folio import "<file>" --kind transcript --source-id "<source-id>"` with the returned ID.
 - **Podcasts & recurring feeds** — public RSS/Atom feeds, Apple Podcasts, and Xiaoyuzhou FM (小宇宙), with unified subscription tracking for YouTube, podcasts, and arXiv topics.
-- **Web articles, local PDFs & restricted-platform fallback** — clean Markdown extraction for web pages, page-anchored (`## Page N`) PDF extraction, and platform-specific `folio import` fallback guidance for paywalled pages, WeChat, X, Bilibili, or scanned PDFs (never storing plaintext credentials).
+- **Web articles, local PDFs & restricted-platform fallback** — clean Markdown extraction for web pages, page-anchored (`## Page N`) PDF extraction, and platform-specific `folio import` fallback guidance for paywalled pages, WeChat, X, or scanned PDFs (never storing plaintext credentials).
 
 ---
 

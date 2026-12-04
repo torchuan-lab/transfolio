@@ -133,8 +133,9 @@ pipx install 'git+ssh://git@github.com/tonylt/transfolio.git'
 
 - **arXiv 论文**：自动获取元数据、作者/摘要与带精确行号的全文。
 - **YouTube 视频与频道**：支持单条视频（`watch` / `youtu.be` / `live` / `shorts`，优先人工字幕）；发频道或播放列表链接时展示 10 期发现卡并显式标注 Shorts，回复序号即可批量选集或订阅。
+- **B 站视频**支持用 `folio capture` 采集公开的 `BV`、`av` 和 `b23.tv` 链接。默认采集第一 P，可用 `?p=N` 指定分 P。90 秒以内（含 90 秒）标为短视频。优先采集公开的 JSON 或 SRT 字幕。字幕缺失或需要登录时，可用已配置的 ASR 转录公开音频。若采集停在 `partial_asr`，可配置 ASR 后重试同一分 P，或用返回的 `source_id` 执行 `folio import "<file>" --kind transcript --source-id "<source-id>"`。
 - **播客与持续追更**：支持公开 RSS/Atom、Apple Podcasts 与**小宇宙（Xiaoyuzhou FM）**，统一追踪 YouTube 频道、播客与 arXiv 研究主题。
-- **网页文章、本地 PDF 与受限平台专属降级**：自动提取干净 Markdown 正文与 `## Page N` 分页 PDF；遇到微信公众号、X、B 站、登录墙或扫描 PDF 时给出平台专属的一步 `folio import` 降级指引（绝不保存明文登录凭证）。
+- **网页文章、本地 PDF 与受限平台专属降级**：自动提取干净 Markdown 正文与 `## Page N` 分页 PDF；遇到微信公众号、X、登录墙或扫描 PDF 时给出平台专属的一步 `folio import` 降级指引（绝不保存明文登录凭证）。
 
 ---
 
