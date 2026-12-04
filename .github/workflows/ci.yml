@@ -15,12 +15,16 @@ concurrency:
 
 jobs:
   test-and-benchmark:
-    name: ${{ matrix.os }} · Python ${{ matrix.python-version }}
-    runs-on: ${{ matrix.os }}
+    name: ${{ matrix.runner.name }} · Python ${{ matrix.python-version }}
+    runs-on: ${{ matrix.runner.labels }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest]
+        runner:
+          - name: ubuntu-latest
+            labels: [ubuntu-latest]
+          - name: macOS ARM64
+            labels: [self-hosted, macOS, ARM64, transfolio-macos]
         python-version: ["3.11", "3.12", "3.13"]
 
     steps:
@@ -28,9 +32,25 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Set up Python ${{ matrix.python-version }}
+        if: runner.os == 'Linux'
         uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
+
+      - name: Select preinstalled Python ${{ matrix.python-version }} on macOS
+        if: runner.os == 'macOS'
+        env:
+          PYTHON_VERSION: ${{ matrix.python-version }}
+        run: |
+          python_dir=$(cd "$RUNNER_TOOL_CACHE/transfolio-python/$PYTHON_VERSION" && pwd -P)
+          "$python_dir/python3" -c '
+          import sys
+          actual = f"{sys.version_info.major}.{sys.version_info.minor}"
+          if actual != sys.argv[1]:
+              sys.exit(f"Expected Python {sys.argv[1]}, found {actual}")
+          print(f"Python {sys.version.split()[0]}")
+          ' "$PYTHON_VERSION"
+          printf '%s\n' "$python_dir" >> "$GITHUB_PATH"
 
       - name: Validate shell scripts and release metadata
         run: |
@@ -39,8 +59,10 @@ jobs:
 
       - name: Configure CI Git author identity
         run: |
-          git config --global user.name "TransFolio CI"
-          git config --global user.email "ci@transfolio.local"
+          git_config=$(mktemp "$RUNNER_TEMP/transfolio-git-config.XXXXXX")
+          git config --file "$git_config" user.name "TransFolio CI"
+          git config --file "$git_config" user.email "ci@transfolio.local"
+          printf 'GIT_CONFIG_GLOBAL=%s\n' "$git_config" >> "$GITHUB_ENV"
 
       - name: Run zero-dependency unit test suite
         env:
