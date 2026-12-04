@@ -48,7 +48,7 @@ Naming rules:
 ### Plan Before Editing
 - Before modifying **more than 2 files**, present a brief file-by-file plan (changed files, dependency order, and verification commands) and confirm before executing.
 - Read only files relevant to the current task; avoid unnecessary full-repo scans.
-- Reply in the user's language; keep code comments, CLI JSON keys, and Git commit messages in English.
+- Reply in the user's language. Keep code comments and CLI JSON keys in English.
 - Act proactively when context is sufficient; when a critical decision is missing, ask at most one focused question at a time.
 
 ### High-Impact Areas (Require Explicit Confirmation First)
@@ -80,12 +80,16 @@ PYTHONPATH=src python3 benchmarks/v1/evaluate.py --mode reference
 
 ---
 
-## 6. Git Commit & Documentation Standards
+## 6. Development, Documentation & Release Standards
 
+- Follow [CONTRIBUTING.md](CONTRIBUTING.md) when creating branches, writing commits, or opening, reviewing, and merging pull requests.
+- Follow the [release policy](docs/release-policy.md) when choosing or changing a version and when preparing a prerelease, stable release, or hotfix.
+- Use English only in branch names and commit messages, including subjects, bodies, and footers.
 - Format: `<type>(<scope>): <English imperative summary>`
 - Allowed `type`: `feat`, `fix`, `refactor`, `refine`, `docs`, `test`, `chore`
 - Preferred `scope`: `cli`, `capture`, `asr`, `digest`, `seal`, `dream`, `feed`, `mcp`, `installer`, `benchmark`, `skills`, `docs`, `studio`
 - Keep commits small and atomic (one logical change per commit). Stage explicit files with `git add <files>` rather than blind `git add -A`.
+- Write code that is clear on its own. Add comments sparingly to explain non-obvious intent, constraints, or invariants. Update or remove related comments that become stale when changing code.
 - Update both `README.md` and `README.zh-CN.md` whenever adding or changing CLI commands, flags, MCP tools, or error codes.
 
 ## Agent Workflow Rules

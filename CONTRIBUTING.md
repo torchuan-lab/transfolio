@@ -2,6 +2,8 @@
 
 Thank you for your interest in contributing to **TransFolio**! Before opening a pull request, please review the core engineering invariants in [AGENTS.md](./AGENTS.md).
 
+Maintainers can find versioning, preview distribution, and publication steps in the [release policy](docs/release-policy.md).
+
 ## Core Engineering Invariants
 
 1. **Zero-Dependency Core Engine**: Keep the core CLI, Vault state, `seal` verification, Dreaming, Git transactions, MCP server, and `benchmarks/v1/` strictly on the Python 3.11+ standard library. Optional capture dependencies (`pypdf`, `trafilatura`, `yt-dlp`) live in isolated `.venv/` and must degrade gracefully.
@@ -28,6 +30,14 @@ You can run the core engine and full test suite directly with system Python 3.11
 PYTHONPATH=src python3 -m knowledge_wiki --help
 ```
 
+## Branch Naming and Development Flow
+
+- Start short-lived work branches from the latest upstream `main`. Open a pull request against `main` and keep each PR focused on one logical change.
+- Use English words only in branch names.
+- Name work branches `<type>/<short-slug>` or `<type>/<issue-number>-<short-slug>`. Use lowercase ASCII letters, digits, and hyphens in the slug. The type uses the commit types below. Examples include `feat/capture-chapters`, `fix/42-preserve-vault-path`, and `docs/release-guide`.
+- Maintainers use `release/<X.Y.Z>` for release preparation and `hotfix/<short-slug>` for urgent fixes to a published version. Follow the [release policy](docs/release-policy.md#hotfixes) for the hotfix base, checks, and forward-port.
+- Make follow-up commits on shared branches. Preserve published Git history and delete short-lived branches after their work is integrated.
+
 ## Required Verification Before Every PR
 
 Both commands must pass from the repository root with zero failures:
@@ -51,6 +61,17 @@ Capture adapters live under `src/knowledge_wiki/adapters/` and inherit from `Bas
 
 ## Code, CLI & Commit Conventions
 
-- **Commit messages**: `<type>(<scope>): <imperative summary>` in English (e.g., `feat(mcp): add bridge and reader profiles`, `fix(seal): preserve trailing punctuation in excerpt match`).
+- Use English only in commit subjects, bodies, and footers. Write subjects as `<type>(<scope>): <imperative summary>`. Keep the scope lowercase and the summary specific, such as `fix(seal): preserve trailing punctuation in excerpt matches`.
+- Use `feat` for new behavior, `fix` for defects, `refactor` for internal restructuring, `refine` for improvements to existing behavior, `docs` for documentation, `test` for tests and `chore` for maintenance. Prefer project scopes such as `cli`, `capture`, `asr`, `digest`, `seal`, `dream`, `feed`, `mcp`, `installer`, `benchmark`, `skills`, `docs` and `studio`. Use `release` for release preparation.
+- Make atomic commits and stage explicit paths with `git add <paths>`. When context matters, add a blank line and a body explaining the change. Use a final `Refs #42` line when helpful. For an approved incompatibility, add a `BREAKING CHANGE: <impact and migration>` footer after a blank line.
+- Write clear code and keep comments sparse. Use English comments for non-obvious intent, constraints, or invariants. Update or remove related comments that become stale when changing code.
 - **CLI contract**: Keep `stdout` valid structured JSON (`ok`, `data`, `error_code`, `repair_hints`) with deterministic exit codes.
 - **Bilingual docs**: Update both `README.md` and `README.zh-CN.md` whenever adding or changing CLI commands, flags, MCP tools, or error codes.
+
+## Pull Requests
+
+1. Use the commit subject format for the PR title. Open a draft if the scope or implementation is still under review. Follow the [security policy](SECURITY.md) for private vulnerability reports.
+2. Fill out the [PR template](.github/PULL_REQUEST_TEMPLATE.md). Explain what changed and why, link related issues, and put `Closes #42` in the PR description if merging the PR to `main` resolves the issue. Use `Refs #42` for related or partial work.
+3. Describe user impact, risks, and any compatibility or migration steps. Call out changes to CLI or MCP contracts, Vault files, installer side effects, or bundled Skills. Follow the review requirements in [AGENTS.md](AGENTS.md) for high-impact changes. Add notable user-facing changes to `CHANGELOG.md` under `[Unreleased]`.
+4. Paste the commands and results from [required verification](#required-verification-before-every-pr) and note any relevant manual checks. Update the branch if necessary and wait for applicable CI checks and maintainer approval on the version being merged. Resolve review comments before merge.
+5. Use Squash and merge for ordinary PRs. Check that the proposed squash subject matches the convention and that the body preserves any breaking-change footer.
