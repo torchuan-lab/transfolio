@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0">
+  <channel>
+    <title>Press Release - NVIDIA Newsroom</title>
+    <link>https://nvidianews.nvidia.com/news</link>
+    <item>
+      <title>NVIDIA Announces Financial Results for Third Quarter Fiscal 2027</title>
+      <link>https://nvidianews.nvidia.com/news/nvidia-announces-financial-results-for-third-quarter-fiscal-2027</link>
+      <guid isPermaLink="false">earnings-ir-fixture-q3</guid>
+      <description><![CDATA[<p>NVIDIA (NASDAQ: NVDA) reported third-quarter results.</p>]]></description>
+      <enclosure url="https://assets.example.test/illustration.jpg" length="123" type="image/jpeg"/>
+      <pubDate>Tue, 17 Nov 2026 21:20:00 GMT</pubDate>
+    </item>
+    <item>
+      <title>NVIDIA Publishes a Developer Guide</title>
+      <link>https://nvidianews.nvidia.com/news/example-developer-guide</link>
+      <guid isPermaLink="false">earnings-ir-fixture-guide</guid>
+      <description>A synthetic product announcement for negative coverage.</description>
+      <pubDate>Mon, 16 Nov 2026 10:00:00 GMT</pubDate>
+    </item>
+  </channel>
+</rss>

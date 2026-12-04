@@ -9,9 +9,11 @@ import sys
 import os
 import tempfile
 import unittest
+import xml.etree.ElementTree as ET
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
+from knowledge_wiki.capture import capture_url
 from knowledge_wiki.errors import ErrorCode, WikiError
 from knowledge_wiki.feed_sync import (
     acquire_sync_lock,
@@ -360,6 +362,101 @@ class TestFeedSync(unittest.TestCase):
         self.assertTrue(
             any(x["reason"] == "budget_max_items" for x in result["skipped"])
         )
+
+    def test_mixed_ir_dry_run_applies_asr_and_digest_budgets(self):
+        fixtures = Path(__file__).parent / "fixtures" / "capture_p1" / "earnings_ir"
+        feed_url = "https://nvidianews.nvidia.com/cats/press_release.xml"
+        filing_url = "https://investor.example.test/quarterly.pdf"
+        audio_title = "NVIDIA Q3 FY2027 Earnings Call"
+        feed = ET.fromstring((fixtures / "newsroom-rss.xml").read_bytes())
+        channel = feed.find("channel")
+        release_url = channel.findtext("item/link")
+        channel.append(ET.fromstring(f"""<item xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd">
+          <title>{audio_title}</title><guid>earnings-call</guid>
+          <enclosure url="https://media.example.test/call.mp3" type="audio/mpeg"/>
+          <itunes:duration>00:30:00</itunes:duration>
+        </item>"""))
+        channel.append(ET.fromstring(f"""<item>
+          <title>NVIDIA Q3 FY2027 Form 10-Q</title><guid>filing</guid>
+          <enclosure url="{filing_url}" type="application/pdf"/>
+        </item>"""))
+        responses = {
+            feed_url: ET.tostring(feed),
+            release_url: (fixtures / "financial-release.html").read_bytes(),
+        }
+
+        def fetcher(url, timeout):
+            return responses[url]
+
+        sub = add_subscription(
+            self.vault, url=feed_url, mode="digest", fetcher=fetcher
+        )["subscription"]
+        sid = sub["sub_id"]
+        self.assertEqual(sub["kind"], "ir_rss")
+        release = capture_url(self.vault, release_url, fetcher=fetcher)
+        capture = Mock()
+        digest = Mock()
+
+        def plan(*, with_digest=True, max_digests=None):
+            return sync_subscriptions(
+                self.vault, sub_id=sid, fetcher=fetcher, dry_run=True,
+                include_backfill=True, max_asr_minutes=15, now_iso="2026-12-02T12:00:00+00:00",
+                with_digest=with_digest, max_digests=max_digests,
+                capture_fn=capture, digest_fn=digest,
+            )
+
+        disabled = plan()
+        self.assertEqual(disabled["budgets"]["planned_asr_minutes"], 0)
+        self.assertEqual(len(disabled["planned_captures"]), 2)
+        self.assertIn(filing_url, [item["url"] for item in disabled["planned_captures"]])
+        self.assertEqual(
+            [(item["title"], item["reason"]) for item in disabled["skipped"]],
+            [(audio_title, "budget_max_asr_minutes")],
+        )
+        self.assertEqual(disabled["planned_digests"], [])
+        self.assertEqual(disabled["digest_budget"]["skipped_reason"], "auto_digest_disabled")
+
+        configure_auto_digest(self.vault, enabled=True, max_digests_per_run=1, max_digests_per_day=3)
+        self.assertEqual(plan(with_digest=False)["planned_digests"], [])
+        per_run = plan()
+        self.assertEqual(len(per_run["planned_digests"]), 1)
+        self.assertEqual(
+            [item["reason"] for item in per_run["digest_skipped"]],
+            ["budget_max_digests_per_run"] * 2,
+        )
+        allowed = plan(max_digests=3)
+        self.assertEqual(len(allowed["planned_digests"]), 3)
+        self.assertIn(
+            release["source_id"], [item["source_id"] for item in allowed["planned_digests"]]
+        )
+
+        configure_auto_digest(self.vault, max_digests_per_day=0)
+        daily = plan()
+        self.assertEqual(daily["planned_digests"], [])
+        self.assertEqual(
+            [item["reason"] for item in daily["digest_skipped"]],
+            ["budget_daily_digests"] * 3,
+        )
+        update_subscription_policy(
+            self.vault, sid, min_duration_seconds=2000, exclude_keywords=["developer guide"]
+        )
+        filtered = plan(with_digest=False)
+        self.assertEqual([item["url"] for item in filtered["planned_captures"]], [filing_url])
+        self.assertCountEqual(
+            [item["reason"] for item in filtered["skipped"]],
+            ["below_min_duration", "excluded_keyword"],
+        )
+
+        configure_auto_digest(self.vault, max_digests_per_day=3)
+        update_subscription_policy(self.vault, sid, mode="notify")
+        notification = plan()
+        self.assertEqual(len(notification["notify_items"]), 3)
+        self.assertEqual(notification["planned_captures"], [])
+        self.assertEqual(notification["planned_digests"], [])
+        capture.assert_not_called()
+        digest.assert_not_called()
+        self.assertFalse(sync_state_file(self.vault).exists())
+        self.assertFalse(inbox_updates_file(self.vault).exists())
 
     def test_lock_contention(self):
         from knowledge_wiki.feed_sync import sync_lock_file

@@ -33,6 +33,8 @@ _RSS_HINT_RE = re.compile(
 )
 _HTML_TAG_RE = re.compile(r"<[^>]+>")
 _NEXT_DATA_RE = re.compile(r'<script[^>]+id=["\']__NEXT_DATA__["\'][^>]*>(.*?)</script>', re.IGNORECASE | re.DOTALL)
+_XML_BASE = "{http://www.w3.org/XML/1998/namespace}base"
+_IMAGE_OR_PDF_SUFFIXES = {".gif", ".jpeg", ".jpg", ".pdf", ".png", ".svg", ".webp"}
 
 
 def parse_xiaoyuzhou_url(url: str) -> str | None:
@@ -230,15 +232,29 @@ def _child_text(elem: ET.Element, *names: str) -> str:
     return ""
 
 
-def _parse_rss_episodes(xml_bytes: bytes) -> tuple[str, list[dict[str, Any]]]:
+def _rss_url(base: str, reference: str) -> str:
+    try:
+        resolved = urljoin(base, reference)
+        urlparse(resolved)
+    except ValueError:
+        return ""
+    return resolved
+
+
+def _parse_rss_episodes(xml_bytes: bytes, *, base_url: str = "") -> tuple[str, list[dict[str, Any]]]:
     """Parse RSS 2.0 or Atom feed into (show_title, episodes[])."""
     root = ET.fromstring(xml_bytes)
+    if _local_tag(root.tag) not in {"rss", "rdf", "feed"}:
+        raise ET.ParseError("Response is not an RSS or Atom feed.")
     channel = None
     for child in root:
         if _local_tag(child.tag) == "channel":
             channel = child
             break
     container = channel if channel is not None else root
+    feed_base = _rss_url(base_url, root.get(_XML_BASE, "")) or base_url
+    if channel is not None:
+        feed_base = _rss_url(feed_base, channel.get(_XML_BASE, "")) or feed_base
     show_title = _child_text(container, "title") or "Untitled Podcast"
     feed_language = _child_text(container, "language") or container.attrib.get("{http://www.w3.org/XML/1998/namespace}lang", "")
 
@@ -248,13 +264,10 @@ def _parse_rss_episodes(xml_bytes: bytes) -> tuple[str, list[dict[str, Any]]]:
             continue
         title = _child_text(elem, "title") or "(untitled)"
         guid = _child_text(elem, "guid", "id")
-        link = _child_text(elem, "link")
-        if not link:
-            for child in elem:
-                if _local_tag(child.tag) == "link" and child.attrib.get("href"):
-                    link = child.attrib["href"].strip()
-                    break
-        pub_date = _child_text(elem, "pubdate", "published", "updated")
+        entry_base = _rss_url(feed_base, elem.get(_XML_BASE, "")) or feed_base
+        link = ""
+        link_reference = ""
+        pub_date = _child_text(elem, "pubdate", "published") or _child_text(elem, "date", "updated")
         shownotes = (_child_text(elem, "encoded") or _child_text(elem, "content")
                      or _child_text(elem, "description", "summary"))
         description = _strip_html(shownotes)
@@ -263,16 +276,37 @@ def _parse_rss_episodes(xml_bytes: bytes) -> tuple[str, list[dict[str, Any]]]:
 
         audio_url = ""
         audio_type = ""
+        audio_reference = ""
+        pdf_url = ""
         transcript_urls: list[dict[str, str]] = []
         for child in elem:
             lt = _local_tag(child.tag)
-            if lt == "enclosure" and child.attrib.get("url"):
-                audio_url = child.attrib["url"].strip()
-                audio_type = child.attrib.get("type", "").strip()
-            elif lt == "transcript" and child.attrib.get("url"):
+            rel = child.get("rel", "alternate").lower()
+            child_base = _rss_url(entry_base, child.get(_XML_BASE, "")) or entry_base
+            if lt == "link" and rel == "alternate" and not link:
+                link_reference = (child.get("href") or child.text or "").strip()
+                if link_reference:
+                    link = _rss_url(child_base, link_reference)
+            if lt == "enclosure" or (lt == "link" and rel == "enclosure"):
+                ref = (child.get("url") or child.get("href") or "").strip()
+                resolved = _rss_url(child_base, ref) if ref else ""
+                if not resolved:
+                    continue
+                media_type = child.get("type", "").strip()
+                mime = media_type.partition(";")[0].strip().lower()
+                suffix = Path(urlparse(resolved).path).suffix.lower()
+                if mime == "application/pdf" or suffix == ".pdf":
+                    pdf_url = pdf_url or resolved
+                elif not audio_url and suffix not in _IMAGE_OR_PDF_SUFFIXES and (
+                    mime.startswith(("audio/", "video/")) or mime in {"", "application/octet-stream", "application/ogg"}
+                ):
+                    audio_reference = ref
+                    audio_url = resolved
+                    audio_type = media_type
+            elif lt == "transcript" and child.get("url") and (resolved := _rss_url(child_base, child.attrib["url"].strip())):
                 transcript_urls.append(
                     {
-                        "url": child.attrib["url"].strip(),
+                        "url": resolved,
                         "type": child.attrib.get("type", "").strip().lower(),
                         "language": child.attrib.get("language", "").strip(),
                     }
@@ -281,8 +315,8 @@ def _parse_rss_episodes(xml_bytes: bytes) -> tuple[str, list[dict[str, Any]]]:
         episodes.append(
             {
                 "title": title,
-                "guid": guid or link or audio_url or title,
-                "link": link,
+                "guid": guid or (link_reference if link else "") or audio_reference or pdf_url or title,
+                "link": link or pdf_url,
                 "pub_date": pub_date,
                 "description": description,
                 "shownotes": shownotes,
@@ -565,7 +599,7 @@ class RssPodcastAdapter:
         try:
             feed_bytes = http_get(feed_url, 30)
             try:
-                show_title, episodes = _parse_rss_episodes(feed_bytes)
+                show_title, episodes = _parse_rss_episodes(feed_bytes, base_url=feed_url)
             except ET.ParseError:
                 show_title, episodes = "", []
             if not episodes:
@@ -574,7 +608,7 @@ class RssPodcastAdapter:
                 if discovered and discovered != feed_url:
                     feed_url = discovered
                     feed_bytes = http_get(feed_url, 30)
-                    show_title, episodes = _parse_rss_episodes(feed_bytes)
+                    show_title, episodes = _parse_rss_episodes(feed_bytes, base_url=feed_url)
                 elif not show_title:
                     raise ET.ParseError("Response is not a valid RSS/Atom feed and has no discoverable RSS link.")
         except WikiError:

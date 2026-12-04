@@ -1,0 +1,26 @@
+{
+  "videoDetails": {
+    "videoId": "earnings001",
+    "title": "NVIDIA 2nd Quarter FY27 Earnings Call",
+    "author": "NVIDIA Investor Relations",
+    "lengthSeconds": "90",
+    "shortDescription": "NVIDIA (NASDAQ: NVDA) presents its second-quarter fiscal 2027 financial results. The webcast includes prepared remarks and Q&A."
+  },
+  "microformat": {
+    "playerMicroformatRenderer": {
+      "publishDate": "2026-08-26",
+      "uploadDate": "2026-08-26"
+    }
+  },
+  "captions": {
+    "playerCaptionsTracklistRenderer": {
+      "captionTracks": [
+        {
+          "baseUrl": "https://www.youtube.com/api/timedtext?v=earnings001&lang=en",
+          "languageCode": "en",
+          "name": {"simpleText": "English"}
+        }
+      ]
+    }
+  }
+}

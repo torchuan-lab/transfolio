@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom" xml:base="https://investors.example.test/">
+  <title>Example Devices Investor Relations</title>
+  <entry xml:base="press/">
+    <id>urn:example:dividend</id>
+    <title>Example Devices Declares Quarterly Dividend</title>
+    <link rel="self" href="detail.atom"/>
+    <link rel="alternate" href="dividend"/>
+    <link rel="enclosure" href="release.pdf" type="application/pdf"/>
+    <updated>2025-09-14T18:00:00Z</updated>
+    <published>2025-09-12T13:00:00Z</published>
+    <summary>Example Devices (NYSE: XDEV) announces a cash dividend.</summary>
+  </entry>
+</feed>

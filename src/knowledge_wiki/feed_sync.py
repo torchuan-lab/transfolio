@@ -499,6 +499,7 @@ def sync_subscriptions(
                     result["kind"] == "research_topic"
                     or item.get("has_publisher_transcript")
                     or result["kind"] == "youtube_channel"
+                    or (result["kind"] == "ir_rss" and "episode_hint" not in item)
                 )
                 candidates.append((0 if fast else 1, enriched))
         candidates.sort(key=lambda pair: pair[0])

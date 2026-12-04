@@ -55,6 +55,8 @@ Use the returned `stage`, `error_code`, `partial_artifacts`, and `repair_hints`.
 
 Return `source_id`, `version`, `evidence_path`, `metadata_path`, `suggested_digest_path`, `reused`, and warnings. For a transcript also report duration and Shorts status. Preserve the source's `metadata.json` auxiliary context, including Shownotes, video descriptions/chapters, and paper authors/categories/abstract. Use this context for names, terminology, and disambiguation. Cite actual evidence for quotations.
 
+For a financial source, pass any `earnings_context` in the capture result and `metadata.json` to digest. It describes the company, ticker, fiscal period, event type, and publication date where available. In an earnings call, distinguish Prepared Remarks from Q&A when the transcript supports those sections. Pass the same company and ticker to `llm-wiki` for company `entity` tracking so multiple releases, calls, and filings can be linked to the same issuer.
+
 1. **At setup** the Vault saves its system-derived preferred language. Use `folio init <vault> --preferred-language <lang>` or `folio setup --preferred-language <lang>` to specify it for a fresh Vault. View or change it with `folio --vault "<vault>" config [--preferred-language <lang>]`.
 2. **In an older Vault** capture proceeds with the effective system language and returns `preferred_language_configured: false`. When `needs_translation: true`, pass the detected source language and effective target to digest and continue with the requested target (for example Chinese in a Chinese-language session). Ask once whether to save that target. Write the preference only after the user agrees. If source language is unknown, verify it from the evidence at handoff.
 
@@ -64,8 +66,9 @@ Stop at the status report and `👉 推荐下一步` when the user explicitly as
 
 ## Follow subscriptions and sync
 
-- Use `wiki_feed_add` or `folio feed add "<url>"` for a confirmed show or channel. For a research topic, use `folio feed add --topic "<query>" [--categories cs.AI,cs.CL] [--link-topic <topic-id>]` and show the preview.
+- Use `wiki_feed_add` or `folio feed add "<url>"` for a confirmed show, channel, or public company investor relations RSS/Atom feed. For a research topic, use `folio feed add --topic "<query>" [--categories cs.AI,cs.CL] [--link-topic <topic-id>]` and show the preview.
 - For a check, run `wiki_feed_check` or `folio feed check`. Show only the returned `new_items` grouped by subscription. Use `--mark-seen` after the user reviews and chooses to mark the batch read.
+- Use `folio episodes "<feed-url>"` to browse company releases and filings. Show the publication date and `earnings_context` preview when present. Capture a selected release or filing with the item's direct `url`. When the item provides `episode_hint`, use the feed URL and the matching episode selector.
 - Set a subscription policy with `wiki_feed_policy` or `folio feed policy <sub-id> --mode <notify|capture|digest>`. `notify` (default) reports new items, `capture` stores evidence and can use configured ASR, and `digest` can also prepare local drafts.
 - Nightly backfill can run with `folio feed sync --window 00:00-06:00 --include-backfill --ac-only --prevent-sleep`. Manage the macOS launchd schedule with `wiki_feed_schedule` or `folio feed schedule`. Confirm before installing or removing a system schedule or enabling cost-incurring digest automation.
 - Headless digest requires all three locks in the same run. Global `folio feed digest-config --enable` (default `enabled=false`), subscription `mode=digest`, and explicit `--with-digest` on sync or the schedule. Per-run and daily limits still apply. The output is a reviewable local draft in `library/`.

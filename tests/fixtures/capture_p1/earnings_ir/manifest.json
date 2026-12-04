@@ -1,0 +1,34 @@
+{
+  "files": {
+    "earnings-call-video.json": {
+      "origin": "https://investor.nvidia.com/events-and-presentations/events-and-presentations/event-details/2026/NVIDIA-2nd-Quarter-FY27-Financial-Results/default.aspx",
+      "sanitization": "Mapped public company, fiscal quarter, and release date onto a synthetic YouTube player response. The video ID, duration, subtitles, and caption URL are synthetic.",
+      "sha256": "abf01843905483ca7cc87e54fed44b87b6168bf5b262e091a7c55983e175df3d"
+    },
+    "financial-release.html": {
+      "origin": "https://nvidianews.nvidia.com/news/nvidia-announces-financial-results-for-third-quarter-fiscal-2027",
+      "sanitization": "Reduced to the public headline, issuer, exchange symbol, dateline, and canonical URL. Replaced the body with neutral prose and removed financial figures, scripts, and assets.",
+      "sha256": "c81248c91c1004d9ffeeeea9489fa341c65aba5c3def084f1cbcc70f8343c336"
+    },
+    "investor-atom.xml": {
+      "origin": "synthetic",
+      "sanitization": "Hand-authored investor feed with separate published and updated timestamps, a relative article link, and a PDF enclosure.",
+      "sha256": "33303f51e3b42a16aa9b54db10990d6265f3b51d59e80d84e31d0c12acf0cde1"
+    },
+    "newsroom-rss.xml": {
+      "origin": "https://nvidianews.nvidia.com/cats/press_release.xml",
+      "sanitization": "Retained the feed title, earnings release headline, article URL, and RSS publication date. Replaced the GUID, description, and image URI. The developer guide is synthetic.",
+      "sha256": "cbd1bbf8949a82a5211df35386d743652781aa680692e8fbcdd2dccf1b01c6cc"
+    },
+    "quarterly-filing.json": {
+      "origin": "https://www.sec.gov/Archives/edgar/data/1045810/000104581026000075/0001045810-26-000075-index.htm",
+      "sanitization": "Retained filer, trading symbol, fiscal quarter, filing date, report period, and issuer PDF URL. All page content beyond the metadata headers was removed.",
+      "sha256": "8ee35973b0e92cfdad59189e8fb2a8d1d1aeed310552f40eba971d6d3101f351"
+    },
+    "quarterly-filing.pdf": {
+      "origin": "https://www.sec.gov/Archives/edgar/data/1045810/000104581026000075/0001045810-26-000075-index.htm",
+      "sanitization": "Generated a one-page text PDF from the sanitized filing headers in quarterly-filing.json. Contains no financial tables, exhibits, or attachments.",
+      "sha256": "d69593cfcf79b58a46b793a77d275a613447f9972f2c2159eda395f4e6138706"
+    }
+  }
+}

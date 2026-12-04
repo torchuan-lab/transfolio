@@ -1,4 +1,4 @@
-"""Subscriptions and multi-item feed discovery for YouTube channels, podcasts, and research topics."""
+"""Subscriptions and discovery for YouTube, podcasts, investor relations, and research topics."""
 
 from __future__ import annotations
 
@@ -24,7 +24,9 @@ from .adapters.rss_podcast import (
     parse_xiaoyuzhou_url,
     xiaoyuzhou_show_repair_hints,
 )
+from .adapters.web_article import web_article_source_id
 from .adapters.youtube import _player_duration, _player_from_watch_page, extract_youtube_video_id
+from .earnings import extract_earnings_context, normalize_published_date
 from .errors import ErrorCode, WikiError
 from .evidence import validate_topic_id
 from .vault import Vault, atomic_write_json, sha256_bytes, utc_now_iso
@@ -44,6 +46,11 @@ _ARXIV_ABSTRACT_RE = re.compile(r'<span class="abstract-short[^"]*">(.*?)</span>
 _ARXIV_TAG_RE = re.compile(r'<span class="tag is-small[^"]*"[^>]*>(.*?)</span>', re.DOTALL)
 _ARXIV_SUBMITTED_RE = re.compile(r'Submitted</span>\s*([^;<]+)', re.IGNORECASE)
 _HTML_TAG_RE = re.compile(r"<[^>]+>")
+_IR_FEED_RE = re.compile(
+    r"\b(?:investors?|newsroom|press[\s_-]+releases?|sec[\s_-]+filings?|"
+    r"businesswire|globenewswire|q4cdn|q4inc|q4web)\b|[/.]ir[/.]",
+    re.IGNORECASE,
+)
 VALID_SUBSCRIPTION_MODES = ("notify", "capture", "digest")
 DEFAULT_MIN_DURATION_SECONDS = 300
 DEFAULT_BACKFILL_LIMIT = 10
@@ -82,7 +89,7 @@ def normalize_subscription_policy(sub: dict[str, Any]) -> dict[str, Any]:
             ) from exc
     result.setdefault(
         "min_duration_seconds",
-        0 if result.get("kind") == "research_topic" else DEFAULT_MIN_DURATION_SECONDS,
+        0 if result.get("kind") in {"research_topic", "ir_rss"} else DEFAULT_MIN_DURATION_SECONDS,
     )
     duration = result["min_duration_seconds"]
     if isinstance(duration, bool) or not isinstance(duration, int) or duration < 0:
@@ -341,13 +348,55 @@ def inspect_youtube_channel(
     )
 
 
+def _ir_item_details(episode: dict[str, Any], publisher: str, url: str) -> dict[str, Any]:
+    published = normalize_published_date(episode["pub_date"]) or episode["pub_date"]
+    details: dict[str, Any] = {"published": published}
+    context = extract_earnings_context(
+        url=url,
+        title=episode["title"],
+        metadata={"published": published, "publisher": publisher, "description": episode["description"]},
+    )
+    if context:
+        details["earnings_context"] = context
+    return details
+
+
+def _ir_article_previews(
+    episodes: list[dict[str, Any]], publisher: str,
+) -> dict[str, dict[str, Any]]:
+    previews: dict[str, dict[str, Any]] = {}
+    for episode in episodes:
+        target = episode["link"]
+        parsed = urlparse(target)
+        if (
+            parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username is not None
+            or episode["audio_url"] or episode["transcript_urls"] or target in previews
+        ):
+            continue
+        previews[target] = {
+            "source_id": web_article_source_id(target),
+            "guid": episode["guid"],
+            "title": episode["title"],
+            "url": target,
+            "duration_seconds": None,
+            "has_publisher_transcript": False,
+            **_ir_item_details(episode, publisher, target),
+        }
+    return previews
+
+
+def _rss_entry_source_id(feed_hash: str, guid: str) -> str:
+    return f"rss-{feed_hash}-{sha256_bytes(guid.encode('utf-8'))[:10]}"
+
+
 def inspect_podcast_feed(
     url: str,
     *,
     limit: int = 15,
     fetcher: HttpFetcher | None = None,
+    expect_ir: bool = False,
 ) -> dict[str, Any]:
-    """Resolve a Podcast RSS/Atom feed, Xiaoyuzhou show page, podcast homepage, or Apple Podcasts show."""
+    """Resolve a public RSS/Atom feed, Xiaoyuzhou show, or Apple Podcasts show."""
     if parse_xiaoyuzhou_url(url) is not None:
         raise WikiError(
             ErrorCode.INVALID_INPUT,
@@ -406,7 +455,7 @@ def inspect_podcast_feed(
     try:
         feed_bytes = http_get(feed_url, 25)
         try:
-            show_title, episodes = _parse_rss_episodes(feed_bytes)
+            show_title, episodes = _parse_rss_episodes(feed_bytes, base_url=feed_url)
         except ET.ParseError:
             show_title, episodes = "", []
         if not episodes:
@@ -414,7 +463,7 @@ def inspect_podcast_feed(
             if discovered and discovered != feed_url:
                 feed_url = discovered
                 feed_bytes = http_get(feed_url, 25)
-                show_title, episodes = _parse_rss_episodes(feed_bytes)
+                show_title, episodes = _parse_rss_episodes(feed_bytes, base_url=feed_url)
             elif not show_title:
                 raise ET.ParseError("No RSS feed found at URL.")
     except WikiError:
@@ -422,30 +471,49 @@ def inspect_podcast_feed(
     except Exception as exc:
         raise WikiError(
             ErrorCode.FETCH_FAILED,
-            f"Failed to fetch podcast feed {feed_url}: {exc}",
+            f"Failed to fetch RSS/Atom feed {feed_url}: {exc}",
             stage="fetch_feed",
             repair_hints=enrich_network_repair_hints({"feed_url": feed_url}, exc, target_url=url),
         ) from exc
 
+    previews = {} if apple_show_id else _ir_article_previews(episodes, show_title)
+    ir_feed_label = bool(_IR_FEED_RE.search(f"{show_title} {feed_url}"))
+    is_ir = not apple_show_id and (
+        expect_ir
+        or (ir_feed_label and (not episodes or bool(previews)))
+        or any("earnings_context" in item for item in previews.values())
+    )
     feed_hash = sha256_bytes(feed_url.encode("utf-8"))[:8]
     items: list[dict[str, Any]] = []
-    for ep in episodes[:limit]:
-        guid_hash = sha256_bytes(ep["guid"].encode("utf-8"))[:10]
-        source_id = f"apple-{apple_show_id}-{guid_hash}" if apple_show_id else f"rss-{feed_hash}-{guid_hash}"
-        items.append(
-            {
-                "source_id": source_id,
-                "guid": ep["guid"],
-                "title": ep["title"],
-                "url": feed_url,
-                "episode_hint": ep["title"],
-                "published": ep["pub_date"],
-                "duration_seconds": ep["duration_seconds"],
-                "has_publisher_transcript": bool(ep["transcript_urls"]),
-            }
-        )
+    direct_links: set[str] = set()
+    for ep in episodes:
+        if len(items) >= limit:
+            break
+        if is_ir and not (ep["audio_url"] or ep["transcript_urls"]):
+            if (preview := previews.get(ep["link"])) is not None and ep["link"] not in direct_links:
+                items.append(preview)
+                direct_links.add(ep["link"])
+            continue
+        if apple_show_id:
+            guid_hash = sha256_bytes(ep["guid"].encode("utf-8"))[:10]
+            source_id = f"apple-{apple_show_id}-{guid_hash}"
+        else:
+            source_id = _rss_entry_source_id(feed_hash, ep["guid"])
+        item = {
+            "source_id": source_id,
+            "guid": ep["guid"],
+            "title": ep["title"],
+            "url": feed_url,
+            "episode_hint": ep["title"],
+            "published": ep["pub_date"],
+            "duration_seconds": ep["duration_seconds"],
+            "has_publisher_transcript": bool(ep["transcript_urls"]),
+        }
+        if is_ir:
+            item.update(_ir_item_details(ep, show_title, ep["link"] or feed_url))
+        items.append(item)
     return {
-        "kind": "podcast_rss",
+        "kind": "ir_rss" if is_ir else "podcast_rss",
         "name": show_title or "Podcast Feed",
         "target": url.strip(),
         "resolved_feed_url": feed_url,
@@ -639,14 +707,20 @@ def list_episodes(
     limit: int = 10,
     fetcher: HttpFetcher | None = None,
 ) -> dict[str, Any]:
-    """Inspect latest episodes/videos of a YouTube channel/playlist or Podcast feed (read-only)."""
+    """Inspect recent YouTube videos or public RSS/Atom entries without writing to the Vault."""
+    existing_sub = find_matching_subscription(vault, target=url, resolved_feed_url=url)
     if is_youtube_channel_or_playlist_url(url):
         info = inspect_youtube_channel(url, limit=limit, fetcher=fetcher)
     else:
-        info = inspect_podcast_feed(url, limit=limit, fetcher=fetcher)
+        info = inspect_podcast_feed(
+            url,
+            limit=limit,
+            fetcher=fetcher,
+            expect_ir=bool(existing_sub and existing_sub.get("kind") == "ir_rss"),
+        )
 
     statuses = _source_capture_statuses(vault)
-    existing_sub = find_matching_subscription(
+    existing_sub = existing_sub or find_matching_subscription(
         vault,
         target=info["target"],
         resolved_feed_url=info["resolved_feed_url"],
@@ -691,11 +765,11 @@ def add_subscription(
     exclude_keywords: list[str] | None = None,
     backfill_limit: int | None = None,
 ) -> dict[str, Any]:
-    """Subscribe to a YouTube channel/playlist, Podcast RSS/Apple show, or Research Topic."""
+    """Subscribe to a YouTube channel/playlist, RSS/Atom feed, Apple show, or research topic."""
     if bool(url) == bool(query):
         raise WikiError(
             ErrorCode.INVALID_INPUT,
-            "Specify either a channel/podcast URL or --topic <query> (not both).",
+            "Specify either a channel/feed URL or --topic <query> (not both).",
             repair_hints={
                 "examples": [
                     'folio feed add "https://www.youtube.com/@DwarkeshPatel"',
@@ -722,7 +796,7 @@ def add_subscription(
             slug_base = info["name"]
         else:
             info = inspect_podcast_feed(url, limit=limit, fetcher=fetcher)
-            prefix = "pod"
+            prefix = "ir" if info["kind"] == "ir_rss" else "pod"
             slug_base = info["name"]
 
     captured = _captured_source_ids(vault)
@@ -737,6 +811,8 @@ def add_subscription(
             query=info.get("query"),
         )
         if existing is not None:
+            if existing.get("kind") == "podcast_rss" and info["kind"] == "ir_rss":
+                existing["kind"] = "ir_rss"
             if name:
                 existing["name"] = name.strip()
             if link_topic:
@@ -785,7 +861,7 @@ def add_subscription(
                     if min_duration_seconds is not None
                     else (
                         0
-                        if info["kind"] == "research_topic"
+                        if info["kind"] in {"research_topic", "ir_rss"}
                         else DEFAULT_MIN_DURATION_SECONDS
                     )
                 ),
@@ -871,7 +947,7 @@ def check_subscriptions(
     mark_seen: bool = False,
     fetcher: HttpFetcher | None = None,
 ) -> dict[str, Any]:
-    """Check one or all subscriptions for new uncaptured videos, podcast episodes, or arXiv papers."""
+    """Check one or all subscriptions for new uncaptured items."""
     subs = _load_subscriptions_raw(vault)
     targets = [s for s in subs if s.get("sub_id") == sub_id] if sub_id else list(subs)
     if sub_id and not targets:
@@ -894,8 +970,11 @@ def check_subscriptions(
         try:
             if kind == "youtube_channel":
                 info = inspect_youtube_channel(sub["target"], limit=limit, fetcher=fetcher)
-            elif kind == "podcast_rss":
-                info = inspect_podcast_feed(sub["resolved_feed_url"] or sub["target"], limit=limit, fetcher=fetcher)
+            elif kind in {"podcast_rss", "ir_rss"}:
+                info = inspect_podcast_feed(
+                    sub["resolved_feed_url"] or sub["target"],
+                    limit=limit, fetcher=fetcher, expect_ir=kind == "ir_rss",
+                )
             elif kind == "research_topic":
                 info = inspect_research_topic(
                     str(sub.get("query") or sub["name"]),
@@ -906,13 +985,19 @@ def check_subscriptions(
             else:
                 raise WikiError(ErrorCode.INVALID_INPUT, f"Unsupported subscription kind: {kind}")
 
+            legacy_feed_hash = ""
+            if info["kind"] == "ir_rss" and seen_set:
+                legacy_feed_hash = sha256_bytes(info["resolved_feed_url"].encode("utf-8"))[:8]
             items_out: list[dict[str, Any]] = []
             new_items: list[dict[str, Any]] = []
             for idx, item in enumerate(info["items"][:limit], start=1):
                 src_id = item["source_id"]
                 capture_status = statuses.get(src_id, "uncaptured")
                 already_cap = capture_status == "captured"
-                is_new = (not already_cap) and (src_id not in seen_set)
+                was_seen = src_id in seen_set or (
+                    legacy_feed_hash and _rss_entry_source_id(legacy_feed_hash, item["guid"]) in seen_set
+                )
+                is_new = not (already_cap or was_seen)
                 enriched = episode_display_fields(item, idx, capture_status)
                 enriched["is_new"] = is_new
                 items_out.append(enriched)
@@ -920,11 +1005,11 @@ def check_subscriptions(
                     new_items.append(enriched)
             total_new += len(new_items)
             if mark_seen:
-                seen_updates[sid] = list(dict.fromkeys([*list(seen_set), *[it["source_id"] for it in items_out]]))[-200:]
+                seen_updates[sid] = [it["source_id"] for it in items_out]
             results.append(
                 {
                     "sub_id": sid,
-                    "kind": kind,
+                    "kind": info["kind"],
                     "name": sub["name"],
                     "topic_id": sub.get("topic_id"),
                     "ask_subscribe": False,
@@ -954,7 +1039,8 @@ def check_subscriptions(
             for s in fresh:
                 sid = str(s.get("sub_id"))
                 if sid in seen_updates:
-                    s["seen_item_ids"] = seen_updates[sid]
+                    seen = [*(s.get("seen_item_ids") or []), *seen_updates[sid]]
+                    s["seen_item_ids"] = list(dict.fromkeys(seen))[-200:]
                     s["last_checked_at"] = checked_at
             _save_subscriptions_raw(vault, fresh)
 

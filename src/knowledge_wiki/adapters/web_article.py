@@ -18,11 +18,20 @@ from .base import CapturePayload, HttpFetcher, enrich_network_repair_hints
 from .pdf import STDLIB_PDF_WARNING, extract_pdf_bytes, render_pdf_evidence_md
 
 _HTML_HINT_RE = re.compile(r"<(?:!doctype|html|head|body|article|main|div|p)\b", re.IGNORECASE)
+_PUBLICATION_CLASSES = {"article-date", "module_date-text", "publication-date", "publish-date", "published-date"}
 
 
 def _slugify(value: str, *, max_len: int = 24) -> str:
     slug = re.sub(r"[^a-z0-9]+", "-", value.lower()).strip("-")
     return slug[:max_len] or "page"
+
+
+def web_article_source_id(url: str) -> str:
+    """Return the ID used when capturing a public web article or remote PDF by URL."""
+    cleaned_url = url.strip()
+    host = (urlparse(cleaned_url).hostname or "web").lower().removeprefix("www.")
+    url_hash = sha256_bytes(cleaned_url.encode("utf-8"))[:10]
+    return f"web-{_slugify(host, max_len=24)}-{url_hash}"
 
 
 def default_http_get(url: str, timeout: int = 30) -> bytes:
@@ -53,10 +62,13 @@ class _WebArticleHtmlParser(HTMLParser):
         self.page_title: str = ""
         self._in_title = False
         self._skip_depth = 0
+        self._document_form = False
         self._article_depth = 0
         self._main_depth = 0
         self._active_tag: str | None = None
         self._buf: list[str] = []
+        self._publication_tag: str | None = None
+        self._publication_text: list[str] = []
         self.article_blocks: list[str] = []
         self.main_blocks: list[str] = []
         self.body_blocks: list[str] = []
@@ -67,16 +79,34 @@ class _WebArticleHtmlParser(HTMLParser):
         if t == "html":
             self.language = amap.get("lang", "")
         if t == "meta":
-            key = (amap.get("property") or amap.get("name") or "").lower()
+            key = (amap.get("property") or amap.get("name") or amap.get("itemprop") or "").lower()
             content = amap.get("content", "")
             if key and content:
                 self.meta.setdefault(key, content)
             return
+        if "datepublished" not in self.meta and (
+            amap.get("itemprop", "").lower() == "datepublished"
+            or _PUBLICATION_CLASSES.intersection(amap.get("class", "").split())
+            or (t == "time" and "pubdate" in amap)
+        ):
+            if date_value := amap.get("datetime") or amap.get("content"):
+                self.meta["datepublished"] = date_value
+            else:
+                self._publication_tag = t
         if t == "link" and amap.get("rel", "").lower() == "canonical" and amap.get("href"):
             self.canonical = amap["href"]
             return
         if t == "title":
             self._in_title = True
+            return
+        # ASP.NET Web Forms can wrap the entire document in a postback form.
+        if (
+            t == "form" and self._skip_depth == 0 and not self._document_form
+            and not self._article_depth and not self._main_depth
+            and amap.get("method", "").casefold() == "post"
+            and amap.get("action", "").split("?", 1)[0].lower().endswith(".aspx")
+        ):
+            self._document_form = True
             return
         if t in self._SKIP_TAGS:
             self._skip_depth += 1
@@ -93,8 +123,17 @@ class _WebArticleHtmlParser(HTMLParser):
 
     def handle_endtag(self, tag: str) -> None:
         t = tag.lower()
+        if t == self._publication_tag:
+            value = " ".join("".join(self._publication_text).split())
+            if value:
+                self.meta.setdefault("datepublished", value)
+            self._publication_tag = None
+            self._publication_text.clear()
         if t == "title":
             self._in_title = False
+            return
+        if t == "form" and self._document_form and not self._skip_depth:
+            self._document_form = False
             return
         if t in self._SKIP_TAGS:
             self._skip_depth = max(0, self._skip_depth - 1)
@@ -110,6 +149,8 @@ class _WebArticleHtmlParser(HTMLParser):
             self._main_depth = max(0, self._main_depth - 1)
 
     def handle_data(self, data: str) -> None:
+        if self._publication_tag is not None:
+            self._publication_text.append(data)
         if self._in_title:
             self.page_title += data
             return
@@ -178,6 +219,17 @@ def extract_web_article_html(raw_html: str, *, fallback_url: str, use_managed_li
     description = parser.meta.get("og:description") or parser.meta.get("description") or ""
     canonical = parser.canonical or fallback_url
     language = parser.language or parser.meta.get("og:locale")
+    source_metadata = {
+        key: parser.meta[field]
+        for key, field in {
+            "publisher": "og:site_name",
+            "section": "article:section",
+            "company": "company",
+            "ticker": "ticker",
+            "publication_date": "datepublished",
+        }.items()
+        if field in parser.meta
+    }
 
     if use_managed_libs:
         try:
@@ -208,6 +260,7 @@ def extract_web_article_html(raw_html: str, *, fallback_url: str, use_managed_li
                     "language": language,
                     "body_md": md_body.strip(),
                     "extractor": "trafilatura",
+                    **source_metadata,
                 }
         except Exception:
             pass
@@ -235,6 +288,7 @@ def extract_web_article_html(raw_html: str, *, fallback_url: str, use_managed_li
         "language": language,
         "body_md": "\n\n".join(deduped).strip(),
         "extractor": "stdlib-html",
+        **source_metadata,
     }
 
 
@@ -290,8 +344,7 @@ class WebArticleAdapter:
         cleaned_url = url.strip()
         parsed = urlparse(cleaned_url)
         host = (parsed.hostname or "web").lower().removeprefix("www.")
-        url_hash = sha256_bytes(cleaned_url.encode("utf-8"))[:10]
-        source_id = f"web-{_slugify(host, max_len=24)}-{url_hash}"
+        source_id = web_article_source_id(cleaned_url)
         http_get = fetcher or default_http_get
 
         try:
@@ -355,6 +408,8 @@ class WebArticleAdapter:
                     "filename": filename,
                     "page_count": pdf_info["page_count"],
                     "extractor": pdf_info["extractor"],
+                    "pdf_sha256": pdf_info["sha256"],
+                    **{key: pdf_info[key] for key in ("author", "creation_date") if pdf_info.get(key)},
                 },
             )
 
@@ -438,5 +493,10 @@ class WebArticleAdapter:
                 "published": extracted.get("published") or "",
                 "description": extracted.get("description") or "",
                 "extractor": extracted.get("extractor") or "stdlib-html",
+                **{
+                    key: extracted[key]
+                    for key in ("publisher", "section", "company", "ticker", "publication_date")
+                    if key in extracted
+                },
             },
         )

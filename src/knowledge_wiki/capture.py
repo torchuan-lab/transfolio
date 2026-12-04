@@ -32,6 +32,7 @@ from .asr import (
     parse_vtt_or_srt,
     render_transcript_evidence_md,
 )
+from .earnings import extract_earnings_context
 from .errors import ErrorCode, WikiError
 from .feeds import episode_display_fields, format_duration_display, is_short_clip_duration
 from .vault import (
@@ -112,6 +113,13 @@ def _capture_context(vault: Vault, payload: CapturePayload, language: str) -> di
             duration = transcript.coverage_end_seconds or None
         result.update(duration_seconds=duration, duration_display=format_duration_display(duration),
                       is_short_clip=is_short_clip_duration(duration))
+    if earnings_context := extract_earnings_context(
+        url=payload.canonical_url or payload.original_url,
+        title=payload.title,
+        metadata=payload.metadata,
+        body=payload.evidence_md,
+    ):
+        result["earnings_context"] = earnings_context
     return result
 
 
@@ -176,6 +184,11 @@ def _persist_capture_payload(vault: Vault, payload: CapturePayload, *, language:
             atomic_write_json(metadata_path, meta_doc)
         else:
             meta_doc = json.loads(metadata_path.read_text(encoding="utf-8"))
+            stored_earnings = meta_doc.get("earnings_context")
+            if isinstance(stored_earnings, dict):
+                earnings = context.setdefault("earnings_context", stored_earnings)
+                if all(earnings.get(key) == stored_earnings.get(key) for key in ("company", "event_type")):
+                    context["earnings_context"] = {**stored_earnings, **earnings}
             details = {**payload.metadata, **meta_doc.get("details", {})}
             refreshed = {**meta_doc, **context, "details": details}
             if refreshed != meta_doc:
