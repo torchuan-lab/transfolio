@@ -81,23 +81,26 @@ Write links relative to the **published page** in `wiki/`, even when drafting el
 
 ## Review and decide
 
-Whenever `seal`, `amend`, `revert`, or `review` returns a `review_card`, render it for the user. Read the sealed `candidate.md` and `summary.md` beside `review_md_path` if needed for page type, recent changes, or evidence. A regular pending revision looks like this.
+Whenever `seal`, `amend`, `revert`, or `review` returns a `review_card`, render it in plain, reader-friendly language so the user can decide in a few seconds. Read the sealed `candidate.md` and `summary.md` beside `review_md_path` if needed for page type, recent changes, or source titles. Map page `type` to natural labels (`synthesis` → 综合主题, `concept` → 概念页, `entity` → 实体跟踪, `comparison` → 对比页, `overview` → 总览页) and use `第 <n> 版` instead of `r<n>`. Keep internal IDs (`proposal_id`, `seal_short`, `seal_sha256`) in agent state for follow-up commands instead of cluttering the card footer, surfacing them only if the user asks or when diagnosing `SEAL_MISMATCH` or `STALE_BASELINE`. A regular pending revision looks like this.
 
-> ### 📋 审稿卡片 · <type> · <title> · r<n>
-> **<首次入库 / 主题更新 / Dreaming 修订 / 历史撤回>** · 待审 · <source_count> 篇来源 · <citation_count> 条逐字引文已核验
+> ### 📋 待确认入库：《<title>》
+> <新建 / 更新 / 复查修订><中文页面类型>（第 <n> 版）· 基于 <source_count> 篇原文整理 · <citation_count> 处关键引文已逐字核对
 >
-> - **核心改动** · <2–5 concise changes with their scope>
-> - **证据抽核** · [S1] <source/version and line or timestamp> “<verbatim excerpt>”
-> - **漂移与风险** · <show when applicable, including any page deletion>
-> - **完整 Diff 与原文** · <review_md_path>
+> **这次整理了什么**
+> - <2–5 plain-language takeaways explaining what changed and its scope>
 >
-> 👉 **请选择下一步**（回复序号或自然语言）
+> **原文依据抽看**
+> - **《<readable source title>》（第 <line> 行或时间戳）**：<one-sentence plain gloss> —— *“<short verbatim excerpt>”*
 >
-> 1. 批准并发布
-> 2. 提出修改意见
-> 3. 拒绝并放弃
+> **需要注意**（仅存在漂移、冲突、过期或页面删除时显示；无风险时省略此块）
+> - <plain-language description of the risk or impact>
 >
-> 技术凭证 · `proposal_id` · `revision` · `seal_short`
+> 📄 [查看完整内容与变更对比](<review_md_path>)
+>
+> 👉 **接下来怎么做？**（直接回数字，或用自己的话说）
+> 1. 确认入库
+> 2. 帮我改一改
+> 3. 先不入库，放弃这版
 
 Keep the `1/2/3` choices for a regular pending revision and follow `review_card.actions` for other states. A revert offers approve or cancel. A stale revision offers reprepare or reject. Carry `proposal_id`, `revision`, and the full `seal_sha256` from the revision receipt into the approval command. Accept the card choice or equivalent explicit language without asking the user to paste a 64-character SHA-256. Show a fresh card after each revision. On `SEAL_MISMATCH`, inspect the exact revision and surface the mismatch before any further approval.
 
