@@ -3,13 +3,15 @@
 [English](./README.md) | 中文
 
 [![CI](https://github.com/tonylt/transfolio/actions/workflows/ci.yml/badge.svg)](https://github.com/tonylt/transfolio/actions/workflows/ci.yml)
-[![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
+[![许可证 Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](https://www.python.org/downloads/)
-[![Website](https://img.shields.io/badge/Website-transfolio-blue)](https://tonylt.github.io/transfolio/)
+[![233 项离线单测与 6/6 项基准任务](https://img.shields.io/badge/tests-233%20%E7%A6%BB%E7%BA%BF%E5%8D%95%E6%B5%8B%20%2B%206%2F6%20Benchmark-brightgreen)](#进阶与开发者参考)
+[![兼容 OKF v0.3](https://img.shields.io/badge/OKF-v0.3%20%E5%85%BC%E5%AE%B9-blueviolet)](#浏览你的知识库支持-obsidiannotionlogseq-与任意-markdown-工具)
+[![TransFolio 官网](https://img.shields.io/badge/Website-transfolio-blue)](https://tonylt.github.io/transfolio/)
 
-> **本地优先、逐字核验引文的个人研究知识库（Obsidian Vault）** — 把论文、视频、播客、网页文章和本地 PDF 沉淀为可溯源、不编造引文的长期笔记。
+> **本地优先、零锁定的 LLM Wiki 引擎。把论文、播客、财报电话会、视频和 PDF 整理成引文可核查的长期知识库，自由选择笔记工具。**
 
-只需把链接或 PDF 发给你的 AI 助手（**Codex**、**Claude Code**、**OpenCode**、**Pi** 等）。TransFolio 会把原始资料带行号和时间戳保存在本地，由 AI 帮你撰写阅读整理稿和主题页，并在发布前**逐字核对每一条引文**，经你确认后再写入 Obsidian 知识库。
+TransFolio 用标准 Markdown + Git 保存本地 Vault，整理稿和正式知识页采用 **Open Knowledge Format（OKF v0.3）** 兼容元数据。你可以在 **Obsidian**、**Logseq** 或任意 Markdown 编辑器中阅读，也可以将 Markdown 导入 **Notion**。把链接、PDF、节目名或论文标题交给 AI 助手。TransFolio 在本地保存带行号或时间戳的原始证据，助手按你的常用语言起草整理稿。`seal` 逐字核对草稿列出的引文，由你审阅并决定是否发布。
 
 <p align="center">
   <img src="docs/assets/transfolio-demo.gif" alt="TransFolio 四幕终端演示：离线演示库、逐字引文防幻觉拦截（QUOTE_NOT_FOUND）、Dreaming 漂移审阅与严格只读问答" width="860" />
@@ -20,38 +22,55 @@
 
 ---
 
-## 核心亮点
+## 为什么选择 TransFolio？
 
-- **本地优先存储，文件永远属于你**：所有原始资料、整理稿、审阅卡片和正式主题页默认都以本地 Markdown 文件保存在你的 Obsidian Vault，无云端锁定，没有黑盒数据库。
-- **逐字核验引文，拦截编造原话**：每条引用的原文摘录都会由本地确定性引擎逐字核对并回填精确行号或播客时间戳，编造或篡改的引文会被直接拦截；推论逻辑与适用条件则交由你在审稿单中把关。
-- **新资料驱动知识演化（`Dreaming`）**：当新论文或新播客挑战了旧结论时，自动比对哪条证据发生了变化，生成新旧对照的修订卡片，而不是悄悄覆盖你的旧笔记。
-- **人工确认再发布，随时可撤回**：待审草稿与正式知识库完全隔离，等你点头确认后才正式入库，并保留完整可撤回的历史记录；日常问答严格只读，绝不乱改笔记。
+- **零锁定，兼容 OKF v0.3**。Vault 保存原始证据、整理稿、审阅卡片和正式知识页。整理稿和正式知识页采用 OKF v0.3 兼容的 frontmatter，默认使用标准 Markdown 相对链接，也可选用 Obsidian `[[双链]]`。
+- **确定性逐字引文门禁（`seal`）**：发布前由纯 Python 标准库引擎逐字核验每条引文与行号/音频时间戳锚点——哪怕 AI 把 `98.4%` 改错成 `99.4%`，也会在审阅前当场拦截（`QUOTE_NOT_FOUND`）并给出 `closest_lines` 修复定位。
+- **证据漂移与知识库体检（`Dreaming` + `folio lint`）**。`Dreaming` 标出引文移位或失效的位置，供你审阅。新证据改变结论时，可以审阅标明日期并保留旧结论的修订稿。只读的 `folio lint` 会标出孤立页、失效链接、超过 `stale_after` 的页面和超限索引。
+- **跨语言、去 AI 味（Unslop）与详略分档**：外语资料完整保留原始语种底本，同时自动按你的常用语言产出干净克制的精读稿；支持学术论文 5Cs/QALMRI 阅读法、长播客 3–5 分钟分块与词表纠偏、`skim`/`deep` 速览深读切换及局部追问重写。
+- **人工确认再发布，问答严格只读**。在审阅卡片中回复 `1/2/3`，即可批准、提出修改意见或拒绝。发布生成一笔原子 Git 提交，`folio revert` 生成待确认的撤回提案，正式知识页问答严格只读。
 
 <details>
-<summary><strong>对比：TransFolio 与云端 AI 笔记、向量 RAG、Obsidian 插件的区别</strong></summary>
+<summary><strong>对比：TransFolio 与云端 AI 笔记、向量 RAG、单软件插件的区别</strong></summary>
 
-| 能力 | TransFolio | 云端 AI 笔记（如 NotebookLM） | 向量数据库 RAG | Obsidian AI 插件 |
+| 能力 | TransFolio | 云端 AI 笔记（如 NotebookLM） | 向量数据库 RAG | 单笔记软件 AI 插件 |
 |---|---|---|---|---|
-| 本地优先 / 文件即系统 | Vault 中的 Markdown、JSON 与 Git | 托管工作区 | 取决于部署方式 | 通常在 Vault 本地 |
-| 确定性逐字引文门禁（`seal`） | 审阅前精确核验摘录 | 基于来源回答，无本地发布门禁 | 相似度检索 | 取决于插件 |
-| 证据漂移检测（`Dreaming`） | 可审计的漂移提案 | 取决于平台刷新来源 | 取决于重新索引 | 取决于插件 |
-| 人工门控 Git 发布与撤回 | 显式审批、原子 Git 历史 | 平台工作流 | 取决于应用 | 取决于插件 |
-| Agent 易用性（`CLI + Skills` + 精简分层 MCP） | CLI、Skills、分层 MCP | Web 工作区 | 需自行集成 | 取决于插件 |
+| 本地优先与零锁定 | 标准 Markdown 和 Git，知识页兼容 OKF v0.3 | 托管云端工作区 | 取决于部署方式 | 绑定单一笔记软件 |
+| 确定性逐字引文门禁（`seal`） | 审阅前逐字核验行号/时间戳摘录 | 基于来源回答，无本地发布门禁 | 仅相似度检索 | 取决于插件 |
+| 证据漂移与全库体检（`Dreaming` + `lint`） | 可审计漂移 Diff、`stale_after`、只读 `lint` | 依赖手动刷新来源 | 仅重新索引 | 取决于插件 |
+| 人工门控 Git 发布与撤回 | 隔离审阅箱、`1/2/3` 审批、原子 Git 历史 | 平台工作流 | 取决于应用 | 取决于插件 |
+| Agent 工程体验（`CLI + Skills` + 分层 MCP） | 统一 `folio` CLI、3 大 Skills、三档 stdio MCP | Web 工作区 | 需自行集成 | 受限于应用内 UI |
 
 </details>
 
 ---
 
+## 为谁而建：三大核心使用场景
+
+### 1. AI 与技术研究者 —— *用可核查的引文综合论文与技术演讲*
+- **高效筛读与深读**：丢入 arXiv 论文、YouTube 技术演讲或本地 PDF。先用 3 分钟 `skim`（Keshav 5Cs）快速判断是否值得花时间，再一键升级为 `deep`（QALMRI + 实验前提、精确数字、局限批判与原文行号锚点）。
+- **综合证据与更新结论**。把多份证据写入 `synthesis` 或 `concept` 主题页，用 `seal` 逐字核验引文。当复现研究收窄旧结论时，审阅新旧表述对照，再将修订发布到 Git。
+
+### 2. 美股与科技投研（如长期跟踪 NVIDIA、Tesla）—— *跨季度追踪财报与指引*
+- **逐项回查财务数据**。在本地采集季度财报电话会和 10-K/10-Q PDF。精读稿分开呈现**管理层陈述（Prepared Remarks）**与**分析师问答（Q&A）**，保留 GAAP/Non-GAAP 与 YoY/QoQ 口径，并通过 `.knowledge-wiki/glossary.json` 订正转写中的专名，如 `Blackwell`、`FSD` 和 `Megapack`。
+- **可审计的公司实体页**。用绝对日期维护 `entity` 实体页，将 `stale_after` 设为下个财报季的复核日期。新财报发布后，用 `Dreaming` 对照实际业绩、新指引和此前的承诺，并按日期保留被替代的数据。
+
+### 3. 技术自媒体创作者与播客重度听众 —— *硅谷前沿追踪与去 AI 味可核查底稿*
+- **无 URL 找源与夜间零 Token 回补**：手头没链接也没关系，直接说节目名或论文标题让 Agent 先检索确认再采集；贴入频道主页先看 10 期发现卡（显式标出 **Shorts**），挑号批量采集，并可配置夜间插电用 Apple Silicon 本地 **Qwen3-ASR / Whisper** 零 Token 自动回补转写。
+- **跨语言 Unslop 创作素材**。保留原始语种的证据，用常用语言阅读精读稿。通过严格只读的问答，从已发布的知识页提取带行号或时间戳的数据与逐字引文，用于 X、公众号、小红书或知乎创作。
+
+---
+
 ## 1 分钟自动安装（推荐：直接交给 AI 助手）
 
-支持 **macOS、Linux 和 Windows (WSL)**，需要 **Python 3.11+**（推荐配合 Obsidian 浏览笔记）。**你不需要懂终端或 Git 命令**。
+支持 **macOS、Linux 和 Windows (WSL)**，需要 **Python 3.11+**。**你不需要懂终端或 Git 命令**。
 
-打开 **Codex**、**Claude Code**、**OpenCode** 或 **Pi**，直接复制粘贴下面这段话即可：
+打开 **Claude Code**、**Codex**、**OpenCode** 或 **Pi**，直接复制粘贴下面这段话即可：
 
 > 请帮我在这台电脑上安装并配置 TransFolio（`https://github.com/tonylt/transfolio.git`）：
 > 1. 将仓库下载到本地合适目录并运行 `./install.sh`（自动安装 `folio` 命令、接入 Agent Skills、注册本地 MCP 服务并初始化我的个人 Vault；如缺少本地前置配置请自动帮我处理，不要让我手动敲 Git 命令）。
 > 2. 运行 `folio doctor --human` 确认环境正常。
-> 3. 告诉我可以在 Obsidian 中直接打开的 Vault 文件夹路径，并询问我是否先创建一个 30 秒离线演示库体验一下。
+> 3. 告诉我可以在 Obsidian（或其他 Markdown 工具）中直接打开的 Vault 文件夹路径，并询问我是否先创建一个 30 秒离线演示库体验一下。
 
 <details>
 <summary><strong>进阶：手动终端安装（可选，适合开发者）</strong></summary>
@@ -65,7 +84,7 @@ git clone https://github.com/tonylt/transfolio.git && cd transfolio
 
 对于 PyPI 上已发布的版本，可使用 `pipx install transfolio` 安装 CLI，或使用 `uvx --from transfolio folio` 临时运行。
 
-现在可以在已克隆的仓库根目录运行 `pipx install .` 安装 CLI。如果你的 GitHub SSH 密钥有权访问该仓库，也可以直接安装。
+现在可以在已克隆的仓库根目录运行 `pipx install .` 安装 CLI。如果你的 GitHub SSH 密钥有权访问该仓库，也可以直接安装：
 
 ```bash
 pipx install 'git+ssh://git@github.com/tonylt/transfolio.git'
@@ -79,7 +98,7 @@ pipx install 'git+ssh://git@github.com/tonylt/transfolio.git'
 - `folio agent`：一键启动 Codex 或 Claude Code，自动挂载本地 MCP 与当前 Vault。
 - `./install.sh --uninstall`：移除本工具管理的启动器、Skill 软链接与 MCP 注册，保留 Vault 和笔记。
 
-更新旧版源码后，如果还找不到 `folio`，请重新运行 `./install.sh`。`folio` 就绪后，源码安装和更新会移除当前检出目录所管理的 `wiki` 和 `transfolio` 启动器。仍在使用旧启动器的脚本或 MCP 配置需改用 `folio`。可运行 `folio mcp --print-config <client>` 生成新配置。
+更新旧版源码后，如果还找不到 `folio`，请重新运行 `./install.sh`。`folio` 就绪后，源码安装和更新会移除当前检出目录所管理的旧版 `wiki` 和 `transfolio` 启动器。可运行 `folio mcp --print-config <client>` 生成最新 MCP 配置。
 
 </details>
 
@@ -87,57 +106,54 @@ pipx install 'git+ssh://git@github.com/tonylt/transfolio.git'
 
 ## 日常使用：直接与 AI 助手对话
 
-TransFolio 的核心使用方式是在 **Codex、Claude Code、OpenCode 或 Pi** 中用自然语言对话（也可以用 `folio agent` 一键启动并自动挂载本地 MCP）。内置的 3 个技能（[capture](skills/capture/SKILL.md) / [digest](skills/digest/SKILL.md) / [llm-wiki](skills/llm-wiki/SKILL.md)）、本地 MCP 与 CLI 会在后台自动配合完成抓取、核验与入库。
+在 **Claude Code、Codex、OpenCode 或 Pi** 中用自然语言对话即可（也可以用 `folio agent` 一键启动并自动挂载本地 MCP）。内置的 3 个技能（[capture](skills/capture/SKILL.md) / [digest](skills/digest/SKILL.md) / [llm-wiki](skills/llm-wiki/SKILL.md)）、本地 MCP 与 `folio` CLI 会在后台自动配合完成抓取、校验、封存与入库。
 
 ### 可直接复制使用的对话示例
 
-1. **采集并精读一份资料（论文、视频、播客、网页或 PDF）**
-   > 用 TransFolio 采集 `https://arxiv.org/abs/2505.17612`，生成一份忠实于原文并链回原始证据的中文阅读整理稿，完成校验后给我总结核心要点。
+1. **无 URL 找源 / 采集并先出 `skim` 速览（自动跨语言翻译）**
+   > 帮我找一下 *Dwarkesh Podcast* 最新一期（或直接采集 `https://arxiv.org/abs/2505.17612`），先发候选链接让我确认，采集后按我的常用语言先出一份 `skim` 速览稿，我看了再决定要不要升级成 `deep` 深度精读。
 
-2. **沉淀为可核查主题页（先审阅再发布）**
-   > 基于我刚采集的资料，在 TransFolio 中起草或更新 `local-inference` 主题页，附带逐字引文并封存，把审阅卡片和 Obsidian 差异链接发给我。等我明确同意后再发布。
+2. **沉淀专题页或公司 `entity` 实体页（`1/2/3` 审稿再发布）**
+   > 基于我刚采集的财报电话会和 10-Q 资料，在 TransFolio 中起草或更新 `nvidia` 公司实体页。把下一次财报日期按 `YYYY-MM-DD` 格式填入 `stale_after`。附带逐字引文并封存，把审阅卡片发给我，等我明确同意后再发布。
 
-3. **加入反例或新证据后复核旧结论（`Dreaming`），或安全撤回**
+3. **新证据到来后做 `Dreaming` 漂移复核，或安全撤回**
    > 我刚导入了一篇新的复现研究。请用 TransFolio 对 `local-inference` 运行一次 Dreaming 复核，告诉我哪些旧结论或引文受影响，并生成修订卡片供我确认。
    >
    > *（需要撤回时）*：请为 `local-inference` 的上一次发布准备一个撤回提案，我核对后再回滚。
 
-4. **基于正式知识库提问（严格只读、带精确出处）**
-   > 检索我的 TransFolio 知识库回答：“4-bit 量化在哪些批大小条件下能保持准确率？”请严格依据已发布主题和原文引文作答，指出证据缺口，不要改动 Vault。
+4. **严格只读问答与自媒体 Unslop 素材提取**
+   > 只读检索我的 TransFolio 正式知识库，提取关于 4-bit 量化的关键实验数据、适用前提和带行号/时间戳的逐字原话，帮我整理成去 AI 味的创作素材（适合写 X 长推或小红书），不要改动 Vault。
 
-5. **自动追踪播客、YouTube 频道与研究主题**
-   > 用 TransFolio 订阅这个播客 / YouTube 频道（或 arXiv 研究主题 `agent distillation`），并列出最近还没采集的单集。
+5. **全库只读体检（`folio lint`）与夜间零 Token 追更**
+   > 对我的 Vault 跑一次 `folio lint`，检查有没有孤立页、悬空链、超过 `stale_after` 的过期页或索引超限。
    >
-   > *（零 Token 夜间自动采集）*：把这个订阅设为 `capture`，从 `2026-01-01` 开始回补，配置为仅在每天 `00:00–06:00` 接通电源时用本地 ASR 自动采集（保持自动 LLM 精读关闭）。
-   >
-   > *（可选限额自动精读）*：开启自动精读，限制每轮最多 2 篇、每天最多 5 篇、单篇最多 60,000 字；自动精读绝不自动发布到正式知识库。
-
-6. **开启本地语音转录（播客 / 无字幕视频，可选）**
-   > 帮我在 TransFolio 里配置本地语音转录（Apple Silicon 用 Qwen3-ASR，Intel / Linux 用 Whisper），或帮我接入一个 OpenAI 兼容语音转写接口（不要保存明文密钥）。
+   > *（零 Token 夜间回补）*：列出这个 YouTube 频道 / 播客最近 10 期（标出 Shorts），设为 `capture` 模式订阅，配置仅在每天 `00:00–06:00` 接通电源时用本地 ASR 自动采集（保持自动 LLM 精读关闭）。
 
 ### 支持的资料来源
 
-- **arXiv 论文**：自动获取元数据与全文，附精确行号。
-- **YouTube 视频与频道**：支持单条视频（`watch` / `youtu.be` / `live` / `shorts`，优先拉取人工字幕）；发频道或播放列表链接时会自动列出近期视频供选集或订阅。
+- **arXiv 论文**：自动获取元数据、作者/摘要与带精确行号的全文。
+- **YouTube 视频与频道**：支持单条视频（`watch` / `youtu.be` / `live` / `shorts`，优先人工字幕）；发频道或播放列表链接时展示 10 期发现卡并显式标注 Shorts，回复序号即可批量选集或订阅。
 - **播客与持续追更**：支持公开 RSS/Atom、Apple Podcasts 与**小宇宙（Xiaoyuzhou FM）**，统一追踪 YouTube 频道、播客与 arXiv 研究主题。
-- **网页文章与本地 PDF**：自动提取干净的 Markdown 正文；本地 PDF 与直链 PDF 按 `## Page N` 分页保存，方便逐行引用。
+- **网页文章、本地 PDF 与受限平台专属降级**：自动提取干净 Markdown 正文与 `## Page N` 分页 PDF；遇到微信公众号、X、B 站、登录墙或扫描 PDF 时给出平台专属的一步 `folio import` 降级指引（绝不保存明文登录凭证）。
 
 ---
 
-## 在 Obsidian 中浏览你的知识库
+## 浏览你的知识库（支持 Obsidian、Notion、Logseq 与任意 Markdown 工具）
 
-1. 打开 **Obsidian** → 选择「**打开文件夹作为仓库**」→ 选中你的 TransFolio Vault 文件夹。
+整理稿与正式知识页使用 OKF v0.3 兼容的 frontmatter，默认采用标准 Markdown 相对链接。你可以把 Markdown 导入 **Notion** 阅读。查看 YAML 元数据和精确证据锚点时，使用本地 Vault。
+
+1. 在 **Obsidian**、**Logseq** 或你常用的 Markdown 编辑器中打开 Vault 文件夹。
 2. 从 **`START_HERE.md`**（新手导览）或 **`wiki/_index.md`**（正式主题索引）开始浏览。
 
 | Vault 目录 | 用途 |
 | --- | --- |
-| `START_HERE.md` | Obsidian 内的欢迎指南与目录说明 |
-| `sources/` | 带行号与时间戳的原始证据快照 |
-| `library/` | 忠实于原文的阅读整理稿与校验报告 |
-| `reviews/` | 待审阅卡片、新旧差异对比与逐字引文核对表 |
-| `wiki/` | 经你批准发布的正式主题页与总索引 |
+| `START_HERE.md` | 欢迎指南与目录安全说明 |
+| `sources/` | 带行号、时间戳与辅助上下文的不可变原始证据快照 |
+| `library/` | 兼容 OKF 的 `skim` / `deep` 阅读整理稿与校验报告 |
+| `reviews/` | 隔离待审阅卡片、新旧差异对比与逐字引文核对表 |
+| `wiki/` | 经批准发布的正式页面（`synthesis`/`concept`/`entity`/`comparison`/`overview`）、热索引 `_index.md` 与时间线 `_log.md` |
 
-> **小提示**：不要在 Obsidian 里直接手动修改 `wiki/` 下的正式页面；如需调整内容，直接告诉 AI 助手修改并重新封存审阅卡片即可，确保每一条引文始终可追溯。
+> **小提示**：不要直接手动修改 `wiki/` 下的正式页面；如需调整内容，直接告诉 AI 助手修改并重新封存审阅卡片即可，确保每一条引文、索引与 Git 记录始终可追溯。
 
 ---
 
@@ -177,7 +193,7 @@ TransFolio 内置零依赖本地 stdio MCP 服务（`io.github.tonylt/transfolio
 | `reader` | `claude-desktop`、`cursor`、`windsurf` | 8 | `wiki_topics`、`wiki_search`、`wiki_show`、`wiki_read_evidence`、`wiki_sources`、`wiki_status`、`wiki_lint`、`wiki_capture`，以及只读 Resources 和 Prompts。其中只有 `wiki_capture` 会写入 Vault。 |
 | `full` | 直接运行 `folio mcp` | 25 | 采集、订阅、定时同步、整理稿校验、准备、审阅、提案、状态、体检与恢复 |
 
-运行以下命令生成可直接粘贴的客户端配置。等 TransFolio 发布到 PyPI 后，可追加 `--uvx`。
+运行以下命令生成可直接粘贴的客户端配置。等 TransFolio 发布到 PyPI 后，可追加 `--uvx`：
 
 ```bash
 folio mcp --print-config claude-desktop --human
@@ -225,8 +241,8 @@ folio asr configure --endpoint https://api.example.com/v1/audio/transcriptions -
 ```bash
 # 采集、导入与整理稿校验
 folio capture https://arxiv.org/abs/2505.17612
-folio capture https://www.youtube.com/watch?v=dQw4w9WgXcQ
-folio capture https://www.xiaoyuzhoufm.com/episode/<eid> --asr qwen3-asr
+folio capture 'https://www.youtube.com/watch?v=dQw4w9WgXcQ'
+folio capture 'https://www.xiaoyuzhoufm.com/episode/EPISODE_ID' --asr qwen3-asr # Replace EPISODE_ID
 folio capture /path/to/local-paper.pdf
 folio import /path/to/local-paper.pdf --kind paper
 folio sources --human
@@ -240,7 +256,7 @@ folio amend "$PROPOSAL_ID" --revision 1 library/revised.md --summary library/cha
 folio publish "$PROPOSAL_ID" --revision 2 --seal "$REVISION_2_SEAL"
 folio prepare local-inference --dream --source "$CHALLENGE_ID"
 
-# 只读查询与恢复
+# 只读查询、体检与恢复
 folio status --human
 folio topics --human
 folio search "量化 批大小" --limit 5 --human
@@ -250,9 +266,9 @@ folio revert "$PUBLISHED_COMMIT" --reason "恢复到修订前的结论"
 folio recover
 ```
 
-`folio lint` 只读检查已提交的 wiki 页面，找出链接问题、过期内容、相对日期、页面膨胀和索引超限，并给出修复建议。MCP 的 `reader` 和 `full` Profile 支持 `wiki_lint`，`bridge` 可通过 `folio lint` 执行相同检查。
+`folio lint` 只读检查已提交的 wiki 页面，找出链接问题、过期内容、相对日期、页面膨胀和索引超限（200 行 / 25 KB 热索引预算），并给出修复建议。MCP 的 `reader` 和 `full` Profile 支持 `wiki_lint`，`bridge` 可通过 `folio lint` 执行相同检查。
 
-`folio validate-digest` 和 `full` MCP profile 的 `wiki_validate_digest` 会读取整理稿 YAML frontmatter 中的 `depth`，缺省使用 `deep`。CLI 可用 `--depth skim`，MCP 参数可用 `"depth": "skim"`，校验 frontmatter、原文链接、摘要和导航。`deep` 会按来源类型执行完整校验。当前 MCP profile 未启用校验工具时，可用 `folio validate-digest`。
+`folio validate-digest` 和 `full` MCP profile 的 `wiki_validate_digest` 会读取整理稿 YAML frontmatter 中的 `depth`，缺省使用 `deep`。CLI 可用 `--depth skim`，MCP 参数可用 `"depth": "skim"`，校验 frontmatter、原文链接、摘要和导航；`deep` 会按来源类型执行完整校验。
 
 整理稿默认使用标准 Markdown 相对链接。偏好 Obsidian 双链时，在 Vault 的 `.knowledge-wiki/config.json` 中设置 `"link_style": "obsidian_wikilink"`。校验器兼容两种链接。可在 `.knowledge-wiki/glossary.json` 中提供拼写纠正和翻译时保留的术语，例如 `{"terms": {"Black well": "Blackwell"}, "whitelist": ["Blackwell"]}`。
 
@@ -293,7 +309,7 @@ folio feed digest-config --disable
 | `capture` | `<url-or-pdf> [--asr <auto\|none\|qwen3-asr\|whisper>] [--asr-endpoint <url>] [--lang <tag>] [--download-media] [--episode <hint>]` |
 | `import` | `<path> --kind <paper\|transcript\|article> [--title <title>] [--source-id <id>] [--url <url>] [--lang <tag>] [--public-safe]` |
 | `sources` / `evidence` | 列出已登记来源 / 分窗查看带行号的 `evidence.md`（`--start-line`、`--max-lines`） |
-| `episodes` | `<url> [--limit <n>]`（只读查看 YouTube 频道/播放列表或播客近期列表） |
+| `episodes` | `<url> [--limit <n>]`（只读查看 YouTube 频道/播放列表或播客近期列表，含 Shorts 与采集状态） |
 | `feed` | `add` / `policy` / `sync` / `digest-config` / `schedule {install,status,uninstall,print-config <systemd\|cron>}` / `list` / `check` / `remove` |
 | `asr` | `setup` / `configure` / `start` / `restart` / `status` / `watch` / `logs` / `stop` / `disable` |
 | `validate-digest` | `<source-id> <digest.md> [--version <version>] [--depth skim\|deep]` |
@@ -302,7 +318,7 @@ folio feed digest-config --disable
 | `review` / `proposals` | 查看审阅卡片（`--human`）/ 列出提案（`--status pending\|published\|rejected\|superseded\|all`） |
 | `publish` / `reject` / `revert` | 批准发布（`--revision <n> --seal <sha256>`）、拒绝或创建撤回提案 |
 | `recover` | 自动恢复中断的发布事务 |
-| `status` / `topics` / `search` / `show` | 严格只读的 Vault 总览与正式知识查询 |
+| `status` / `topics` / `search` / `show` / `lint` | 严格只读的 Vault 总览、正式知识查询与全库体检 |
 | `mcp` | 运行本地 stdio MCP 服务；`--profile bridge\|reader\|full`、`--print-config <client>`、`--uvx` |
 | `demo` | `[path] [--force] [--human]`（创建合成演示 Vault） |
 | `agent` | `[--tool auto\|codex\|claude] [--mcp-profile bridge\|reader\|full] [--dry-run] [-- <args>...]` |
@@ -313,7 +329,7 @@ folio feed digest-config --disable
 | --- | --- |
 | `VAULT_NOT_INITIALIZED` | 进入 Vault 目录运行、设置 `TRANSFOLIO_VAULT`、传入 `--vault <path>`，或让 AI 助手帮你初始化 Vault。 |
 | `GIT_AUTHOR_MISSING` | 让 AI 助手自动配置 Vault 提交作者信息（或重新运行 `./install.sh` 引导设置）。 |
-| `ADAPTER_UNSUPPORTED` / `FETCH_FAILED` | 查看 `stage` 和 `repair_hints`，核对链接或改用 `folio import` 导入本地文件。 |
+| `ADAPTER_UNSUPPORTED` / `FETCH_FAILED` | 查看 `stage`、`failure_category` 和 `repair_hints`，核对链接或改用 `folio import` 导入本地文件。 |
 | `ASR_UNAVAILABLE` / `ASR_FAILED` | 启动本地 ASR（`folio asr start`）或用相同 `--source-id` 导入已有转录文本。 |
 | `MISSING_SEGMENT` / `BROKEN_LINK` / `OVER_COMPRESSED` / `UNTRANSLATED_DIGEST` | 让 AI 助手按 `validation.json` / `repair_hints` 补齐缺失段落、拆分过粗时间块或完成翻译后重新校验。 |
 | `QUOTE_NOT_FOUND` | 从 `repair_hints.closest_lines` 回查原文精确措辞；证据消失时修订或撤下对应论断。 |
@@ -324,9 +340,9 @@ folio feed digest-config --disable
 </details>
 
 <details>
-<summary><strong>贡献者指南：离线测试与 Benchmark v1</strong></summary>
+<summary><strong>贡献者指南：233 项离线单测与 Benchmark v1</strong></summary>
 
-运行完整离线单元测试与不可变离线基准测试：
+运行完整离线单元测试（**233 个单测**，零外部 API 调用）与不可变离线基准测试（**6/6 项任务**）：
 
 ```bash
 PYTHONPATH=src python3 -m unittest discover -s tests -v
@@ -340,7 +356,7 @@ PYTHONPATH=src python3 benchmarks/v1/evaluate.py --mode submissions \
   --submissions /path/to/model-outputs --model-id qwen3.5-9b-4bit --out /tmp/scorecard.json
 ```
 
-格式详见 [tasks](benchmarks/v1/tasks/)、[reference](benchmarks/v1/reference/) 与 [验收手册](docs/acceptance-runbook.md)。
+格式详见 [tasks](benchmarks/v1/tasks/)、[reference](benchmarks/v1/reference/)、[CONTRIBUTING.md](./CONTRIBUTING.md) 与[验收手册](docs/acceptance-runbook.md)。
 
 </details>
 
@@ -348,11 +364,11 @@ PYTHONPATH=src python3 benchmarks/v1/evaluate.py --mode submissions \
 
 ## 诚实边界与已知限制
 
-`seal` 确定性核验已列引文的原文匹配、来源版本与行号/时间戳锚点；论断推论是否成立、适用条件是否完整仍由人工在审稿单中把关。Vault 文件与本地托管 ASR 默认全部留在本地；仅当你主动连接外部云端模型宿主（如 Codex / Claude）或远端兼容 ASR 接口时，对应文本或音频才会发往你指定的服务。核心使用 POSIX `fcntl` 文件锁（包括 Windows 上的 WSL）；内置调度器优先支持 macOS，而 `feed sync` CLI 可跨平台运行。正式 `wiki/` 内容使用确定性关键词检索，不采用不透明的向量嵌入。参见 [Benchmark v1 报告](docs/benchmark-v1-report.md)、[适配器开发指南](docs/writing-an-adapter.md) 和[演示录制指南](docs/demo-recording-guide.md)。
+`seal` 确定性核验已列引文的原文匹配、来源版本与行号/时间戳锚点；论断推论是否成立、适用条件是否完整仍由人工在审稿单中把关。Vault 文件与本地托管 ASR 默认全部留在本地；仅当你主动连接外部云端模型宿主（如 Codex / Claude）或远端兼容 ASR 接口时，对应文本或音频才会发往你指定的服务。核心使用 POSIX `fcntl` 文件锁（包括 Windows 上的 WSL）；内置调度器优先支持 macOS，而 `feed sync` CLI 可跨平台运行。正式 `wiki/` 内容使用支持中文无空格分词的确定性关键词检索，不采用不透明的向量嵌入。参见 [Benchmark v1 报告](docs/benchmark-v1-report.md)、[适配器开发指南](docs/writing-an-adapter.md) 和[演示录制指南](docs/demo-recording-guide.md)。
 
 ## 开源许可
 
-本项目以 [Apache License 2.0](./LICENSE) 开源发布。核心可信引擎（引文硬校验 `seal`、Dreaming 演化检测、Git 原子发布/撤回、本地 MCP 与离线 Benchmark）永久保持开源。
+本项目以 [Apache License 2.0](./LICENSE) 开源发布。核心可信引擎（引文硬校验 `seal`、Dreaming 演化检测、`folio lint`、Git 原子发布/撤回、本地 MCP 与离线 Benchmark）永久保持开源。
 
 ---
 

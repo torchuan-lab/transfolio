@@ -7,11 +7,13 @@ English | [中文](./README.zh-CN.md)
 [![CI](https://github.com/tonylt/transfolio/actions/workflows/ci.yml/badge.svg)](https://github.com/tonylt/transfolio/actions/workflows/ci.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](https://www.python.org/downloads/)
-[![Website](https://img.shields.io/badge/Website-transfolio-blue)](https://tonylt.github.io/transfolio/)
+[![233 offline tests and 6/6 benchmark tasks](https://img.shields.io/badge/tests-233%20offline%20%2B%206%2F6%20benchmark-brightgreen)](#advanced--developer-reference)
+[![OKF v0.3 compatible](https://img.shields.io/badge/OKF-v0.3%20Compatible-blueviolet)](#browse-your-vault-obsidian-notion-logseq-or-any-markdown-editor)
+[![TransFolio website](https://img.shields.io/badge/Website-transfolio-blue)](https://tonylt.github.io/transfolio/)
 
-> **A local-first, citation-verified personal research wiki for your Obsidian Vault** — turn papers, videos, podcasts, web articles, and PDFs into trustworthy notes that never hallucinate quotes.
+> **A local-first, note-app-agnostic LLM Wiki engine. Turn papers, podcasts, earnings calls, videos, and PDFs into a zero-lock-in research wiki with verifiable quotes.**
 
-Just paste a link or PDF to your AI Agent (**Codex**, **Claude Code**, **OpenCode**, **Pi**, etc.). TransFolio saves the original material locally with exact line numbers and timestamps, lets your Agent draft reading notes and wiki pages, and checks every single quote word-for-word before anything is published to your Obsidian Vault.
+TransFolio keeps your Vault in plain Markdown + Git and uses **Open Knowledge Format (OKF v0.3)**-compatible metadata for digests and wiki pages. Read the files in **Obsidian**, **Logseq**, or any Markdown editor, or import the Markdown into **Notion**. Give your AI agent a link, a PDF, or just a paper or podcast title. TransFolio captures evidence locally with line or timestamp anchors, and your agent drafts a digest in your preferred language. `seal` checks each listed quote word-for-word before you review and approve publication.
 
 <p align="center">
   <img src="docs/assets/transfolio-demo.gif" alt="TransFolio four-act terminal demo: demo Vault, deterministic hallucination blocking (QUOTE_NOT_FOUND), Dreaming drift review, and read-only Q&A" width="860" />
@@ -24,36 +26,53 @@ Just paste a link or PDF to your AI Agent (**Codex**, **Claude Code**, **OpenCod
 
 ## Why TransFolio?
 
-- **Local-First Storage & Yours Forever** — Every original source, reading note, review draft, and published wiki page is stored as plain Markdown files inside your local Obsidian Vault. No cloud lock-in, no hidden database.
-- **Verbatim Citation Gate (`seal`)** — Before any note can be published, TransFolio's local verification engine checks every cited excerpt verbatim against the exact original text and anchors it to line numbers or audio timestamps. Altered or fabricated quotes are automatically blocked, while human review verifies conclusions and scope.
-- **Knowledge That Evolves Safely (`Dreaming`)** — When a new paper or podcast challenges an older conclusion, TransFolio checks what changed or broke and prepares a side-by-side update card instead of silently overwriting your notes.
-- **You Stay in Control** — Drafts wait in a review inbox until you approve them. Every published change is recorded safely with full undo history, and asking questions about your wiki is strictly read-only.
+- **Zero Lock-In & OKF v0.3 Compatible** — Your Vault holds captured evidence, digests, review cards, and published pages. Digests and published pages use OKF v0.3-compatible frontmatter and standard relative links by default, with optional Obsidian `[[wikilinks]]`.
+- **Deterministic Verbatim Citation Gate (`seal`)** — Before any wiki page can be published, a pure Python standard-library verifier checks every quoted excerpt verbatim against exact source line numbers or audio timestamps. Even a one-digit hallucination (`98.4%` → `99.4%`) is blocked (`QUOTE_NOT_FOUND`) with `closest_lines` repair hints.
+- **Evidence Drift & Wiki Health (`Dreaming` + `folio lint`)** — `Dreaming` flags shifted or broken citations for review. When new evidence changes a conclusion, you can review a draft that dates and preserves the superseded claim. Read-only `folio lint` flags orphan pages, broken links, expired `stale_after` dates, and oversized indexes.
+- **Unslop, Cross-Language & Skim-to-Deep Digests** — Preserves original-language primary evidence while automatically translating digests into your preferred language. Supports 5Cs/QALMRI paper reading, 3–5 minute podcast chunking with glossary entity correction, `skim` vs. `deep` depth switching, and targeted section rewrites.
+- **Human-Gated Publishing & Strictly Read-Only Q&A** — Review cards offer `1/2/3` to approve, request changes, or reject a draft. Publishing creates an atomic Git commit. `folio revert` prepares a rollback for your review, and Q&A over published pages is strictly read-only.
 
 <details>
-<summary><strong>How TransFolio Compares (vs. Cloud Notebooks, Vector RAG &amp; Obsidian Plugins)</strong></summary>
+<summary><strong>How TransFolio Compares (vs. Cloud Notebooks, Vector RAG &amp; Note-App AI Plugins)</strong></summary>
 
-| Capability | TransFolio | Cloud AI Notebooks (e.g. NotebookLM) | Vector-DB RAG | Obsidian AI Plugins |
+| Capability | TransFolio | Cloud AI Notebooks (e.g. NotebookLM) | Vector-DB RAG | Note-App AI Plugins |
 |---|---|---|---|---|
-| Local-first / File-as-System | Markdown, JSON and Git in your Vault | Hosted workspace | Depends on deployment | Usually Vault-local |
-| Deterministic Verbatim Citation Gate (`seal`) | Exact excerpt gate before review | Source-grounded answers, no local publish gate | Retrieval similarity | Plugin-dependent |
-| Evidence Drift Detection (`Dreaming`) | Auditable drift proposals | Notebook/source refresh dependent | Re-indexing dependent | Plugin-dependent |
-| Human-Gated Git Publish & Revert | Explicit approval, atomic Git history | Platform workflow | Application-dependent | Plugin-dependent |
-| Agent Ergonomics (`CLI + Skills` + Thin Profiled MCP) | First-class CLI, Skills, profiled MCP | Web workspace | Custom integration | Plugin-dependent |
+| Local-first & Note-App Agnostic | Plain Markdown and Git, with OKF v0.3-compatible pages | Hosted cloud workspace | Deployment-dependent | Locked to one note app |
+| Deterministic Verbatim Citation Gate (`seal`) | Exact line/timestamp excerpt gate before review | Source-grounded answers, no local publish gate | Retrieval similarity only | Plugin-dependent |
+| Evidence Drift & Wiki Health (`Dreaming` + `lint`) | Auditable drift diffs, `stale_after`, read-only `lint` | Manual source refresh | Re-indexing only | Plugin-dependent |
+| Human-Gated Git Publish & Revert | Isolated review inbox, `1/2/3` approval, atomic Git history | Platform workflow | Application-dependent | Plugin-dependent |
+| Agent Ergonomics (`CLI + Skills` + Profiled MCP) | Unified `folio` CLI, 3 Skills, 3-profile stdio MCP | Web workspace | Custom integration | App-bound UI |
 
 </details>
 
 ---
 
+## Who It's For: 3 Core Workflows
+
+### 1. AI & Technical Researchers — *Compare Papers and Talks with Verifiable Citations*
+- **Capture & Read**: Drop arXiv papers, YouTube talks, or local PDFs. Start with a 3-minute `skim` (Keshav 5Cs) to filter signal from noise, then upgrade to `deep` (QALMRI + experimental conditions, exact numbers, limitations, and line anchors).
+- **Compile & Evolve**: Synthesize multiple sources into `synthesis` or `concept` pages and verify the quotes with `seal`. When a replication study narrows a claim, review the original and proposed wording side by side before publishing the revision to Git.
+
+### 2. U.S. Equity & Tech Investors (e.g. NVIDIA, Tesla) — *Track Earnings & Guidance Across Quarters*
+- **Trace Every Figure**: Capture quarterly earnings calls and 10-K/10-Q PDFs locally. Digests separate **Prepared Remarks** from **Analyst Q&A**, preserve GAAP/Non-GAAP and YoY/QoQ qualifiers, and use `.knowledge-wiki/glossary.json` to correct names such as `Blackwell`, `FSD`, and `Megapack`.
+- **Auditable Entity Pages**: Maintain dated `entity` pages with `stale_after` set to the next earnings season. Use `Dreaming` to compare new results and guidance with earlier commitments. Date superseded figures to keep the history traceable.
+
+### 3. Tech Creators & Heavy Podcast Listeners — *Cross-Language Tracking & Unslop Verified Drafts*
+- **Effortless Discovery & Overnight Sync**: Ask your Agent to find a podcast or paper by title (no URL needed), pick episodes from a 10-episode discovery card with **Shorts** clearly tagged, and schedule zero-token overnight backfill using local Apple Silicon **Qwen3-ASR** or **Whisper**.
+- **Verifiable Material for Writing**: Keep the original-language evidence and read **Unslop** digests in your preferred language. Query your published wiki in strictly read-only mode to pull verbatim quotes and data points with line or timestamp citations for X threads, newsletters, Xiaohongshu, or Zhihu.
+
+---
+
 ## 1-Minute Setup with Your AI Agent (Recommended)
 
-Works on **macOS, Linux, and Windows (WSL)** with **Python 3.11+** (Obsidian is optional and recommended for reading). You do **not** need to know terminal or Git commands.
+Works on **macOS, Linux, and Windows (WSL)** with **Python 3.11+**. You do **not** need to know terminal or Git commands.
 
-Open **Codex**, **Claude Code**, **OpenCode**, or **Pi**, and paste this prompt directly:
+Open **Claude Code**, **Codex**, **OpenCode**, or **Pi**, and paste this prompt directly:
 
 > Please help me install and set up TransFolio (`https://github.com/tonylt/transfolio.git`) on this computer:
 > 1. Download the repository to a clean local folder and run `./install.sh` (automatically installing the `folio` command, Agent Skills, local MCP server, and initializing a personal TransFolio Vault — handle any local prerequisites automatically without asking me to run Git commands).
 > 2. Run `folio doctor --human` to confirm everything is healthy.
-> 3. Tell me the exact Vault folder path I can open in Obsidian, and ask if I'd like to create a 30-second sample demo Vault first.
+> 3. Tell me the exact Vault folder path I can open in Obsidian (or my Markdown editor), and ask if I'd like to create a 30-second sample demo Vault first.
 
 <details>
 <summary><strong>Manual Terminal Installation (Optional — for developers / advanced users)</strong></summary>
@@ -67,7 +86,7 @@ git clone https://github.com/tonylt/transfolio.git && cd transfolio
 
 For releases available on PyPI, install the CLI with `pipx install transfolio` or run it on demand with `uvx --from transfolio folio`.
 
-To install the CLI now, run `pipx install .` from your repository checkout. With GitHub SSH access to the repository, you can also install directly.
+To install the CLI now, run `pipx install .` from your repository checkout. With GitHub SSH access to the repository, you can also install directly:
 
 ```bash
 pipx install 'git+ssh://git@github.com/tonylt/transfolio.git'
@@ -77,11 +96,11 @@ Use `./install.sh` above for automatic Vault, Agent Skills, and MCP setup.
 
 Useful maintenance commands:
 - `folio doctor --human` — offline, read-only health check (Python, Obsidian, active Vault ASR config, Skills, MCP clients).
-- `folio update --human` (or `folio update --check --human`) — check for or apply updates to a Git checkout or a package installed from PyPI. The command preserves Vaults and `.venv-asr`.
+- `folio update --human` (or `folio update --check --human`) — check for or apply updates to a Git checkout or a package installed from PyPI while preserving Vaults and `.venv-asr`.
 - `folio agent` — one-click launch of Codex or Claude Code with local MCP and your Vault pre-mounted.
 - `./install.sh --uninstall` — removes managed launchers, skill symlinks, and MCP registration while preserving Vaults and notes.
 
-After updating an older source checkout, rerun `./install.sh` if `folio` is missing. Once `folio` is ready, source setup and updates remove the `wiki` and `transfolio` launchers managed by that checkout. Switch any scripts or MCP configurations that use the old launchers to `folio`. Generate a new MCP configuration with `folio mcp --print-config <client>`.
+After updating an older source checkout, rerun `./install.sh` if `folio` is missing. Once `folio` is ready, source setup and updates remove the legacy `wiki` and `transfolio` launchers managed by that checkout. Generate an updated MCP configuration with `folio mcp --print-config <client>`.
 
 </details>
 
@@ -89,64 +108,61 @@ After updating an older source checkout, rerun `./install.sh` if `folio` is miss
 
 ## How to Use TransFolio in Your AI Agent
 
-TransFolio is designed to be used **by talking naturally to your AI Agent** (Codex, Claude Code, OpenCode, or Pi — or launch directly via `folio agent`). Behind the scenes, the bundled Skills ([capture](skills/capture/SKILL.md), [digest](skills/digest/SKILL.md), [llm-wiki](skills/llm-wiki/SKILL.md)), local MCP server, and CLI handle fetching, verification, and Vault updates automatically.
+Talk naturally to **Claude Code, Codex, OpenCode, or Pi** (or launch directly via `folio agent`). Behind the scenes, the bundled Skills ([capture](skills/capture/SKILL.md), [digest](skills/digest/SKILL.md), [llm-wiki](skills/llm-wiki/SKILL.md)), local stdio MCP server, and `folio` CLI coordinate fetching, validation, sealing, and Vault updates automatically.
 
 ### Everyday Prompts You Can Copy & Paste
 
-1. **Collect & Read a Source (Paper, Video, Podcast, Web Article, or PDF)**
-   > Use TransFolio to capture `https://arxiv.org/abs/2505.17612`, write a faithful reading digest linked back to the original evidence, validate it, and summarize the key takeaways for me.
+1. **Find, Capture & Skim/Deep-Read Any Source (Even Without a URL)**
+   > Find the latest episode of *Dwarkesh Podcast* (or capture `https://arxiv.org/abs/2505.17612`), confirm the URL with me first, then capture it and give me a `skim` digest in my preferred language so I can decide whether to upgrade it to `deep`.
 
-2. **Turn Sources into a Verified Wiki Topic (Review Before Publish)**
-   > Draft or update the `local-inference` wiki topic using my newly captured sources, seal it with verbatim quotes, and show me the Review Card and Obsidian diff link. Wait for my explicit approval before publishing.
+2. **Compile a Verified Topic or Company Entity Page (Review with `1/2/3`)**
+   > Draft or update the `nvidia` entity page using my latest earnings call and 10-Q sources. Set `stale_after` to the next earnings date in `YYYY-MM-DD` format. Seal the page with verbatim quotes and show me the Review Card. Wait for my approval before publishing.
 
-3. **Recheck & Evolve Notes When New Evidence Arrives (`Dreaming`) — or Undo**
-   > I just added a new replication study. Run a TransFolio Dreaming check on `local-inference`, show me which conclusions changed or drifted, and prepare a revision card for my review.
+3. **Evolve Notes When New Evidence Arrives (`Dreaming`) — or Undo**
+   > I just added a new replication study. Run a TransFolio Dreaming check on `local-inference`, show me which conclusions or anchors drifted, and prepare a revision card for my review.
    >
    > *(To undo a published update)*: Prepare a revert proposal for the last update to `local-inference` so I can review and roll it back safely.
 
-4. **Ask Questions Grounded Strictly in Your Published Wiki (Read-Only Q&A)**
-   > Search my TransFolio wiki and answer: "Under what batch sizes does 4-bit quantization hold accuracy?" Cite the published notes and exact quotes, tell me any gaps, and do not modify the Vault.
+4. **Read-Only Q&A & Unslop Creator Material Extraction**
+   > Search my published TransFolio wiki (read-only) and pull the key verified metrics, caveats, and verbatim quotes with line/timestamp anchors on 4-bit quantization so I can write a concise X thread without any AI fluff.
 
-5. **Follow YouTube Channels, Podcasts & Research Topics Automatically**
-   > Subscribe to this podcast/YouTube channel (or arXiv topic `agent distillation`) in TransFolio and show me recent uncaptured episodes.
+5. **Audit Wiki Health (`folio lint`) & Follow Channels Overnight**
+   > Run `folio lint` on my Vault to check for orphan pages, broken links, expired `stale_after` pages, or index bloat.
    >
-   > *(Zero-token overnight sync)*: Set this subscription to `capture`, backfill since `2026-01-01`, and schedule it to run only during `00:00–06:00` on AC power using local ASR only (keep automatic LLM digesting disabled).
-   >
-   > *(Optional cost-capped auto-digest)*: Enable automatic digest with at most 2 digests per run, 5 per day, and 60,000 characters per source; never auto-publish to my formal wiki.
-
-6. **Transcribe Podcasts or Videos Locally (Optional ASR)**
-   > Set up local speech transcription in TransFolio for me (Qwen3-ASR on Apple Silicon, or Whisper on Intel/Linux) — or connect my OpenAI-compatible transcription endpoint without saving plaintext API keys.
+   > *(Zero-token overnight sync)*: Show the latest 10 episodes of this YouTube channel / podcast (flagging Shorts), subscribe in `capture` mode, and schedule overnight `00:00–06:00` AC-only local ASR backfill without enabling auto-digest.
 
 ### Supported Sources
 
-- **arXiv papers** — full metadata + full-text extraction with line numbers.
-- **YouTube videos & channels** — single videos (`watch`, `youtu.be`, `live`, `shorts`) with manual captions preferred; channel/playlist URLs list recent episodes and ask which to capture or follow.
+- **arXiv papers** — full metadata, authors/abstracts, and line-numbered full-text extraction.
+- **YouTube videos & channels** — single videos (`watch`, `youtu.be`, `live`, `shorts`) with manual captions preferred; channel/playlist URLs render a 10-episode discovery card with Shorts tagged so you pick only what matters.
 - **Podcasts & recurring feeds** — public RSS/Atom feeds, Apple Podcasts, and Xiaoyuzhou FM (小宇宙), with unified subscription tracking for YouTube, podcasts, and arXiv topics.
-- **Web articles & local PDFs** — clean Markdown extraction for web pages and page-anchored (`## Page N`) extraction for local or direct web PDFs.
+- **Web articles, local PDFs & restricted-platform fallback** — clean Markdown extraction for web pages, page-anchored (`## Page N`) PDF extraction, and platform-specific `folio import` fallback guidance for paywalled pages, WeChat, X, Bilibili, or scanned PDFs (never storing plaintext credentials).
 
 ---
 
-## Browse Your Vault in Obsidian
+## Browse Your Vault (Obsidian, Notion, Logseq, or Any Markdown Editor)
 
-1. Open **Obsidian** → **Open folder as vault** → select your TransFolio Vault folder.
-2. Open **`START_HERE.md`** for a quick folder map or **`wiki/_index.md`** to browse published topics.
+Digests and published wiki pages use OKF v0.3-compatible frontmatter and standard Markdown relative links by default. Import the Markdown into **Notion** for reading. Use the local Vault for YAML metadata and precise evidence anchors.
 
-| Vault Folder | What Lives Here |
+1. Open your Vault folder in **Obsidian**, **Logseq**, or your preferred Markdown editor.
+2. Start at **`START_HERE.md`** for the folder map or **`wiki/_index.md`** to browse published topics.
+
+| Vault Path | Role |
 | --- | --- |
-| `START_HERE.md` | Welcome guide and quick safety tips inside Obsidian |
-| `sources/` | Original captured evidence with line numbers & timestamps |
-| `library/` | Faithful reading digests and validation reports |
-| `reviews/` | Pending review cards, side-by-side diffs, and verified quote tables |
-| `wiki/` | Your approved, published wiki pages and `_index.md` |
+| `START_HERE.md` | Welcome guide and safety quick-reference |
+| `sources/` | Immutable captured evidence with line numbers, timestamps & metadata |
+| `library/` | OKF-compatible `skim` / `deep` reading digests and validation reports |
+| `reviews/` | Isolated pending review cards, side-by-side diffs, and verified quote tables |
+| `wiki/` | Approved published pages (`synthesis`, `concept`, `entity`, `comparison`, `overview`), hot index `_index.md`, and timeline `_log.md` |
 
-> **Tip:** Avoid editing files inside `wiki/` directly in Obsidian — ask your AI Agent to revise and re-seal a proposal instead so every quote stays verified and traceable.
+> **Tip:** Avoid editing files inside `wiki/` directly — ask your AI Agent to revise and re-seal a proposal instead so every quote, index entry, and Git commit stays verified and traceable.
 
 ---
 
 ## Advanced & Developer Reference
 
 <details>
-<summary><strong>30-Second Local Demo & Human-Readable CLI (<code>--human</code>)</strong></summary>
+<summary><strong>30-Second Local Demo &amp; Human-Readable CLI (<code>--human</code>)</strong></summary>
 
 Try TransFolio completely offline in 30 seconds — creates synthetic sources, a validated digest, a published topic, and a pending Dreaming proposal:
 
@@ -169,7 +185,7 @@ python3 scripts/run_demo_walkthrough.py --fast
 </details>
 
 <details>
-<summary><strong>MCP Clients & Profiles (Claude Desktop, Cursor, Windsurf, Codex, Claude Code)</strong></summary>
+<summary><strong>MCP Clients &amp; Profiles (Claude Desktop, Cursor, Windsurf, Codex, Claude Code)</strong></summary>
 
 TransFolio's zero-dependency local MCP stdio server (`io.github.tonylt/transfolio`) exposes profiled toolsets plus read-only Resources and Prompts:
 
@@ -179,7 +195,7 @@ TransFolio's zero-dependency local MCP stdio server (`io.github.tonylt/transfoli
 | `reader` | `claude-desktop`, `cursor`, `windsurf` | 8 | `wiki_topics`, `wiki_search`, `wiki_show`, `wiki_read_evidence`, `wiki_sources`, `wiki_status`, `wiki_lint`, and `wiki_capture`, plus read-only Resources and Prompts. Of these tools, only `wiki_capture` writes to the Vault. |
 | `full` | Direct `folio mcp` | 25 | Capture, feeds, schedule, digest validation, prepare, review, proposals, status, lint, and recovery |
 
-To generate ready-to-paste client configs, run the commands below. Add `--uvx` only once TransFolio is available on PyPI.
+To generate ready-to-paste client configs, run the commands below. Add `--uvx` once TransFolio is published on PyPI:
 
 ```bash
 folio mcp --print-config claude-desktop --human
@@ -194,7 +210,7 @@ During `./install.sh`, detected Codex and Claude Code installations are automati
 </details>
 
 <details>
-<summary><strong>Local & Cloud ASR Configuration</strong></summary>
+<summary><strong>Local &amp; Cloud ASR Configuration</strong></summary>
 
 Three ways to transcribe podcasts or videos without publisher captions:
 
@@ -227,8 +243,8 @@ All commands below auto-detect your active Vault (from current/parent Vault dire
 ```bash
 # Capture, import & validate digest
 folio capture https://arxiv.org/abs/2505.17612
-folio capture https://www.youtube.com/watch?v=dQw4w9WgXcQ
-folio capture https://www.xiaoyuzhoufm.com/episode/<eid> --asr qwen3-asr
+folio capture 'https://www.youtube.com/watch?v=dQw4w9WgXcQ'
+folio capture 'https://www.xiaoyuzhoufm.com/episode/EPISODE_ID' --asr qwen3-asr # Replace EPISODE_ID
 folio capture /path/to/local-paper.pdf
 folio import /path/to/local-paper.pdf --kind paper
 folio sources --human
@@ -242,7 +258,7 @@ folio amend "$PROPOSAL_ID" --revision 1 library/revised.md --summary library/cha
 folio publish "$PROPOSAL_ID" --revision 2 --seal "$REVISION_2_SEAL"
 folio prepare local-inference --dream --source "$CHALLENGE_ID"
 
-# Read-only queries & recovery
+# Read-only queries, lint & recovery
 folio status --human
 folio topics --human
 folio search "quantization batch" --limit 5 --human
@@ -252,11 +268,11 @@ folio revert "$PUBLISHED_COMMIT" --reason "Revert to pre-revision conclusion"
 folio recover
 ```
 
-`folio lint` checks committed pages for link and freshness issues, relative dates, page bloat, and index size. It returns diagnostics with repair hints and leaves the Vault untouched. MCP clients can use `wiki_lint` with the `reader` or `full` profile and `folio lint` with `bridge`.
+`folio lint` checks committed pages for link and freshness issues, relative dates, page bloat, and index size (200-line / 25 KB hot-index budget). It returns diagnostics with repair hints and leaves the Vault untouched. MCP clients can use `wiki_lint` with the `reader` or `full` profile and `folio lint` with `bridge`.
 
-`folio validate-digest` and the full MCP profile's `wiki_validate_digest` read `depth` from the digest's YAML frontmatter and default to `deep`. Use `--depth skim` on the CLI or `"depth": "skim"` in MCP arguments to check the frontmatter, evidence link, summary, and navigation. Use `deep` for the source-specific checks. If the MCP profile omits the validation tool, run `folio validate-digest`.
+`folio validate-digest` and the full MCP profile's `wiki_validate_digest` read `depth` from the digest's YAML frontmatter and default to `deep`. Use `--depth skim` on the CLI or `"depth": "skim"` in MCP arguments to check frontmatter, evidence link, summary, and navigation. Use `deep` for full source-specific checks.
 
-Digests use relative Markdown links by default. To prefer Obsidian links, set `"link_style": "obsidian_wikilink"` in the Vault's `.knowledge-wiki/config.json`. Validation accepts both formats. An optional `.knowledge-wiki/glossary.json` can supply spelling corrections and terms to preserve during translation, for example `{"terms": {"Black well": "Blackwell"}, "whitelist": ["Blackwell"]}`.
+Digests use standard relative Markdown links by default. To prefer Obsidian links, set `"link_style": "obsidian_wikilink"` in the Vault's `.knowledge-wiki/config.json`. Validation accepts both formats. An optional `.knowledge-wiki/glossary.json` can supply spelling corrections and terms to preserve during translation, for example `{"terms": {"Black well": "Blackwell"}, "whitelist": ["Blackwell"]}`.
 
 #### Automated Feed Sync & Scheduling
 
@@ -295,7 +311,7 @@ Existing Vaults without a saved preference use the system language. Run `folio -
 | `capture` | `<url-or-pdf> [--asr <auto\|none\|qwen3-asr\|whisper>] [--asr-endpoint <url>] [--lang <tag>] [--download-media] [--episode <hint>]` |
 | `import` | `<path> --kind <paper\|transcript\|article> [--title <title>] [--source-id <id>] [--url <url>] [--lang <tag>] [--public-safe]` |
 | `sources` / `evidence` | List registered sources / read line-numbered `evidence.md` window (`--start-line`, `--max-lines`) |
-| `episodes` | `<url> [--limit <n>]` — list recent channel/playlist/podcast episodes with capture status |
+| `episodes` | `<url> [--limit <n>]` — list recent channel/playlist/podcast episodes with Shorts & capture status |
 | `feed` | `add` / `policy` / `sync` / `digest-config` / `schedule {install,status,uninstall,print-config <systemd\|cron>}` / `list` / `check` / `remove` |
 | `asr` | `setup` / `configure` / `start` / `restart` / `status` / `watch` / `logs` / `stop` / `disable` |
 | `validate-digest` | `<source-id> <digest.md> [--version <version>] [--depth skim\|deep]` |
@@ -304,7 +320,7 @@ Existing Vaults without a saved preference use the system language. Run `folio -
 | `review` / `proposals` | Inspect sealed `review_card` (`--human`) / list proposals (`--status pending\|published\|rejected\|superseded\|all`) |
 | `publish` / `reject` / `revert` | Approve (`--revision <n> --seal <sha256>`), reject, or prepare a revert proposal |
 | `recover` | Reconcile an interrupted publish transaction |
-| `status` / `topics` / `search` / `show` | Strictly read-only Vault overview and published knowledge queries |
+| `status` / `topics` / `search` / `show` / `lint` | Strictly read-only Vault overview, published knowledge queries, and health audit |
 | `mcp` | Run local stdio MCP server; `--profile bridge\|reader\|full`, `--print-config <client>`, `--uvx` |
 | `demo` | `[path] [--force] [--human]` — create a synthetic demo Vault |
 | `agent` | `[--tool auto\|codex\|claude] [--mcp-profile bridge\|reader\|full] [--dry-run] [-- <args>...]` |
@@ -315,7 +331,7 @@ Existing Vaults without a saved preference use the system language. Run `folio -
 | --- | --- |
 | `VAULT_NOT_INITIALIZED` | Run inside your Vault folder, set `TRANSFOLIO_VAULT`, pass `--vault <path>`, or ask your Agent to initialize the Vault. |
 | `GIT_AUTHOR_MISSING` | Ask your Agent to configure the Vault author identity (or re-run `./install.sh` to set it automatically). |
-| `ADAPTER_UNSUPPORTED` / `FETCH_FAILED` | Check `stage` and `repair_hints`, verify the URL, or fall back to `folio import`. |
+| `ADAPTER_UNSUPPORTED` / `FETCH_FAILED` | Check `stage`, `failure_category`, and `repair_hints`, verify the URL, or fall back to `folio import`. |
 | `ASR_UNAVAILABLE` / `ASR_FAILED` | Start local ASR (`folio asr start`) or import an existing transcript with the same `--source-id`. |
 | `MISSING_SEGMENT` / `BROKEN_LINK` / `OVER_COMPRESSED` / `UNTRANSLATED_DIGEST` | Ask your Agent to fix the flagged sections in `validation.json` / `repair_hints` and re-run `validate-digest`. |
 | `QUOTE_NOT_FOUND` | Check `repair_hints.closest_lines` for exact source wording; revise or drop unsupported claims. |
@@ -326,9 +342,9 @@ Existing Vaults without a saved preference use the system language. Run `folio -
 </details>
 
 <details>
-<summary><strong>For Contributors: Offline Tests &amp; Benchmark v1</strong></summary>
+<summary><strong>For Contributors: 233 Offline Tests &amp; Benchmark v1</strong></summary>
 
-Run the deterministic offline test suite and immutable Benchmark v1:
+Run the deterministic offline test suite (**233 unit tests**, zero external API calls) and immutable Benchmark v1 (**6/6 tasks**):
 
 ```bash
 PYTHONPATH=src python3 -m unittest discover -s tests -v
@@ -342,19 +358,19 @@ PYTHONPATH=src python3 benchmarks/v1/evaluate.py --mode submissions \
   --submissions /path/to/model-outputs --model-id qwen3.5-9b-4bit --out /tmp/scorecard.json
 ```
 
-See [tasks](benchmarks/v1/tasks/), [reference](benchmarks/v1/reference/), and the [acceptance runbook](docs/acceptance-runbook.md) for details.
+See [tasks](benchmarks/v1/tasks/), [reference](benchmarks/v1/reference/), [CONTRIBUTING.md](./CONTRIBUTING.md), and the [acceptance runbook](docs/acceptance-runbook.md) for details.
 
 </details>
 
 ## Honest Boundaries & Known Limitations
 
-`seal` deterministically checks listed quotes against exact source text, versions, and line/timestamp anchors; human reviewers remain responsible for judging inference quality, scope, and unquoted omissions. Vault files and local ASR stay on your machine by default, while external cloud LLM hosts (such as Codex or Claude) or user-configured remote ASR endpoints receive the text or audio you explicitly route to them. The core uses POSIX `fcntl` file locks (including WSL on Windows); the built-in scheduler is macOS-first, while `feed sync` remains available cross-platform. Search over formal `wiki/` content is deterministic keyword search rather than opaque vector embeddings. See the [Benchmark v1 report](docs/benchmark-v1-report.md), [adapter guide](docs/writing-an-adapter.md), and [demo recording guide](docs/demo-recording-guide.md).
+`seal` deterministically checks listed quotes against exact source text, versions, and line/timestamp anchors; human reviewers remain responsible for judging inference quality, scope, and unquoted omissions. Vault files and local ASR stay on your machine by default, while external cloud LLM hosts (such as Codex or Claude) or user-configured remote ASR endpoints receive the text or audio you explicitly route to them. The core uses POSIX `fcntl` file locks (including WSL on Windows); the built-in scheduler is macOS-first, while `feed sync` remains available cross-platform. Search over formal `wiki/` content is deterministic keyword & CJK-aware search rather than opaque vector embeddings. See the [Benchmark v1 report](docs/benchmark-v1-report.md), [adapter guide](docs/writing-an-adapter.md), and [demo recording guide](docs/demo-recording-guide.md).
 
 ---
 
 ## License
 
-Released under the [Apache License 2.0](./LICENSE). The core trust engine (`seal` verbatim verification, `Dreaming` drift detection, Git-atomic publish/revert, local MCP server, and Benchmark v1) will always remain open source.
+Released under the [Apache License 2.0](./LICENSE). The core trust engine (`seal` verbatim verification, `Dreaming` drift detection, `folio lint`, Git-atomic publish/revert, local MCP server, and Benchmark v1) will always remain open source.
 
 ---
 
