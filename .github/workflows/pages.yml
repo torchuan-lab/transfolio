@@ -3,7 +3,7 @@ name: Deploy GitHub Pages
 on:
   push:
     branches: [main]
-    paths: ["docs/index.html", ".github/workflows/pages.yml"]
+    paths: ["docs/index.html", "docs/assets/**", ".github/workflows/pages.yml"]
   workflow_dispatch:
 
 permissions:
@@ -28,6 +28,7 @@ jobs:
         run: |
           mkdir _site
           cp docs/index.html _site/index.html
+          cp -R docs/assets _site/assets
           touch _site/.nojekyll
       - uses: actions/upload-pages-artifact@v3
         with:

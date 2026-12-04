@@ -24,8 +24,8 @@ Just paste a link or PDF to your AI Agent (**Codex**, **Claude Code**, **OpenCod
 
 ## Why TransFolio?
 
-- **100% Local & Yours Forever** — Every original source, reading note, review draft, and published wiki page is stored as plain Markdown files inside your local Obsidian Vault. No cloud lock-in, no hidden database.
-- **Zero Hallucinated Quotes** — Before any note can be published, TransFolio's local verification engine checks every claim against the exact original text and anchors it to line numbers or audio timestamps. Altered or fabricated quotes are automatically blocked.
+- **Local-First Storage & Yours Forever** — Every original source, reading note, review draft, and published wiki page is stored as plain Markdown files inside your local Obsidian Vault. No cloud lock-in, no hidden database.
+- **Verbatim Citation Gate (`seal`)** — Before any note can be published, TransFolio's local verification engine checks every cited excerpt verbatim against the exact original text and anchors it to line numbers or audio timestamps. Altered or fabricated quotes are automatically blocked, while human review verifies conclusions and scope.
 - **Knowledge That Evolves Safely (`Dreaming`)** — When a new paper or podcast challenges an older conclusion, TransFolio checks what changed or broke and prepares a side-by-side update card instead of silently overwriting your notes.
 - **You Stay in Control** — Drafts wait in a review inbox until you approve them. Every published change is recorded safely with full undo history, and asking questions about your wiki is strictly read-only.
 
@@ -176,7 +176,7 @@ TransFolio's zero-dependency local MCP stdio server (`io.github.tonylt/transfoli
 | Profile | Default For | Measured Tool Footprint | Included Capabilities |
 | --- | --- | --- | --- |
 | `bridge` | `codex`, `claude-code`, `folio agent` | 6 tools (~1,317 tokens) | Host-network tools (`wiki_capture`, `wiki_list_episodes`, `wiki_feed_*`, `wiki_asr_status`) while Skills + CLI handle local Vault work |
-| `reader` | `claude-desktop`, `cursor`, `windsurf` | 7 tools (~1,109 tokens) | Read/capture tools (`wiki_topics`, `wiki_search`, `wiki_show`, `wiki_read_evidence`, `wiki_sources`, `wiki_status`, `wiki_capture`) + read-only Resources/Prompts |
+| `reader` | `claude-desktop`, `cursor`, `windsurf` | 7 tools (~1,109 tokens) | Read/capture tools (`wiki_topics`, `wiki_search`, `wiki_show`, `wiki_read_evidence`, `wiki_sources`, `wiki_status`, `wiki_capture`) + read-only Resources/Prompts (`wiki_capture` writes newly captured sources; all other tools and Resources are strictly read-only) |
 | `full` | Direct `folio mcp` | 24 tools (~3,953 tokens) | Full MCP tool surface (capture, feeds, schedule, digest validation, prepare, review, proposals, status, recover) |
 
 To generate ready-to-paste client configs, run the commands below. Add `--uvx` only once TransFolio is available on PyPI.
@@ -322,7 +322,7 @@ PYTHONPATH=src python3 -m unittest discover -s tests -v
 PYTHONPATH=src python3 benchmarks/v1/evaluate.py --mode reference
 ```
 
-[Benchmark v1](benchmarks/v1/manifest.json) verifies SHA-256 integrity of five public-safe synthetic fixtures and evaluates six deterministic tasks (digest coverage, verbatim sealing & fabricated quote blocking, Dreaming drift classification, read-only Q&A invariant, and revert). To evaluate model submissions:
+[Benchmark v1](benchmarks/v1/manifest.json) verifies SHA-256 integrity of five public-safe synthetic fixtures and evaluates six deterministic tasks (digest coverage, verbatim sealing & fabricated quote blocking, Dreaming boundary/drift/no-op checks, and read-only Q&A invariant; `revert` is verified in the offline unit test suite). To evaluate model submissions:
 
 ```bash
 PYTHONPATH=src python3 benchmarks/v1/evaluate.py --mode submissions \
@@ -335,7 +335,7 @@ See [tasks](benchmarks/v1/tasks/), [reference](benchmarks/v1/reference/), and th
 
 ## Honest Boundaries & Known Limitations
 
-The core uses POSIX `fcntl` file locks (including WSL on Windows); the built-in scheduler is macOS-first, while `feed sync` remains available cross-platform. Search over formal `wiki/` content is deterministic keyword search rather than opaque vector embeddings. See the [Benchmark v1 report](docs/benchmark-v1-report.md), [adapter guide](docs/writing-an-adapter.md), and [demo recording guide](docs/demo-recording-guide.md).
+`seal` deterministically checks listed quotes against exact source text, versions, and line/timestamp anchors; human reviewers remain responsible for judging inference quality, scope, and unquoted omissions. Vault files and local ASR stay on your machine by default, while external cloud LLM hosts (such as Codex or Claude) or user-configured remote ASR endpoints receive the text or audio you explicitly route to them. The core uses POSIX `fcntl` file locks (including WSL on Windows); the built-in scheduler is macOS-first, while `feed sync` remains available cross-platform. Search over formal `wiki/` content is deterministic keyword search rather than opaque vector embeddings. See the [Benchmark v1 report](docs/benchmark-v1-report.md), [adapter guide](docs/writing-an-adapter.md), and [demo recording guide](docs/demo-recording-guide.md).
 
 ---
 

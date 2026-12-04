@@ -22,8 +22,8 @@
 
 ## 核心亮点
 
-- **100% 本地隐私，文件永远属于你**：所有原始资料、整理稿、审阅卡片和正式主题页都是本地 Markdown 文件，直接用 Obsidian 打开浏览，无云端锁定，没有黑盒数据库。
-- **逐字核验引文，杜绝 AI 幻觉**：每条核心结论都必须绑定具体原文摘录，由本地确定性引擎核对并回填精确行号或播客时间戳；编造或篡改的引文会被直接拦截。
+- **本地优先存储，文件永远属于你**：所有原始资料、整理稿、审阅卡片和正式主题页默认都以本地 Markdown 文件保存在你的 Obsidian Vault，无云端锁定，没有黑盒数据库。
+- **逐字核验引文，拦截编造原话**：每条引用的原文摘录都会由本地确定性引擎逐字核对并回填精确行号或播客时间戳，编造或篡改的引文会被直接拦截；推论逻辑与适用条件则交由你在审稿单中把关。
 - **新资料驱动知识演化（`Dreaming`）**：当新论文或新播客挑战了旧结论时，自动比对哪条证据发生了变化，生成新旧对照的修订卡片，而不是悄悄覆盖你的旧笔记。
 - **人工确认再发布，随时可撤回**：待审草稿与正式知识库完全隔离，等你点头确认后才正式入库，并保留完整可撤回的历史记录；日常问答严格只读，绝不乱改笔记。
 
@@ -174,7 +174,7 @@ TransFolio 内置零依赖本地 stdio MCP 服务（`io.github.tonylt/transfolio
 | Profile | 默认适用客户端 | 实测工具占用 | 包含能力 |
 | --- | --- | --- | --- |
 | `bridge` | `codex`、`claude-code`、`folio agent` | 6 个工具（约 1,317 tokens） | 宿主机联网桥接工具（`wiki_capture`、`wiki_list_episodes`、`wiki_feed_*`、`wiki_asr_status`），本地 Vault 工作流交由 Skills + CLI 执行 |
-| `reader` | `claude-desktop`、`cursor`、`windsurf` | 7 个工具（约 1,109 tokens） | 只读检索与轻量采集工具（`wiki_topics`、`wiki_search`、`wiki_show`、`wiki_read_evidence`、`wiki_sources`、`wiki_status`、`wiki_capture`）+ 只读 Resources/Prompts |
+| `reader` | `claude-desktop`、`cursor`、`windsurf` | 7 个工具（约 1,109 tokens） | 检索与轻量采集工具（`wiki_topics`、`wiki_search`、`wiki_show`、`wiki_read_evidence`、`wiki_sources`、`wiki_status`、`wiki_capture`）+ 只读 Resources/Prompts（其中 `wiki_capture` 会写入新采集资料，其余工具与 Resources 严格只读） |
 | `full` | 直接运行 `folio mcp` | 24 个工具（约 3,953 tokens） | 全部 MCP 工具面（采集、订阅、定时同步、整理稿校验、准备/审阅/提案/状态/恢复） |
 
 运行以下命令生成可直接粘贴的客户端配置。等 TransFolio 发布到 PyPI 后，可追加 `--uvx`。
@@ -320,7 +320,7 @@ PYTHONPATH=src python3 -m unittest discover -s tests -v
 PYTHONPATH=src python3 benchmarks/v1/evaluate.py --mode reference
 ```
 
-[Benchmark v1](benchmarks/v1/manifest.json) 会校验五份公开安全合成 fixture 的 SHA-256 完整性并执行六个确定性任务（整理稿覆盖率、逐字封存与虚构引文拦截、Dreaming 漂移分类、只读问答与撤回）。评测模型输出：
+[Benchmark v1](benchmarks/v1/manifest.json) 会校验五份公开安全合成 fixture 的 SHA-256 完整性并执行六个确定性任务（整理稿覆盖率、逐字封存与虚构引文拦截、Dreaming 边界/漂移/无变更检测与只读问答不变量；撤回流程由离线单元测试覆盖）。评测模型输出：
 
 ```bash
 PYTHONPATH=src python3 benchmarks/v1/evaluate.py --mode submissions \
@@ -335,7 +335,7 @@ PYTHONPATH=src python3 benchmarks/v1/evaluate.py --mode submissions \
 
 ## 诚实边界与已知限制
 
-核心使用 POSIX `fcntl` 文件锁（包括 Windows 上的 WSL）；内置调度器优先支持 macOS，而 `feed sync` CLI 可跨平台运行。正式 `wiki/` 内容使用确定性关键词检索，不采用不透明的向量嵌入。参见 [Benchmark v1 报告](docs/benchmark-v1-report.md)、[适配器开发指南](docs/writing-an-adapter.md) 和[演示录制指南](docs/demo-recording-guide.md)。
+`seal` 确定性核验已列引文的原文匹配、来源版本与行号/时间戳锚点；论断推论是否成立、适用条件是否完整仍由人工在审稿单中把关。Vault 文件与本地托管 ASR 默认全部留在本地；仅当你主动连接外部云端模型宿主（如 Codex / Claude）或远端兼容 ASR 接口时，对应文本或音频才会发往你指定的服务。核心使用 POSIX `fcntl` 文件锁（包括 Windows 上的 WSL）；内置调度器优先支持 macOS，而 `feed sync` CLI 可跨平台运行。正式 `wiki/` 内容使用确定性关键词检索，不采用不透明的向量嵌入。参见 [Benchmark v1 报告](docs/benchmark-v1-report.md)、[适配器开发指南](docs/writing-an-adapter.md) 和[演示录制指南](docs/demo-recording-guide.md)。
 
 ## 开源许可
 

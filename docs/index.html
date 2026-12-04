@@ -634,10 +634,11 @@
       flex-direction: column;
       justify-content: center;
       align-items: center;
-      padding: 28px;
+      padding: 16px;
       text-align: center;
       position: relative;
       overflow: hidden;
+      gap: 12px;
     }
 
     .video-frame iframe, .video-frame video {
@@ -646,6 +647,46 @@
       width: 100%;
       height: 100%;
       border: 0;
+    }
+
+    .demo-gif {
+      display: block;
+      width: 100%;
+      height: auto;
+      border-radius: 4px;
+      border: 1px solid #2E2C28;
+    }
+
+    .demo-gif-caption {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      color: #ACA59A;
+      line-height: 1.5;
+    }
+
+    .wb-footnote {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      padding: 10px 16px;
+      background: var(--paper-subtle);
+      border-top: 1px solid var(--rule);
+      font-size: 12px;
+      color: var(--ink-secondary);
+    }
+
+    .wb-footnote a {
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      color: var(--seal);
+      font-weight: 600;
+      white-space: nowrap;
+    }
+
+    .wb-footnote a:hover {
+      text-decoration: underline;
     }
 
     .play-badge {
@@ -1038,7 +1079,7 @@
           </p>
 
           <div class="hero-cta-row">
-            <a href="#early-bird" class="btn btn-seal" data-i18n="hero_cta_primary">Reserve Desktop Pro — $49 Early Bird</a>
+            <a href="#demo" class="btn btn-seal" data-i18n="hero_cta_primary">Watch Live Demo &amp; Try Free →</a>
             <a id="hero-github" href="https://github.com/tonylt/transfolio" target="_blank" rel="noopener" class="btn btn-outline" data-i18n="hero_cta_secondary">Try Open-Source CLI Free →</a>
           </div>
           <p class="trust-note" data-i18n="hero_trust">
@@ -1051,7 +1092,7 @@
               <div class="metric-label" data-i18n="m1_label">Local Markdown & Git</div>
             </div>
             <div>
-              <div class="metric-val">131 / 131</div>
+              <div class="metric-val">174 / 174</div>
               <div class="metric-label" data-i18n="m2_label">Offline Stdlib Tests Passing</div>
             </div>
             <div>
@@ -1105,6 +1146,11 @@
               repair_hints.closest_lines → L09: "At batch size 32, 4-bit quantization retained 98.4 percent of baseline accuracy."<br/>
               Publish gate refused. Formal wiki/ and Git HEAD untouched.
             </div>
+          </div>
+
+          <div class="wb-footnote">
+            <span data-i18n="wb_scope_note">seal verifies listed quotes verbatim; reviewers check conclusions &amp; scope.</span>
+            <a href="#demo" data-i18n="wb_demo_link">Full 4-act CLI demo ↓</a>
           </div>
         </div>
       </div>
@@ -1192,12 +1238,10 @@
 
         <div class="demo-grid">
           <div class="video-frame" id="video-slot">
-            <div class="play-badge">▶</div>
-            <div style="font-weight:600; font-size:16px; margin-bottom:6px;" data-i18n="video_title">2-Minute Walkthrough Video</div>
-            <div style="font-size:13.5px; color:#ACA59A; max-width:360px;" data-i18n="video_sub">
-              Watch: local capture → 99.4% hallucination blocked by `folio seal` → Dreaming contradiction recheck → Git-atomic revert.
+            <img src="./assets/transfolio-demo.gif" alt="TransFolio 4-act CLI walkthrough: offline demo vault, QUOTE_NOT_FOUND quote gate, Dreaming drift review, and read-only Q&amp;A" class="demo-gif" loading="lazy" />
+            <div class="demo-gif-caption" data-i18n="video_caption">
+              Recorded offline from the real folio CLI — reproduce locally with folio demo --human or scripts/run_demo_walkthrough.py --fast.
             </div>
-            <a id="video-link-btn" href="#early-bird" class="btn btn-outline btn-sm" style="margin-top:16px; background:transparent; color:#EDEAE3; border-color:#565149;" data-i18n="video_cta">Get Notified When Desktop Demo Drops</a>
           </div>
 
           <div class="cli-box">
@@ -1438,36 +1482,36 @@
         nav_faq: "FAQ",
         hero_eyebrow: "Local-First · Verbatim Sealed · Obsidian & Git",
         hero_title: "Your Private, <em>Auditable</em> NotebookLM — on Obsidian & Git.",
-        hero_lead: "Turn arXiv papers, podcasts, YouTube videos, and private PDFs into a living local research wiki. Every claim is deterministically sealed against exact source lines—zero cloud lock-in, zero silent hallucinations.",
-        hero_cta_primary: "Reserve Desktop Pro — $49 Early Bird",
-        hero_cta_secondary: "Try Open-Source CLI Free →",
-        hero_trust: "One-time purchase includes 1 year of updates. Keep your version forever. 100% unconditional refund anytime before or within 30 days of delivery.",
+        hero_lead: "Turn arXiv papers, podcasts, YouTube videos, and local PDFs into a living Obsidian research wiki. Every cited excerpt is deterministically verified against exact source lines or timestamps before publish, while you review the reasoning and scope.",
+        hero_cta_primary: "Watch Live Demo & Try Free →",
+        hero_cta_secondary: "View Open-Source Repo on GitHub ↗",
+        hero_trust: "Apache-2.0 open-source core is free forever. Optional Desktop Pro is a one-time purchase with 1 year of updates and a 100% refund guarantee.",
         m1_label: "Local Markdown & Git",
         m2_label: "Offline Stdlib Tests Passing",
         m3_label: "Secrets Stored in Vault",
         wb_btn_bad: "1-Digit Hallucination",
         wb_btn_good: "Verified Quote",
         wb_candidate_label: "Agent Candidate Draft (reviews/r1)",
+        wb_scope_note: "seal verifies listed quotes verbatim; reviewers check conclusions & scope.",
+        wb_demo_link: "Full 4-act CLI demo ↓",
         inv_kicker: "Built on First Principles",
         inv_title: "Why Researchers Leave Cloud Notebooks",
         inv_sub: "Cloud AI tools optimize for quick chats, not long-term truth. TransFolio enforces deterministic verification and local ownership at every step.",
-        inv1_h: "Private Files Never Leave Your Mac",
-        inv1_p: "Unreleased papers, expert interview recordings, internal memos, and earnings drafts shouldn't be uploaded to third-party clouds. TransFolio runs managed Apple Silicon ASR (Qwen3-ASR / Whisper) locally and writes plain Markdown to your Obsidian Vault.",
-        inv2_h: "One-Digit Hallucinations Blocked Before Publish",
-        inv2_p: "When an LLM turns 98.4% into 99.4%, humans skim right past it. TransFolio's pure Python standard-library verifier checks every excerpt verbatim against line numbers and podcast timestamps—refusing to seal fabricated quotes.",
+        inv1_h: "Local-First Storage With Explicit Data Boundaries",
+        inv1_p: "Sources, reading digests, and Git history live as plain Markdown in your local Obsidian Vault, with optional local Apple Silicon ASR (Qwen3-ASR / Whisper). Text or audio only goes to external services if you explicitly connect a cloud LLM host (e.g., Codex / Claude) or remote ASR endpoint.",
+        inv2_h: "One-Digit Quote Edits Blocked Before Publish",
+        inv2_p: "For example, if a draft alters 98.4% to 99.4%, TransFolio's pure Python standard-library verifier checks every listed excerpt verbatim against source lines and timestamps—blocking misquoted text while leaving inference quality to human review.",
         inv3_h: "Living Wiki That Evolves With New Evidence",
         inv3_p: "When a new study narrows or contradicts your published notes, Dreaming detects shifted anchors and missing quotes, drafting an Obsidian review diff. Approve to commit atomically to Git—or revert in one command with full history.",
         pipe1: "arXiv, YouTube, Podcasts (RSS/Apple/Xiaoyuzhou), Web, PDF + Local ASR",
         pipe2: "SHA-256 versioned Markdown + validated reading manuscript",
-        pipe3: "Deterministic verbatim quote check blocks hallucinations",
+        pipe3: "Deterministic verbatim quote check blocks misquoted excerpts",
         pipe4: "Human diff approval → atomic Git publish or instant revert",
         pipe5: "Drift detection on new sources + strictly read-only Q&A",
         demo_kicker: "See It Run Locally",
-        demo_title: "2-Minute Walkthrough & Instant CLI Setup",
+        demo_title: "4-Act Terminal Demo & Instant CLI Setup",
         demo_sub: "Zero pre-installed Homebrew, Node, or Poppler binaries required. Try the open-source core today with Codex or Claude Code.",
-        video_title: "2-Minute Walkthrough Video",
-        video_sub: "Watch: local capture → 99.4% hallucination blocked by `folio seal` → Dreaming contradiction recheck → Git-atomic revert.",
-        video_cta: "Get Notified When Desktop Demo Drops",
+        video_caption: "Recorded offline from the real folio CLI — reproduce locally with folio demo --human or scripts/run_demo_walkthrough.py --fast.",
         cli_note: "Core engine, MCP server, Skills, and Benchmark v1 are Apache-2.0 open source forever.",
         price_kicker: "Transparent Open-Core Pricing",
         price_title: "Free Trust Engine. Pay Only for Zero-Setup UX & Team Scale.",
@@ -1479,7 +1523,7 @@
         t1_f2: "Verbatim citation sealing (`seal`) & Dreaming",
         t1_f3: "Git-atomic publish, revert & read-only Q&A",
         t1_f4: "Managed local Qwen3-ASR / Whisper & overnight sync",
-        t1_f5: "Offline Benchmark v1 (131 unit tests + 6 tasks)",
+        t1_f5: "Offline Benchmark v1 (174 unit tests + 6 tasks)",
         t1_cta: "Clone on GitHub →",
         t2_badge: "Early Bird · Limited Batch",
         t2_name: "Desktop Pro (macOS)",
@@ -1536,7 +1580,7 @@
         q3: "When does Desktop Pro ship, and how do refunds work?",
         a3: "Early Bird directly validates and funds our 6-week macOS Desktop v1 build immediately after the 14-day public validation window. If we miss the delivery window—or if you try it and don't love it—reply once for a 100% refund.",
         q4: "Can my research team run TransFolio completely offline / on-prem?",
-        a4: "Yes. The core engine has zero cloud dependencies, and local Apple Silicon MLX / Linux GPU endpoints keep audio, PDFs, and synthesis inside your intranet. Select \"Team / On-Prem Pilot\" above to book a 20-minute walkthrough.",
+        a4: "Yes. The core engine has zero cloud dependencies; when paired with local Apple Silicon MLX or intranet Linux GPU endpoints for ASR and LLM synthesis, audio, PDFs, and notes stay inside your intranet. Select \"Team / On-Prem Pilot\" above to book a 20-minute walkthrough.",
         tribute: "In memory of Chuan.",
       },
       zh: {
@@ -1547,36 +1591,36 @@
         nav_faq: "常见问题",
         hero_eyebrow: "本地优先 · 逐字封存 · Obsidian & Git",
         hero_title: "装在自己 Mac 上的<em>可审计版</em> NotebookLM。",
-        hero_lead: "把 arXiv 论文、播客（含小宇宙 / Apple Podcasts）、YouTube 视频和私有 PDF，沉淀成你本地 Obsidian 里的活知识库。数据不出硬盘，每条结论逐字核验原文行号与时间戳，杜绝 AI 编造引文。",
-        hero_cta_primary: "锁定 macOS 桌面端早鸟 — ¥199 买断",
-        hero_cta_secondary: "免费试用开源 CLI 版 →",
-        hero_trust: "买断含 1 年更新，到期永久保留已购版本。未按期交付或上手不满意，随时 100% 无条件全额退款。",
+        hero_lead: "把 arXiv 论文、播客（含小宇宙 / Apple Podcasts）、YouTube 视频和本地 PDF，沉淀成你 Obsidian 里的活知识库。每条引用的原文摘录均经确定性逐字核验并回填行号或时间戳，在发布前拦截改错原话，推论逻辑与适用条件则交由你在审稿单中把关。",
+        hero_cta_primary: "查看演示并免费试用 →",
+        hero_cta_secondary: "前往 GitHub 开源仓库 ↗",
+        hero_trust: "Apache-2.0 开源内核永久免费。可选 macOS 桌面端采用买断含 1 年更新，支持 100% 无条件退款承诺。",
         m1_label: "本地 Markdown & Git",
         m2_label: "纯标准库离线单测通过",
         m3_label: "Vault 零明文密钥落盘",
         wb_btn_bad: "模拟 1 位数字幻觉",
         wb_btn_good: "修正为真实原话",
         wb_candidate_label: "Agent 生成的候选主题页 (reviews/r1)",
+        wb_scope_note: "seal 逐字核验已列引文；推论与适用范围由人工在审稿单中把关。",
+        wb_demo_link: "观看完整四幕终端演示 ↓",
         inv_kicker: "第一性原理设计",
         inv_title: "为什么严肃研究者不敢把核心资料交给云端 Notebook",
         inv_sub: "云端 AI 工具为一次性聊天而建，而不是为长期可验证的知识复利。TransFolio 在每一步都设立了确定性硬门控。",
-        inv1_h: "敏感资料绝不上传云端",
-        inv1_p: "未发表论文、专家访谈录音、内部研报草稿绝不能上传第三方云端。TransFolio 在 Apple Silicon 本地托管 Qwen3-ASR / Whisper，所有原文、整理稿和主题页全部落在你自己的 Obsidian 文件夹。",
-        inv2_h: "AI 编错 1 位数字，发布前当场拦住",
-        inv2_p: "论文写的是 98.4%，大模型顺手改成 99.4%——人眼扫读极易漏掉。纯 Python 标准库引擎在发布前逐字回查行号与时间戳，虚构或改错原话立刻报 QUOTE_NOT_FOUND 拒绝封存。",
+        inv1_h: "本地优先存储，数据去向清晰可控",
+        inv1_p: "原始资料、整理稿与 Git 历史默认全部以纯 Markdown 保存在你本地 Obsidian 文件夹，并支持 Apple Silicon 本地托管 Qwen3-ASR / Whisper。仅当你主动连接外部云端模型宿主（如 Codex / Claude）或远端 ASR 接口时，对应文本或音频才会发往你指定的服务。",
+        inv2_h: "AI 改错 1 位数字，发布前当场拦住",
+        inv2_p: "例如论文写的是 98.4%，草稿顺手改成 99.4%——人眼扫读极易漏掉。纯 Python 标准库引擎在发布前逐字回查已列摘录的行号与时间戳，当场报 QUOTE_NOT_FOUND 拒绝封存；观点推论是否成立仍交由人工审稿把关。",
         inv3_h: "新证据一来，自动告诉你哪些旧结论站不住了",
         inv3_p: "加入反例新资料或原文变动时，Dreaming 自动检出引文漂移与冲突，生成新旧证据对照的 Obsidian 审稿单。批准才原子提交 Git，事后误判也能一键撤回并保留完整历史。",
         pipe1: "arXiv / YouTube / 播客(RSS·小宇宙) / 网页 / PDF + 本地 ASR",
         pipe2: "SHA-256 内容寻址原文 + 通过覆盖校验的整理稿",
-        pipe3: "确定性逐字引文校验，直接阻断 AI 幻觉",
+        pipe3: "确定性逐字引文校验，拦截篡改或虚构摘录",
         pipe4: "Obsidian 人工看 Diff 签发 → Git 原子发布或一键撤回",
         pipe5: "新证据触发 Dreaming 修订 + 新会话严格只读问答",
         demo_kicker: "实机本地运行",
-        demo_title: "2 分钟实操演示与开源 CLI 一键上手",
+        demo_title: "四幕终端演示与开源 CLI 一键上手",
         demo_sub: "不依赖预装 Homebrew、Node 或 Poppler。开发者现在就可以搭配 Codex / Claude Code 免费跑通完整闭环。",
-        video_title: "2 分钟实操演示视频",
-        video_sub: "实拍：本地采集 → 99.4% 幻觉被 `folio seal` 当场拦截 → Dreaming 检出反例限定 → Git 原子撤回。",
-        video_cta: "预约桌面端实拍演示通知",
+        video_caption: "基于真实 folio CLI 离线录制 — 运行 folio demo --human 或 scripts/run_demo_walkthrough.py --fast 即可本地复现。",
         cli_note: "核心引擎、本地 MCP、Agent Skills 与 Benchmark v1 以 Apache-2.0 永久免费开源。",
         price_kicker: "透明 Open-Core 分层",
         price_title: "信任内核永久免费开源，只为零配置体验与团队级需求付费。",
@@ -1588,7 +1632,7 @@
         t1_f2: "逐字引文封存 (`seal`) 与 Dreaming 证据漂移检测",
         t1_f3: "Git 原子发布、历史撤回与只读问答不变量",
         t1_f4: "本地托管 Qwen3-ASR / Whisper 与夜间电源守卫同步",
-        t1_f5: "离线 Benchmark v1（131 项单测 + 6 项确定性任务）",
+        t1_f5: "离线 Benchmark v1（174 项单测 + 6 项确定性任务）",
         t1_cta: "前往 GitHub 免费克隆 →",
         t2_badge: "早鸟批次 · 限时锁价",
         t2_name: "macOS 桌面端 Pro",
@@ -1645,7 +1689,7 @@
         q3: "桌面端什么时候交付？如果不满意怎么退款？",
         a3: "早鸟订单用于直接验证需求并启动为期 6 周的 macOS Desktop v1 研发。若未按期交付，或你在收到软件后 30 天内觉得不值，发一封邮件或微信即可 100% 原路退款。",
         q4: "我们团队可以完全断网 / 在公司内网部署吗？",
-        a4: "完全可以。核心引擎零云端依赖，配合内网 Mac Studio 或 Linux GPU 运行本地语音转录和模型，原始录音与研报数据全程不出内网。在上方选择「团队内网隐私试点」即可预约 20 分钟演示。",
+        a4: "完全可以。核心引擎零云端依赖；配合内网 Mac Studio 或 Linux GPU 运行本地语音转录与私有模型端点时，原始录音、PDF 与研报数据全程不出内网。在上方选择「团队内网隐私试点」即可预约 20 分钟演示。",
         tribute: "谨以此项目纪念 Chuan。",
       },
     };
