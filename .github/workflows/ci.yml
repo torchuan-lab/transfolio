@@ -18,6 +18,8 @@ jobs:
     name: Pull request policy
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
+    outputs:
+      docs-only: ${{ steps.scope.outputs.docs-only }}
     steps:
       - name: Check out pull request head
         uses: actions/checkout@v4
@@ -38,18 +40,39 @@ jobs:
           PR_BRANCH: ${{ github.head_ref }}
         run: python3 scripts/check_pr_policy.py --base "$PR_BASE" --head "$PR_HEAD" --branch "$PR_BRANCH"
 
+      - name: Detect changes that affect the test matrix
+        id: scope
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          # Keep README.md in scope because the release metadata check reads it.
+          if git diff --quiet --no-ext-diff --no-renames "$PR_BASE...$PR_HEAD" -- \
+            ':(exclude,top,glob)docs/**' \
+            ':(exclude,top)README.zh-CN.md' \
+            ':(exclude,top)CHANGELOG.md' \
+            ':(exclude,top)CONTRIBUTING.md' \
+            ':(exclude,top)SECURITY.md'; then
+            echo 'docs-only=true' >> "$GITHUB_OUTPUT"
+            echo 'No changes affect the test matrix.'
+          else
+            echo 'docs-only=false' >> "$GITHUB_OUTPUT"
+          fi
+
   test-and-benchmark:
-    name: ${{ matrix.runner.name }} · Python ${{ matrix.python-version }}
-    runs-on: ${{ matrix.runner.labels }}
+    needs: pr-policy
+    if: ${{ !cancelled() && (github.event_name == 'push' || needs.pr-policy.outputs.docs-only != 'true') }}
+    name: ${{ matrix.runner }} · Python ${{ matrix.python-version }}
+    runs-on: ${{ matrix.runner == 'ubuntu-latest' && matrix.runner || fromJSON('["self-hosted","macOS","ARM64","transfolio-macos"]') }}
     strategy:
       fail-fast: false
       matrix:
-        runner:
-          - name: ubuntu-latest
-            labels: [ubuntu-latest]
-          - name: macOS ARM64
-            labels: [self-hosted, macOS, ARM64, transfolio-macos]
+        runner: [ubuntu-latest, macOS ARM64]
         python-version: ["3.11", "3.12", "3.13"]
+        exclude: >-
+          ${{ fromJSON(github.event_name == 'push'
+            && '[{"runner":"ubuntu-latest","python-version":"3.11"},{"runner":"ubuntu-latest","python-version":"3.13"}]'
+            || '[]') }}
 
     steps:
       - name: Checkout repository
