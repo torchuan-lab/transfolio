@@ -1,0 +1,20 @@
+{
+  "name": "transfolio",
+  "owner": {
+    "name": "tonylt",
+    "url": "https://github.com/tonylt"
+  },
+  "plugins": [
+    {
+      "name": "transfolio",
+      "source": {
+        "source": "local",
+        "path": "./"
+      },
+      "interface": {
+        "displayName": "TransFolio",
+        "shortDescription": "Local-first, citation-verified LLM Wiki (OKF v0.3 + Git)"
+      }
+    }
+  ]
+}

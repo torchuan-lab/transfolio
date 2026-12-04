@@ -1,0 +1,36 @@
+{
+  "name": "transfolio",
+  "owner": {
+    "name": "tonylt",
+    "url": "https://github.com/tonylt"
+  },
+  "metadata": {
+    "description": "Official Claude Code plugin marketplace for TransFolio — local-first, citation-verified LLM Wiki workflows."
+  },
+  "plugins": [
+    {
+      "name": "transfolio",
+      "displayName": "TransFolio",
+      "source": "./",
+      "version": "0.1.0",
+      "description": "Turn arXiv papers, podcasts, earnings calls, YouTube videos, and PDFs into a local-first, OKF v0.3 research wiki with deterministic verbatim citation sealing and Dreaming drift checks.",
+      "author": {
+        "name": "tonylt",
+        "url": "https://github.com/tonylt"
+      },
+      "homepage": "https://tonylt.github.io/transfolio/",
+      "repository": "https://github.com/tonylt/transfolio",
+      "license": "Apache-2.0",
+      "category": "productivity",
+      "keywords": [
+        "llm-wiki",
+        "karpathy-llm-wiki",
+        "okf",
+        "obsidian",
+        "research",
+        "citations",
+        "local-first"
+      ]
+    }
+  ]
+}

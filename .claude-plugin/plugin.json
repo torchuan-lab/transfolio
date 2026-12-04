@@ -1,0 +1,24 @@
+{
+  "name": "transfolio",
+  "version": "0.1.0",
+  "description": "Local-first, citation-verified LLM Wiki engine (OKF v0.3 + Git) with capture, Unslop cross-language digest, verbatim seal gate, Dreaming drift checks, and read-only Q&A.",
+  "author": {
+    "name": "tonylt",
+    "url": "https://github.com/tonylt"
+  },
+  "homepage": "https://tonylt.github.io/transfolio/",
+  "repository": "https://github.com/tonylt/transfolio",
+  "license": "Apache-2.0",
+  "keywords": [
+    "llm-wiki",
+    "karpathy-llm-wiki",
+    "okf",
+    "obsidian",
+    "notion",
+    "knowledge-base",
+    "research",
+    "citations",
+    "local-first",
+    "mcp"
+  ]
+}

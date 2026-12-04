@@ -1,8 +1,10 @@
-"""Offline consistency checks for PyPI and Official MCP Registry metadata."""
+"""Offline checks for package, MCP registry, and agent plugin metadata."""
 import json
 import pathlib
+import shutil
 import subprocess
 import sys
+import tempfile
 import tomllib
 import unittest
 
@@ -74,6 +76,100 @@ class PackagingMetadataTests(unittest.TestCase):
             timeout=20,
         )
         self.assertNotEqual(result.returncode, 0)
+
+    def test_release_metadata_script_rejects_invalid_agent_metadata(self):
+        codex_plugin = ".codex-plugin/plugin.json"
+        codex_marketplace = ".agents/plugins/marketplace.json"
+        claude_plugin = ".claude-plugin/plugin.json"
+        claude_marketplace = ".claude-plugin/marketplace.json"
+        cases = (
+            (codex_plugin, {"name": "other"}, f"{codex_plugin}.name"),
+            (codex_plugin, {"version": "0.0.0"}, f"{codex_plugin}.version"),
+            (codex_plugin, {"skills": "./missing/"}, f"{codex_plugin}.skills"),
+            (
+                "skills/digest/SKILL.md",
+                None,
+                f"{codex_plugin}.skills is missing a bundled digest/SKILL.md",
+            ),
+            (codex_marketplace, {"plugins": []}, f"{codex_marketplace}.plugins"),
+            (
+                codex_marketplace,
+                {"plugins": [{"name": "other"}]},
+                f"{codex_marketplace}.plugins[0].name",
+            ),
+            (
+                codex_marketplace,
+                {
+                    "plugins": [
+                        {"name": "transfolio", "source": {"source": "local", "path": "./../"}}
+                    ]
+                },
+                f"{codex_marketplace}.plugins[0].source.path must be a relative directory",
+            ),
+            (
+                codex_marketplace,
+                {
+                    "plugins": [
+                        {"name": "transfolio", "source": {"source": "local", "path": "./skills/"}}
+                    ]
+                },
+                f"{codex_marketplace}.plugins[0].source.path must point to the root containing",
+            ),
+            (claude_plugin, {"version": "0.0.0"}, f"{claude_plugin}.version"),
+            (
+                claude_marketplace,
+                {"plugins": [{"name": "transfolio", "version": "0.0.0", "source": "./"}]},
+                f"{claude_marketplace}.plugins[0].version",
+            ),
+            (
+                claude_marketplace,
+                {
+                    "plugins": [
+                        {"name": "transfolio", "version": self.project["version"], "source": "./skills/"}
+                    ]
+                },
+                f"{claude_marketplace}.plugins[0].source",
+            ),
+        )
+        files = (
+            "pyproject.toml",
+            "server.json",
+            "README.md",
+            "src/knowledge_wiki/__init__.py",
+            codex_plugin,
+            codex_marketplace,
+            claude_plugin,
+            claude_marketplace,
+        )
+        for filename, changes, diagnostic in cases:
+            with self.subTest(diagnostic=diagnostic), tempfile.TemporaryDirectory() as directory:
+                repo = pathlib.Path(directory) / "repo"
+                for path in files:
+                    destination = repo / path
+                    destination.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(ROOT / path, destination)
+                shutil.copytree(ROOT / "skills", repo / "skills")
+                target = repo / filename
+                if changes is None:
+                    target.unlink()
+                else:
+                    manifest = json.loads(target.read_text(encoding="utf-8"))
+                    manifest.update(changes)
+                    target.write_text(json.dumps(manifest), encoding="utf-8")
+                result = subprocess.run(
+                    [
+                        sys.executable,
+                        str(ROOT / "scripts" / "check_release_metadata.py"),
+                        "--repo-root",
+                        str(repo),
+                    ],
+                    cwd=ROOT,
+                    capture_output=True,
+                    text=True,
+                    timeout=20,
+                )
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn(diagnostic, result.stderr)
 
 
 if __name__ == "__main__":
