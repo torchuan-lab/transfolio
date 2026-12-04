@@ -393,6 +393,7 @@ class ArxivAdapter:
                 "arxiv_id": resolved_id,
                 "base_arxiv_id": base_id,
                 "authors": authors,
+                "abstract": abstract,
                 "categories": categories,
                 "published": published,
                 "updated": updated,

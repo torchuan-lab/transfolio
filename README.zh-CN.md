@@ -272,9 +272,13 @@ folio feed digest-config --disable
 
 #### CLI 子命令一览
 
+未设置常用语言的旧 Vault 使用系统语言。运行 `folio --vault ./vault config --preferred-language zh-CN` 可保存偏好。
+
 | 子命令 | 参数 / 作用 |
 | --- | --- |
-| `init` | `[vault] [--attachments <dir>]`（默认 `./vault`） |
+| `init` | `[vault] [--attachments <dir>] [--preferred-language <lang>]`（默认 `./vault` 和系统语言） |
+| `setup` | `[--preferred-language <lang>]`（初始化新 Vault 时指定语言） |
+| `config` | `[--preferred-language <lang>]`（查看或修改 Vault 常用语言） |
 | `doctor` | `[--bin-dir <dir>] [--human]`（只读离线体检与当前 Vault ASR 状态检查） |
 | `update` | `[--check] [--remote <name>] [--branch <name>] [--skip-deps\|--sync-deps] [--bin-dir <dir>] [--human]`（安全检查或更新 TransFolio） |
 | `capture` | `<url-or-pdf> [--asr <auto\|none\|qwen3-asr\|whisper>] [--asr-endpoint <url>] [--lang <tag>] [--download-media] [--episode <hint>]` |

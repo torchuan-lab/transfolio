@@ -9,6 +9,7 @@ from typing import Any
 
 from . import CONTRACT_VERSION
 from .asr import format_timestamp
+from .feeds import is_short_clip_duration
 from .errors import ErrorCode, WikiError
 from .vault import Vault, atomic_write_json, sha256_file, utc_now_iso
 
@@ -563,7 +564,7 @@ def validate_digest(
             "source_is_cjk": source_is_cjk,
             "duration_seconds": duration_seconds,
             "duration_display": duration_display,
-            "is_short_clip": duration_seconds <= 90.0,
+            "is_short_clip": is_short_clip_duration(t_data.get("duration_seconds") or duration_seconds),
             "source_chars": source_chars,
             "digest_total_chars": digest_total_chars,
             "digest_body_chars": digest_body_chars,

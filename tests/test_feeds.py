@@ -185,7 +185,8 @@ class TestFeedsAndSubscriptions(unittest.TestCase):
         self.assertEqual(len(hints["recent_episodes"]), 2)
         self.assertEqual([ep["capture_status"] for ep in hints["recent_episodes"]], ["captured", "partial"])
         self.assertTrue(hints["recent_episodes"][0]["already_captured"])
-        self.assertEqual([ep["duration_display"] for ep in hints["recent_episodes"]], ["-", "-"])
+        self.assertEqual([ep["duration_display"] for ep in hints["recent_episodes"]], ["1 分钟", "-"])
+        self.assertEqual([ep["is_short_clip"] for ep in hints["recent_episodes"]], [True, False])
 
         # Capturing with --episode resolves the video directly and attaches feed_discovery.ask_subscribe.
         cap = capture_url(
@@ -203,7 +204,7 @@ class TestFeedsAndSubscriptions(unittest.TestCase):
         self.assertTrue(eps["items"][0]["already_captured"])
         self.assertFalse(eps["items"][1]["already_captured"])
         self.assertEqual([item["capture_status"] for item in eps["items"]], ["captured", "partial"])
-        self.assertEqual([item["duration_display"] for item in eps["items"]], ["-", "-"])
+        self.assertEqual([item["duration_display"] for item in eps["items"]], ["1 分钟", "-"])
         self.assertTrue(eps["ask_subscribe"])
 
     def test_subscriptions_lifecycle_youtube_podcast_and_research_topic(self) -> None:
@@ -253,7 +254,7 @@ class TestFeedsAndSubscriptions(unittest.TestCase):
         self.assertEqual(by_id[sub_topic["subscription"]["sub_id"]]["new_count"], 1)
         yt_items = by_id[yt_id]["items"]
         self.assertEqual([item["capture_status"] for item in yt_items], ["captured", "partial"])
-        self.assertEqual([item["duration_display"] for item in yt_items], ["-", "-"])
+        self.assertEqual([item["duration_display"] for item in yt_items], ["1 分钟", "-"])
 
         # 3) Check with mark_seen=True -> subsequent check shows 0 new items!
         check_subscriptions(self.vault, mark_seen=True, fetcher=self._fetch)

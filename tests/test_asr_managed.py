@@ -335,6 +335,19 @@ class TestManagedAsr(unittest.TestCase):
         status_file.write_text(json.dumps({"pid": os.getpid()+1}), encoding="utf-8")
         self.assertFalse(cleanup_own_state_file(status_file))
 
+    def test_status_reports_startup_while_daemon_awaits_live_status(self) -> None:
+        state_file = asr_manager.asr_state_file(pkg_root=self.root)
+        state_file.parent.mkdir()
+        state_file.write_text(json.dumps({"pid": 123}), encoding="utf-8")
+        with (
+            mock.patch.object(asr_manager, "_probe_health", return_value=None),
+            mock.patch.object(asr_manager, "_is_managed_asr_process", return_value=True),
+        ):
+            status = asr_status(pkg_root=self.root)
+        self.assertTrue(status["managed_daemon_running"])
+        self.assertIsNone(status["live_status"])
+        self.assertEqual(status["progress_summary"], "Starting / loading model · awaiting live status")
+
     def test_status_file_fallback_log_cleaning_and_dashboard(self) -> None:
         runtime = self.root / ".asr-runtime"; runtime.mkdir()
         endpoint = "http://127.0.0.1:8099/v1/audio/transcriptions"

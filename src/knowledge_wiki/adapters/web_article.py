@@ -15,7 +15,7 @@ from ..asr import ASRAdapter
 from ..errors import ErrorCode, WikiError
 from ..vault import sha256_bytes
 from .base import CapturePayload, HttpFetcher, enrich_network_repair_hints
-from .pdf import extract_pdf_bytes, render_pdf_evidence_md
+from .pdf import STDLIB_PDF_WARNING, extract_pdf_bytes, render_pdf_evidence_md
 
 _HTML_HINT_RE = re.compile(r"<(?:!doctype|html|head|body|article|main|div|p)\b", re.IGNORECASE)
 
@@ -48,6 +48,7 @@ class _WebArticleHtmlParser(HTMLParser):
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
         self.meta: dict[str, str] = {}
+        self.language = ""
         self.canonical: str = ""
         self.page_title: str = ""
         self._in_title = False
@@ -63,6 +64,8 @@ class _WebArticleHtmlParser(HTMLParser):
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         t = tag.lower()
         amap = {k.lower(): (v or "").strip() for k, v in attrs}
+        if t == "html":
+            self.language = amap.get("lang", "")
         if t == "meta":
             key = (amap.get("property") or amap.get("name") or "").lower()
             content = amap.get("content", "")
@@ -174,6 +177,7 @@ def extract_web_article_html(raw_html: str, *, fallback_url: str, use_managed_li
     )[:19]
     description = parser.meta.get("og:description") or parser.meta.get("description") or ""
     canonical = parser.canonical or fallback_url
+    language = parser.language or parser.meta.get("og:locale")
 
     if use_managed_libs:
         try:
@@ -201,6 +205,7 @@ def extract_web_article_html(raw_html: str, *, fallback_url: str, use_managed_li
                     "published": published,
                     "description": " ".join(description.split()).strip(),
                     "canonical_url": canonical,
+                    "language": language,
                     "body_md": md_body.strip(),
                     "extractor": "trafilatura",
                 }
@@ -227,9 +232,39 @@ def extract_web_article_html(raw_html: str, *, fallback_url: str, use_managed_li
         "published": published,
         "description": " ".join(description.split()).strip(),
         "canonical_url": canonical,
+        "language": language,
         "body_md": "\n\n".join(deduped).strip(),
         "extractor": "stdlib-html",
     }
+
+
+def _article_repair_hints(url: str, source_id: str, exc: BaseException | None = None) -> dict[str, Any]:
+    host = (urlparse(url).hostname or "").lower().removeprefix("www.")
+    kind = "paper" if urlparse(url).path.lower().endswith(".pdf") else "article"
+    category = "paywall_or_js_required" if exc is None else "fetch_failed"
+    action = ("Save the accessible PDF locally, then import it." if kind == "paper"
+              else "Save the accessible article as Markdown or HTML, then import it.")
+    if host == "mp.weixin.qq.com":
+        category = "platform_anti_crawl"
+        action = "Open the WeChat article in WeChat, then save the visible article as Markdown and import it."
+    elif host in {"x.com", "twitter.com", "mobile.twitter.com"}:
+        category = "platform_anti_crawl"
+        action = "Open the X/Twitter post or thread and save the visible text as Markdown, then import it."
+    elif host == "b23.tv" or host == "bilibili.com" or host.endswith(".bilibili.com"):
+        category = "platform_anti_crawl"
+        kind = "transcript"
+        action = "Open the Bilibili video and export available subtitles as SRT or VTT, then import them."
+    hints: dict[str, Any] = {
+        "url": url,
+        "source_id": source_id,
+        "action": action,
+        "fallback_command": f"folio import <file> --kind {kind} --source-id {source_id}",
+    }
+    if category != "fetch_failed":
+        hints["failure_category"] = category
+    hints = enrich_network_repair_hints(hints, exc, target_url=url)
+    hints.setdefault("failure_category", category)
+    return hints
 
 
 class WebArticleAdapter:
@@ -254,7 +289,7 @@ class WebArticleAdapter:
     ) -> CapturePayload:
         cleaned_url = url.strip()
         parsed = urlparse(cleaned_url)
-        host = (parsed.netloc or "web").lower().removeprefix("www.")
+        host = (parsed.hostname or "web").lower().removeprefix("www.")
         url_hash = sha256_bytes(cleaned_url.encode("utf-8"))[:10]
         source_id = f"web-{_slugify(host, max_len=24)}-{url_hash}"
         http_get = fetcher or default_http_get
@@ -267,13 +302,20 @@ class WebArticleAdapter:
                 f"Failed to fetch web URL {cleaned_url}: {exc}",
                 stage="fetch_page",
                 partial_artifacts={"source_id": source_id},
-                repair_hints=enrich_network_repair_hints({"url": cleaned_url}, exc, target_url=cleaned_url),
+                repair_hints=_article_repair_hints(cleaned_url, source_id, exc),
             ) from exc
 
         # Direct web PDF link!
         if raw_bytes.startswith(b"%PDF-"):
             filename = Path(parsed.path).name or f"{source_id}.pdf"
-            pdf_info = extract_pdf_bytes(raw_bytes, filename_hint=filename)
+            try:
+                pdf_info = extract_pdf_bytes(raw_bytes, filename_hint=filename)
+            except WikiError as exc:
+                exc.partial_artifacts["source_id"] = source_id
+                exc.repair_hints["source_id"] = source_id
+                if exc.repair_hints.get("fallback_command"):
+                    exc.repair_hints["fallback_command"] += f" --source-id {source_id}"
+                raise
             title = pdf_info["title"] or Path(filename).stem.replace("-", " ").replace("_", " ").strip() or host
             attachments: list[dict[str, Any]] = []
             if download_media:
@@ -307,6 +349,7 @@ class WebArticleAdapter:
                 public_safe=True,
                 source_revision=pdf_info["sha256"][:12],
                 attachments=attachments,
+                warnings=[STDLIB_PDF_WARNING] if pdf_info["extractor"] == "stdlib" else [],
                 metadata={
                     "domain": host,
                     "filename": filename,
@@ -334,16 +377,18 @@ class WebArticleAdapter:
             extracted = extract_web_article_html(raw_text, fallback_url=cleaned_url)
 
         body_md = str(extracted.get("body_md") or "").strip()
-        if len(body_md) < 40:
+        hints = _article_repair_hints(cleaned_url, source_id)
+        # Generic browser shells from unsupported platforms can look like long text pages.
+        browser_shell = hints["failure_category"] == "platform_anti_crawl"
+        if host == "mp.weixin.qq.com" and re.search(r'\bid=["\']js_content["\']', raw_text):
+            browser_shell = False
+        if len(body_md) < 40 or browser_shell:
             raise WikiError(
                 ErrorCode.FETCH_FAILED,
-                f"Extracted article body from {cleaned_url} is too short ({len(body_md)} chars); page may require login or JavaScript.",
+                f"Could not extract a supported article from {cleaned_url}; the platform may require a browser.",
                 stage="extract_article",
                 partial_artifacts={"source_id": source_id, "title": extracted.get("title")},
-                repair_hints={
-                    "url": cleaned_url,
-                    "action": "Save the article as Markdown/HTML/PDF locally and import via `folio import <file> --kind article`.",
-                },
+                repair_hints=hints,
             )
 
         title = extracted.get("title") or host
@@ -388,6 +433,7 @@ class WebArticleAdapter:
             source_revision=sha256_bytes(body_md.encode("utf-8"))[:12],
             metadata={
                 "domain": host,
+                "language": extracted.get("language"),
                 "author": extracted.get("author") or "",
                 "published": extracted.get("published") or "",
                 "description": extracted.get("description") or "",

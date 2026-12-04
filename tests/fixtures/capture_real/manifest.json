@@ -1,0 +1,283 @@
+{
+  "captured_on": "2026-12-04",
+  "files": {
+    "1UaBgr_sq9A-asr.json3": {
+      "origin": "https://www.youtube.com/watch?v=1UaBgr_sq9A",
+      "sha256": "68eac1e5d1592214d4c87bf6418992d361cb246c02ee68d3efbae9e916eebffe",
+      "transformation": "Up to three actual public caption events; removed original expiring signed caption URL.",
+      "url": "https://www.youtube.com/api/timedtext?v=1UaBgr_sq9A&lang=en&track=asr&fmt=json3"
+    },
+    "1UaBgr_sq9A-manual.json3": {
+      "origin": "https://www.youtube.com/watch?v=1UaBgr_sq9A",
+      "sha256": "1cfc6fd38fe4c96f03193b4fad986a11097f2d53d37279b2c2e4904a408fe299",
+      "transformation": "Up to three actual public caption events; removed original expiring signed caption URL.",
+      "url": "https://www.youtube.com/api/timedtext?v=1UaBgr_sq9A&lang=en&track=manual&fmt=json3"
+    },
+    "1UaBgr_sq9A.html": {
+      "origin": "https://www.youtube.com/watch?v=1UaBgr_sq9A",
+      "sha256": "8140d0bb0cc41d93cc56242996b3959c8c8b288aba0b60d14c7d47af589e1443",
+      "transformation": "Public player projection; removed tracking and expiring signed URLs. Caption fetches use replay-only URLs.",
+      "url": "https://www.youtube.com/watch?v=1UaBgr_sq9A"
+    },
+    "224QFgY9PTM-asr.json3": {
+      "origin": "https://www.youtube.com/watch?v=224QFgY9PTM",
+      "sha256": "8bb7233365497738f847a22e0653e3634ddb5c1760449d336d3fb9c815262bc6",
+      "transformation": "Up to three actual public caption events; removed original expiring signed caption URL.",
+      "url": "https://www.youtube.com/api/timedtext?v=224QFgY9PTM&lang=en&track=asr&fmt=json3"
+    },
+    "224QFgY9PTM-manual.json3": {
+      "origin": "https://www.youtube.com/watch?v=224QFgY9PTM",
+      "sha256": "41c78577059844de07ef5f783d0f9b67b02a4577c974aa26d882a6ea968feb26",
+      "transformation": "Up to three actual public caption events; removed original expiring signed caption URL.",
+      "url": "https://www.youtube.com/api/timedtext?v=224QFgY9PTM&lang=en&track=manual&fmt=json3"
+    },
+    "224QFgY9PTM.html": {
+      "origin": "https://www.youtube.com/watch?v=224QFgY9PTM",
+      "sha256": "f1c64b89e189c1d9841b1b0c49e8c71dc8a2381f02ab312d8fb26d8073cdd2f0",
+      "transformation": "Public player projection; removed tracking and expiring signed URLs. Caption fetches use replay-only URLs.",
+      "url": "https://www.youtube.com/watch?v=224QFgY9PTM"
+    },
+    "Hb6xFtCjlzo-asr.json3": {
+      "origin": "https://www.youtube.com/watch?v=Hb6xFtCjlzo",
+      "sha256": "e9cb4ec6df2fd90a154bbb242ddef69a27804bdf7a3b66314985e393ce3e40f2",
+      "transformation": "Up to three actual public caption events; removed original expiring signed caption URL.",
+      "url": "https://www.youtube.com/api/timedtext?v=Hb6xFtCjlzo&lang=en&track=asr&fmt=json3"
+    },
+    "Hb6xFtCjlzo-manual.json3": {
+      "origin": "https://www.youtube.com/watch?v=Hb6xFtCjlzo",
+      "sha256": "8abda54640a26c72a157c8484225961b0b5d4e6a615caff93388274d6ea96639",
+      "transformation": "Up to three actual public caption events; removed original expiring signed caption URL.",
+      "url": "https://www.youtube.com/api/timedtext?v=Hb6xFtCjlzo&lang=en&track=manual&fmt=json3"
+    },
+    "Hb6xFtCjlzo.html": {
+      "origin": "https://www.youtube.com/watch?v=Hb6xFtCjlzo",
+      "sha256": "c8f917fa88b1652f3dba97c8c7fde5fea07886499ce308a8341f8e96ad72512b",
+      "transformation": "Public player projection; removed tracking and expiring signed URLs. Caption fetches use replay-only URLs.",
+      "url": "https://www.youtube.com/watch?v=Hb6xFtCjlzo"
+    },
+    "Lbnb_HZP9io.html": {
+      "origin": "https://www.youtube.com/watch?v=Lbnb_HZP9io",
+      "sha256": "9aa86d4f75909247470035daf9dfa72f3cb7f4b813870eb1ad953243a33839b8",
+      "transformation": "Public player projection; removed tracking and expiring signed URLs. Caption fetches use replay-only URLs.",
+      "url": "https://www.youtube.com/watch?v=Lbnb_HZP9io"
+    },
+    "LwQMevphh10.html": {
+      "origin": "https://www.youtube.com/watch?v=LwQMevphh10",
+      "sha256": "d412e3980ed139947b9ef1a92c721398c1694b001256cec835add5df715619cc",
+      "transformation": "Public player projection; removed tracking and expiring signed URLs. Caption fetches use replay-only URLs.",
+      "url": "https://www.youtube.com/watch?v=LwQMevphh10"
+    },
+    "OcSLIfTf4uY.html": {
+      "origin": "https://www.youtube.com/watch?v=OcSLIfTf4uY",
+      "sha256": "dee6fd442ba82e014d6a21b27118ba49776519c5ba7ae7b80b578929a5de32a9",
+      "transformation": "Public player projection; removed tracking and expiring signed URLs. Caption fetches use replay-only URLs.",
+      "url": "https://www.youtube.com/watch?v=OcSLIfTf4uY"
+    },
+    "TQUqnOtUC_M.html": {
+      "origin": "https://www.youtube.com/watch?v=TQUqnOtUC_M",
+      "sha256": "555e3710cfd84033aa2b942a0fe2d207bf5f79c1cef541f05606b13b3d2ed3cd",
+      "transformation": "Public player projection; removed tracking and expiring signed URLs. Caption fetches use replay-only URLs.",
+      "url": "https://www.youtube.com/watch?v=TQUqnOtUC_M"
+    },
+    "YE7VzlLtp-4.html": {
+      "origin": "https://www.youtube.com/watch?v=YE7VzlLtp-4",
+      "sha256": "2be77368d143772e25ee4f9752d14d642a33b5293d3059d3ba248c374123c964",
+      "transformation": "Public player projection; omitted tracking, playback URLs and unneeded captions. Missing captions for Blender intentionally simulate an unavailable track.",
+      "url": "https://www.youtube.com/watch?v=YE7VzlLtp-4"
+    },
+    "apple.json": {
+      "origin": "https://itunes.apple.com/lookup?id=341623264&entity=podcastEpisode&limit=12",
+      "sha256": "7f8d46429f8ace8263c289c72e26cd789b3dab3c79483dac1676e3a4be229725",
+      "transformation": "Selected public lookup fields; stripped media query strings.",
+      "url": "https://itunes.apple.com/lookup?id=341623264&entity=podcastEpisode&limit=200"
+    },
+    "arxiv-body.html": {
+      "origin": "https://arxiv.org/html/2401.04088",
+      "sha256": "139ad663cf74c0b82136e09be06b2263fa78487743db5a44087f48a9a3692683",
+      "transformation": "Short text excerpt from rendered HTML, projected into headings and a paragraph.",
+      "url": "https://arxiv.org/html/2401.04088v1"
+    },
+    "arxiv-body.xml": {
+      "origin": "https://export.arxiv.org/api/query?id_list=2401.04088",
+      "sha256": "4836175f1e401df07738d4b42a2ccc185ebac22a19d09b87b60a256276f90dc0",
+      "transformation": "Short abstract excerpt; other fields projected from public Atom metadata.",
+      "url": "https://export.arxiv.org/api/query?id_list=2401.04088"
+    },
+    "arxiv-mirror.html": {
+      "origin": "https://ar5iv.labs.arxiv.org/html/1706.03762",
+      "sha256": "b259a063967da11dbb2748a27e75449142ffbd54f8970a5d1487ab3ec7b0af49",
+      "transformation": "Short text excerpt from rendered HTML, projected into headings and a paragraph.",
+      "url": "https://arxiv.org/html/1706.03762v7"
+    },
+    "arxiv-search.html": {
+      "origin": "https://arxiv.org/search/?query=Attention+Is+All+You+Need&searchtype=all",
+      "sha256": "118d5f83e8f4eb78f24720b5041fb509cea54e8a460302f7fd71c7c25f142ada",
+      "transformation": "Retained the first five result URLs, titles and category tags.",
+      "url": "https://arxiv.org/search/?query=Attention+Is+All+You+Need&searchtype=all"
+    },
+    "arxiv.xml": {
+      "origin": "https://export.arxiv.org/api/query?id_list=1706.03762v7",
+      "sha256": "686a62a8587692b74c18c154565f8aa89990729200a171d5dcbab5c0ebc18c26",
+      "transformation": "Trimmed abstract to a short excerpt, preserving authors, version and categories.",
+      "url": "https://export.arxiv.org/api/query?id_list=1706.03762v7"
+    },
+    "bilibili.html": {
+      "origin": "https://www.bilibili.com/video/BV1GJ411x7h7/",
+      "sha256": "fbc20866f25c161fba0657005efcbb3be39fa53dcc9fb7355f3764cd54105bee",
+      "transformation": "Public HTML title with omitted executable and visitor-specific markup; replays restricted shell.",
+      "url": "https://www.bilibili.com/video/BV1GJ411x7h7/"
+    },
+    "cv9sYdZRJUw-asr.json3": {
+      "origin": "https://www.youtube.com/watch?v=cv9sYdZRJUw",
+      "sha256": "6d0bbfd4378e3cb55bdcffaa2ebbf43f992fccd69fae0db7e486e64ddea9fd3d",
+      "transformation": "Up to three actual public caption events; removed original expiring signed caption URL.",
+      "url": "https://www.youtube.com/api/timedtext?v=cv9sYdZRJUw&lang=en&track=asr&fmt=json3"
+    },
+    "cv9sYdZRJUw.html": {
+      "origin": "https://www.youtube.com/watch?v=cv9sYdZRJUw",
+      "sha256": "8399576867d7268667d7878e7d80c6264f98da13d2aca5a785bac3afc6b8ac8d",
+      "transformation": "Public player projection; removed tracking and expiring signed URLs. Caption fetches use replay-only URLs.",
+      "url": "https://www.youtube.com/watch?v=cv9sYdZRJUw"
+    },
+    "encrypted.pdf": {
+      "origin": "https://raw.githubusercontent.com/py-pdf/sample-files/main/005-libreoffice-writer-password/libreoffice-writer-password.pdf",
+      "sha256": "3e333bff0196d0c5320f40cdd1b7a3abd21b316de79de3c0f9083accdaef9358",
+      "transformation": "Unchanged public test PDF.",
+      "url": "https://raw.githubusercontent.com/py-pdf/sample-files/main/005-libreoffice-writer-password/libreoffice-writer-password.pdf"
+    },
+    "fTDvp9CBXoQ.html": {
+      "origin": "https://www.youtube.com/watch?v=fTDvp9CBXoQ",
+      "sha256": "bbcc2686b5ba92088f371d974ffe075632fb8ab370098902c95e00e2c32ee93f",
+      "transformation": "Public player projection; removed tracking and expiring signed URLs. Caption fetches use replay-only URLs.",
+      "url": "https://www.youtube.com/watch?v=fTDvp9CBXoQ"
+    },
+    "import.json": {
+      "origin": "https://www.youtube.com/watch?v=1UaBgr_sq9A",
+      "sha256": "2098d6368b4c42c9af9e14c033c28053b92fc3d66f5ab3f00bf17210b7d004f3",
+      "transformation": "Public NASA manual captions converted to canonical transcript JSON."
+    },
+    "import.md": {
+      "origin": "https://www.youtube.com/watch?v=1UaBgr_sq9A",
+      "sha256": "c3a2243301e3f9c97f617e1ea681bee977eee8584065c304268016ec57cbd970",
+      "transformation": "Public NASA manual captions joined in Markdown."
+    },
+    "import.vtt": {
+      "origin": "https://www.youtube.com/watch?v=1UaBgr_sq9A",
+      "sha256": "cd229f04fb149c58040bcc7f245b0dfb1317c61171a795048e04b63d7f3b71f4",
+      "transformation": "Public NASA manual captions converted from JSON3."
+    },
+    "jNQXAC9IVRw-manual.json3": {
+      "origin": "https://www.youtube.com/watch?v=jNQXAC9IVRw",
+      "sha256": "e8948bc2e6d7de1144a035b448172194d289edc3c0986c968abce66d05e741d9",
+      "transformation": "Up to three actual public caption events; removed original expiring signed caption URL.",
+      "url": "https://www.youtube.com/api/timedtext?v=jNQXAC9IVRw&lang=en&track=manual&fmt=json3"
+    },
+    "jNQXAC9IVRw.html": {
+      "origin": "https://www.youtube.com/watch?v=jNQXAC9IVRw",
+      "sha256": "d12a60cc1ba36e71e5219b79b3d9cde4c3bbdbd385a428e7248fe2889e86a8aa",
+      "transformation": "Public player projection; removed tracking and expiring signed URLs. Caption fetches use replay-only URLs.",
+      "url": "https://www.youtube.com/watch?v=jNQXAC9IVRw"
+    },
+    "login-shell.html": {
+      "origin": "https://mp.weixin.qq.com/",
+      "sha256": "0606cb7c87f728bd549b5ade15bea78ad596fd7b48be17658a78813f108e360d",
+      "transformation": "Synthetic generic login/JS injection derived from an observed publisher login shell."
+    },
+    "nCJQZHBkSsU.html": {
+      "origin": "https://www.youtube.com/watch?v=nCJQZHBkSsU",
+      "sha256": "35b9855cf22ef219f606ba1f73d1fb745b282aa4f3d2ecbfb6b517aa4bdfc3c7",
+      "transformation": "Public player projection; removed tracking and expiring signed URLs. Caption fetches use replay-only URLs.",
+      "url": "https://www.youtube.com/watch?v=nCJQZHBkSsU"
+    },
+    "oPgE-ECuJEs.html": {
+      "origin": "https://www.youtube.com/watch?v=oPgE-ECuJEs",
+      "sha256": "016b67300d4521228659c31b4a9d3764ef8d58429bb2c684f361915ae8c01bc9",
+      "transformation": "Public player projection; removed tracking and expiring signed URLs. Caption fetches use replay-only URLs.",
+      "url": "https://www.youtube.com/watch?v=oPgE-ECuJEs"
+    },
+    "p60kliiJUTs.html": {
+      "origin": "https://www.youtube.com/watch?v=p60kliiJUTs",
+      "sha256": "cbcd3139cc08924bb634892841dfb365a922ce62b3049767685992411ea93b8c",
+      "transformation": "Public player projection; removed tracking and expiring signed URLs. Caption fetches use replay-only URLs.",
+      "url": "https://www.youtube.com/watch?v=p60kliiJUTs"
+    },
+    "pc20.xml": {
+      "origin": "https://feeds.podcastindex.org/pc20.xml",
+      "sha256": "d56014a71588b63ca7b94a672922e817355e4509bf169f7d6f685a410144b81c",
+      "transformation": "First 10 public episodes, brief Shownotes excerpts, only required audio/transcript URLs and metadata.",
+      "url": "https://feeds.podcastindex.org/pc20.xml"
+    },
+    "podcast.xml": {
+      "origin": "https://changelog.com/podcast/feed",
+      "sha256": "01e345fd1751c8252082b951c4c7b9a8724ea1be5c1438aacd33fcea7b5caab4",
+      "transformation": "First 10 public episodes, brief Shownotes excerpts, only required audio/transcript URLs and metadata.",
+      "url": "https://changelog.com/podcast/feed"
+    },
+    "publisher.srt": {
+      "origin": "https://mp3s.nashownotes.com/PC20-278-Captions.srt",
+      "sha256": "7ff85325759245b47b5bea0ec50a92a3bcc2e3741103039f97469999f065924a",
+      "transformation": "First three real publisher subtitle cues.",
+      "url": "https://mp3s.nashownotes.com/PC20-278-Captions.srt"
+    },
+    "rfc-page.pdf": {
+      "origin": "https://www.rfc-editor.org/rfc/rfc9110.pdf",
+      "sha256": "e55febc85373c0288755c62916cdc34798817ba82f3661b060c23dcba63da977",
+      "transformation": "First page only, retaining the source text layer.",
+      "url": "https://www.rfc-editor.org/rfc/rfc9110.pdf"
+    },
+    "scanned.pdf": {
+      "origin": "https://raw.githubusercontent.com/py-pdf/sample-files/main/007-imagemagick-images/imagemagick-CCITTFaxDecode.pdf",
+      "sha256": "cf6f94b533dc28974961fd62a67ebfc722224a0be8a4f0c4c91b26a522d5f70d",
+      "transformation": "Unchanged public test PDF.",
+      "url": "https://raw.githubusercontent.com/py-pdf/sample-files/main/007-imagemagick-images/imagemagick-CCITTFaxDecode.pdf"
+    },
+    "sdqmf-ZuWJ4.html": {
+      "origin": "https://www.youtube.com/watch?v=sdqmf-ZuWJ4",
+      "sha256": "f77cc98d4c2a94e90c9bfd0896be7364e10c77d90182295ebaf9662b5bf2aee4",
+      "transformation": "Public player projection; removed tracking and expiring signed URLs. Caption fetches use replay-only URLs.",
+      "url": "https://www.youtube.com/watch?v=sdqmf-ZuWJ4"
+    },
+    "web-rfc.html": {
+      "origin": "https://www.rfc-editor.org/rfc/rfc9110.html",
+      "sha256": "23a9ccf9d597cb46be37d3f83fa3d441e7d5aed37d262b0c1248e5d0d2a6160d",
+      "transformation": "Selected paragraph, code example, and table rows from the RFC HTML.",
+      "url": "https://www.rfc-editor.org/rfc/rfc9110.html"
+    },
+    "web.html": {
+      "origin": "https://docs.python.org/3/howto/sorting.html",
+      "sha256": "6535ab7d62bf17d9979e892eaccd5b630a4f1d8565745f97f9b4659c10f9e050",
+      "transformation": "First prose paragraph and code example. Python documentation, PSF License.",
+      "url": "https://docs.python.org/3/howto/sorting.html"
+    },
+    "weixin.html": {
+      "origin": "https://mp.weixin.qq.com/",
+      "sha256": "a733d7d1c6db34d1bd9df0da472e3cdafa70b0df55fa5df3994be17febade855",
+      "transformation": "Public HTML title with omitted executable and visitor-specific markup; replays restricted shell.",
+      "url": "https://mp.weixin.qq.com/"
+    },
+    "x.html": {
+      "origin": "https://x.com/NASA",
+      "sha256": "e1d139b22b5b6085dca684a9c60ab706f41d0a8779630fdc1b39a7bf2ea21500",
+      "transformation": "Public HTML title with omitted executable and visitor-specific markup; replays restricted shell.",
+      "url": "https://x.com/NASA"
+    },
+    "xyz-episode.html": {
+      "origin": "https://www.xiaoyuzhoufm.com/episode/65a7511653d5e4fa5fdb09e1",
+      "sha256": "a861fefc70bc89636bee2ae2333bd05eac5a704a77df2cb0c6d4c061108c194e",
+      "transformation": "Selected public publisher metadata from the embedded JSON; brief Shownotes excerpt.",
+      "url": "https://www.xiaoyuzhoufm.com/episode/65a7511653d5e4fa5fdb09e1"
+    },
+    "xyz-show.html": {
+      "origin": "https://www.xiaoyuzhoufm.com/podcast/5e7cc741418a84a046b0c2bd",
+      "sha256": "f91f27593bf7f5b5b230057909c3bc70b8e83df718b0d15ceca89a0519823ad5",
+      "transformation": "Selected public publisher metadata from the embedded JSON; brief Shownotes excerpt.",
+      "url": "https://www.xiaoyuzhoufm.com/podcast/5e7cc741418a84a046b0c2bd"
+    },
+    "youtube.xml": {
+      "origin": "https://www.youtube.com/feeds/videos.xml?channel_id=UCLA_DiR1FfKNvjuUpBHmylQ",
+      "sha256": "af479e70d536097f3521710510df837faf790f17133733d25c84df3141bb8002",
+      "transformation": "First 10 entries from the official Atom feed; kept video ID, title and date.",
+      "url": "https://www.youtube.com/feeds/videos.xml?channel_id=UCLA_DiR1FfKNvjuUpBHmylQ"
+    }
+  }
+}

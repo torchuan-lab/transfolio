@@ -370,6 +370,20 @@ def disable_asr(vault: Vault) -> dict[str, Any]:
     return {"vault_path": str(vault.root), "asr_configured": False}
 
 
+def _summarize_asr_progress(live: dict[str, Any] | None, *, daemon_running: bool) -> str:
+    if live is None:
+        if daemon_running:
+            return "Starting / loading model · awaiting live status"
+        return "No live ASR status."
+    job = live.get("current_job") or {}
+    summary = str(job.get("stage") or live.get("stage") or live.get("status") or "online")
+    if job.get("chunk_total"):
+        summary += f" · chunk {job.get('chunk_index', 0)}/{job['chunk_total']}"
+        if job.get("percent") is not None:
+            summary += f" ({job['percent']}%)"
+    return f"{summary} · queued: {live.get('queued_jobs', 'unavailable')}"
+
+
 def asr_status(vault: Vault | None = None, *, pkg_root: Path | None = None, log_lines: int = 8) -> dict[str, Any]:
     """Read-only inspection of Vault ASR config, isolated `.venv-asr`, and running daemon health."""
     vault_cfg = read_vault_asr_config(vault) if vault is not None else None
@@ -425,6 +439,7 @@ def asr_status(vault: Vault | None = None, *, pkg_root: Path | None = None, log_
         "health": health,
         "config_matches_running": config_matches,
         "live_status": live_status,
+        "progress_summary": _summarize_asr_progress(live_status, daemon_running=daemon_running),
         "live_status_source": live_status_source,
         "log_tail": read_asr_log_tail(asr_log_file(pkg_root=pkg_root), lines=log_lines) if log_lines > 0 else [],
     }

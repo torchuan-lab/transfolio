@@ -42,6 +42,26 @@ def resolve_local_pdf_path(target: str) -> Path | None:
     return None
 
 
+STDLIB_PDF_WARNING = (
+    "Extracted via basic stdlib PDF fallback; install project dependencies "
+    "(`./install.sh`) for full `pypdf` support."
+)
+
+
+def _encrypted_pdf_error(pdf_path: Path) -> WikiError:
+    return WikiError(
+        ErrorCode.FETCH_FAILED,
+        f"PDF '{pdf_path.name}' is password-encrypted and cannot be extracted.",
+        stage="extract_pdf",
+        repair_hints={
+            "path": str(pdf_path),
+            "failure_category": "encrypted_pdf",
+            "action": "Save an authorized unlocked copy locally and import it.",
+            "fallback_command": "folio import <unlocked.pdf> --kind paper",
+        },
+    )
+
+
 def _extract_with_pypdf(pdf_path: Path) -> tuple[list[str], dict[str, str]] | None:
     """Extract per-page text and metadata using the project-managed `pypdf` Python library."""
     try:
@@ -55,19 +75,9 @@ def _extract_with_pypdf(pdf_path: Path) -> tuple[list[str], dict[str, str]] | No
             try:
                 decrypted = reader.decrypt("")
             except Exception as exc:
-                raise WikiError(
-                    ErrorCode.FETCH_FAILED,
-                    f"PDF '{pdf_path.name}' is password-encrypted and cannot be extracted.",
-                    stage="extract_pdf",
-                    repair_hints={"path": str(pdf_path)},
-                ) from exc
+                raise _encrypted_pdf_error(pdf_path) from exc
             if not decrypted:
-                raise WikiError(
-                    ErrorCode.FETCH_FAILED,
-                    f"PDF '{pdf_path.name}' is password-encrypted and cannot be extracted.",
-                    stage="extract_pdf",
-                    repair_hints={"path": str(pdf_path)},
-                )
+                raise _encrypted_pdf_error(pdf_path)
 
         pages = [(page.extract_text() or "").strip() for page in reader.pages]
         meta_obj = reader.metadata
@@ -166,6 +176,8 @@ def extract_pdf_document(
             pages, pdf_meta = pypdf_res
             extractor = "pypdf"
 
+    if pages is None and re.search(rb"/Encrypt\s+(?:\d+\s+\d+\s+R\b|<<)", pdf_bytes):
+        raise _encrypted_pdf_error(resolved)
     if pages is None or not any(p.strip() for p in pages):
         fallback_pages = _extract_stdlib_fallback(pdf_bytes)
         if fallback_pages:
@@ -182,6 +194,8 @@ def extract_pdf_document(
             repair_hints={
                 "path": str(resolved),
                 "extractor_tried": extractor,
+                "failure_category": "scanned_or_empty_pdf",
+                "fallback_command": "folio import <ocr.md> --kind paper",
                 "action": (
                     "Ensure project dependencies are installed (`./install.sh` installs `pypdf`), "
                     "or OCR/convert the scanned PDF to Markdown and import via `folio import <file.md> --kind paper`."
@@ -281,7 +295,16 @@ class LocalPdfAdapter:
         if pdf_path is None:
             raise WikiError(ErrorCode.INVALID_INPUT, f"Not a local PDF path: {url}", stage="route")
         resolved = pdf_path.expanduser().resolve()
-        pdf_info = extract_pdf_document(resolved)
+        try:
+            pdf_info = extract_pdf_document(resolved)
+        except WikiError as exc:
+            if resolved.is_file():
+                source_id = f"pdf-{_slugify(resolved.stem)}-{sha256_bytes(resolved.read_bytes())[:8]}"
+                exc.partial_artifacts["source_id"] = source_id
+                exc.repair_hints["source_id"] = source_id
+                if exc.repair_hints.get("fallback_command"):
+                    exc.repair_hints["fallback_command"] += f" --source-id {source_id}"
+            raise
         title = pdf_info["title"] or resolved.stem.replace("-", " ").replace("_", " ").strip() or "Untitled PDF"
         source_id = f"pdf-{_slugify(resolved.stem)}-{pdf_info['sha256'][:8]}"
         canonical_url = f"file://{resolved}"
@@ -312,7 +335,7 @@ class LocalPdfAdapter:
         )
         warnings: list[str] = []
         if pdf_info["extractor"] == "stdlib":
-            warnings.append("Extracted via basic stdlib PDF fallback; install project dependencies (`./install.sh`) for full `pypdf` support.")
+            warnings.append(STDLIB_PDF_WARNING)
 
         return CapturePayload(
             source_id=source_id,

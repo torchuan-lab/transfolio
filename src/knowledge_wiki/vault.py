@@ -7,7 +7,9 @@ import fcntl
 import hashlib
 import json
 import os
+import re
 import subprocess
+import sys
 import tempfile
 import time
 from dataclasses import dataclass
@@ -398,7 +400,70 @@ def load_vault(vault_path: Path) -> Vault:
     return Vault(root=root, attachments_dir=attachments_dir)
 
 
-def init_vault(vault_path: Path, *, attachments_dir: Path | None = None) -> dict[str, Any]:
+def normalize_language_tag(value: str) -> str | None:
+    """Normalize ordinary language tags and POSIX locales."""
+    tag = value.strip().split(".", 1)[0].split("@", 1)[0].replace("_", "-")
+    if not re.fullmatch(r"[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{2,8})*", tag) or tag.lower() in {"und", "auto"}:
+        return None
+    language, *subtags = tag.lower().split("-")
+    return "-".join([language, *(part.upper() if len(part) == 2 else
+                                  part.title() if len(part) == 4 and part.isalpha() else part
+                                  for part in subtags)])
+
+
+def detect_system_language() -> str:
+    """Read locale settings without changing the process locale."""
+    for name in ("LC_ALL", "LC_MESSAGES", "LANG"):
+        value = os.environ.get(name)
+        if value:
+            tag = normalize_language_tag(value)
+            if tag:
+                return tag
+            break
+    if sys.platform == "darwin":
+        try:
+            result = subprocess.run(
+                ["/usr/bin/defaults", "read", "-g", "AppleLocale"],
+                capture_output=True, text=True, timeout=2, check=True,
+            )
+            tag = normalize_language_tag(result.stdout)
+            if tag:
+                return tag
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return "en"
+
+
+def _validate_preferred_language(value: str) -> str:
+    tag = normalize_language_tag(value)
+    if not tag:
+        raise WikiError(ErrorCode.INVALID_INPUT, "Provide a language tag such as en or zh-CN.")
+    return tag
+
+
+def read_preferred_language(vault: Vault) -> tuple[str, bool]:
+    config = json.loads(vault.checked_path(vault.config_path).read_text(encoding="utf-8"))
+    value = config.get("preferred_language")
+    tag = normalize_language_tag(value) if isinstance(value, str) else None
+    return (tag, True) if tag else (detect_system_language(), False)
+
+
+def write_preferred_language(vault: Vault, value: str) -> str:
+    tag = _validate_preferred_language(value)
+    with vault.write_lock():
+        path = vault.checked_path(vault.config_path)
+        config = json.loads(path.read_text(encoding="utf-8"))
+        config["preferred_language"] = tag
+        atomic_write_json(path, config)
+    return tag
+
+
+def init_vault(
+    vault_path: Path,
+    *,
+    attachments_dir: Path | None = None,
+    preferred_language: str | None = None,
+) -> dict[str, Any]:
     """Initialize a fresh Knowledge Wiki Vault, Git repository, and initial index."""
     root = vault_path.expanduser().resolve()
     config_path = root / STATE_DIRNAME / CONFIG_FILENAME
@@ -422,6 +487,7 @@ def init_vault(vault_path: Path, *, attachments_dir: Path | None = None) -> dict
                 },
             )
 
+    language = detect_system_language() if preferred_language is None else _validate_preferred_language(preferred_language)
     root.mkdir(parents=True, exist_ok=True)
 
     # Initialize git repository first so git config checks can inspect repo or global config.
@@ -462,6 +528,7 @@ def init_vault(vault_path: Path, *, attachments_dir: Path | None = None) -> dict
             "contract_version": CONTRACT_VERSION,
             "created_at": now,
             "attachments_dir": str(resolved_attachments),
+            "preferred_language": language,
         },
     )
 
@@ -473,6 +540,7 @@ def init_vault(vault_path: Path, *, attachments_dir: Path | None = None) -> dict
         "vault_path": str(root),
         "attachments_dir": str(resolved_attachments),
         "git_head": head,
+        "preferred_language": language,
         "git_author": {"name": author_name, "email": author_email},
         "index_path": "wiki/_index.md",
         "start_here_path": "START_HERE.md",

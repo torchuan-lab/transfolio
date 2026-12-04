@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 from pathlib import Path
 from typing import Any, Callable
@@ -21,6 +22,7 @@ from .adapters import (
     extract_web_article_html,
     render_pdf_evidence_md,
 )
+from .adapters.pdf import STDLIB_PDF_WARNING
 from .asr import (
     ASRAdapter,
     TranscriptDocument,
@@ -30,7 +32,11 @@ from .asr import (
     render_transcript_evidence_md,
 )
 from .errors import ErrorCode, WikiError
-from .vault import Vault, atomic_write_json, atomic_write_text, sha256_bytes, utc_now_iso
+from .feeds import episode_display_fields, format_duration_display, is_short_clip_duration
+from .vault import (
+    Vault, atomic_write_json, atomic_write_text, normalize_language_tag,
+    read_preferred_language, sha256_bytes, utc_now_iso,
+)
 
 DEFAULT_ADAPTERS: tuple[SourceAdapter, ...] = (
     ArxivAdapter(),
@@ -54,8 +60,57 @@ def _normalize_text(text: str) -> str:
     return normalized
 
 
+def _registry_path(vault: Vault, source_id: str) -> Path:
+    if not source_id or source_id in {".", ".."} or "/" in source_id or "\\" in source_id:
+        raise WikiError(ErrorCode.INVALID_INPUT, "Source ID must be a single path component.")
+    return vault.checked_path(vault.source_registry_dir / f"{source_id}.json")
+
+
+def _infer_source_language(text: str) -> str:
+    """Identify distinctive scripts and common English prose without guessing from Latin script alone."""
+    words = re.findall(r"[^\W\d_]+", text[:12000].lower())
+    counts = sum(len(word) for word in words)
+    if not counts:
+        return "unknown"
+    for language, script in (
+        ("ja", r"[ぁ-ヿ]"), ("ko", r"[가-힣]"), ("zh", r"[㐀-鿿]"),
+        ("ru", r"[а-яё]"), ("ar", r"[؀-ۿ]"),
+    ):
+        if sum(len(re.findall(script, word)) for word in words) / counts >= 0.15:
+            return language
+    english = {"the", "and", "of", "is", "to", "in", "that", "for", "with", "this", "are", "you"}
+    return "en" if sum(word in english for word in words) >= max(3, len(words) * 0.10) else "unknown"
+
+
+def _capture_context(vault: Vault, payload: CapturePayload, language: str) -> dict[str, Any]:
+    transcript = payload.transcript
+    declared = (transcript.language if transcript else None, payload.metadata.get("language"), language)
+    tags = (normalize_language_tag(value) for value in declared if isinstance(value, str))
+    source = next((tag for tag in tags if tag), None)
+    if source is None:
+        text = (" ".join(segment.text for segment in transcript.segments) if transcript
+                else payload.evidence_md.split("\n---\n", 1)[-1])
+        source = _infer_source_language(text)
+    preferred, configured = read_preferred_language(vault)
+    result: dict[str, Any] = {
+        "source_language": source,
+        "preferred_language": preferred,
+        "preferred_language_configured": configured,
+        "needs_translation": source != "unknown" and source.split("-")[0] != preferred.split("-")[0],
+    }
+    if payload.kind == "transcript":
+        duration = payload.metadata.get("duration_seconds")
+        if not isinstance(duration, (float, int)) or not math.isfinite(duration) or duration <= 0:
+            duration = transcript.duration_seconds if transcript else None
+        if duration is None and transcript and payload.metadata.get("imported_filename"):
+            duration = transcript.coverage_end_seconds or None
+        result.update(duration_seconds=duration, duration_display=format_duration_display(duration),
+                      is_short_clip=is_short_clip_duration(duration))
+    return result
+
+
 def _load_registry(vault: Vault, source_id: str) -> dict[str, Any]:
-    reg_path = vault.source_registry_dir / f"{source_id}.json"
+    reg_path = _registry_path(vault, source_id)
     if reg_path.is_file():
         return json.loads(reg_path.read_text(encoding="utf-8"))
     return {
@@ -64,7 +119,7 @@ def _load_registry(vault: Vault, source_id: str) -> dict[str, Any]:
     }
 
 
-def _persist_capture_payload(vault: Vault, payload: CapturePayload) -> dict[str, Any]:
+def _persist_capture_payload(vault: Vault, payload: CapturePayload, *, language: str) -> dict[str, Any]:
     """Persist CapturePayload into sources/<source-id>/<version>/ and update registry."""
     evidence_norm = _normalize_text(payload.evidence_md)
     evidence_bytes = evidence_norm.encode("utf-8")
@@ -72,17 +127,19 @@ def _persist_capture_payload(vault: Vault, payload: CapturePayload) -> dict[str,
     version = digest[:12]
 
     version_dir = vault.sources_dir / payload.source_id / version
-    evidence_path = version_dir / "evidence.md"
-    metadata_path = version_dir / "metadata.json"
-    transcript_path = version_dir / "transcript.json"
+    registry_path = _registry_path(vault, payload.source_id)
+    evidence_path = vault.checked_path(version_dir / "evidence.md")
+    metadata_path = vault.checked_path(version_dir / "metadata.json")
+    transcript_path = vault.checked_path(version_dir / "transcript.json")
 
     retrieved_at = utc_now_iso()
     reused = False
 
     with vault.write_lock():
+        context = _capture_context(vault, payload, language)
         if evidence_path.is_file() and sha256_bytes(evidence_path.read_bytes()) == digest:
             reused = True
-        else:
+        if not reused or not metadata_path.is_file() or (payload.transcript and not transcript_path.is_file()):
             version_dir.mkdir(parents=True, exist_ok=True)
             atomic_write_text(evidence_path, evidence_norm)
             if payload.transcript is not None:
@@ -104,12 +161,19 @@ def _persist_capture_payload(vault: Vault, payload: CapturePayload) -> dict[str,
                 "attachments": payload.attachments,
                 "warnings": payload.warnings,
                 "details": payload.metadata,
+                **context,
             }
             if payload.transcript is not None:
                 meta_doc["transcript_path"] = vault.relpath(transcript_path)
                 meta_doc["asr_backend"] = payload.transcript.backend
                 meta_doc["asr_model"] = payload.transcript.model
             atomic_write_json(metadata_path, meta_doc)
+        else:
+            meta_doc = json.loads(metadata_path.read_text(encoding="utf-8"))
+            details = {**payload.metadata, **meta_doc.get("details", {})}
+            refreshed = {**meta_doc, **context, "details": details}
+            if refreshed != meta_doc:
+                atomic_write_json(metadata_path, refreshed)
 
         reg = _load_registry(vault, payload.source_id)
         reg["source_id"] = payload.source_id
@@ -138,7 +202,7 @@ def _persist_capture_payload(vault: Vault, payload: CapturePayload) -> dict[str,
                 entry["transcript_path"] = vault.relpath(transcript_path)
             versions.append(entry)
         reg["versions"] = versions
-        atomic_write_json(vault.source_registry_dir / f"{payload.source_id}.json", reg)
+        atomic_write_json(registry_path, reg)
 
     suggested_digest_dir = vault.library_dir / payload.source_id / version
     return {
@@ -155,6 +219,7 @@ def _persist_capture_payload(vault: Vault, payload: CapturePayload) -> dict[str,
         "suggested_digest_path": f"library/{payload.source_id}/{version}/digest.md",
         "suggested_digest_dir_abs": str(suggested_digest_dir),
         "warnings": payload.warnings,
+        **context,
     }
 
 
@@ -167,7 +232,8 @@ def _record_partial_failure(vault: Vault, url: str, exc: WikiError) -> None:
         reg = _load_registry(vault, str(source_id))
         reg["source_id"] = str(source_id)
         reg["original_url"] = url
-        reg["status"] = f"partial_{exc.stage or 'failed'}"
+        if not reg.get("current_version"):
+            reg["status"] = f"partial_{exc.stage or 'failed'}"
         reg["last_attempt_at"] = utc_now_iso()
         reg["last_error"] = {
             "error_code": exc.error_code,
@@ -175,7 +241,7 @@ def _record_partial_failure(vault: Vault, url: str, exc: WikiError) -> None:
             "message": exc.message,
             "partial_artifacts": exc.partial_artifacts,
         }
-        atomic_write_json(vault.source_registry_dir / f"{source_id}.json", reg)
+        atomic_write_json(_registry_path(vault, str(source_id)), reg)
 
 
 def capture_url(
@@ -224,7 +290,7 @@ def capture_url(
         )
     except WikiError as exc:
         if exc.stage == "select_episode" and exc.repair_hints.get("container_kind"):
-            from .feeds import _source_capture_statuses, find_matching_subscription, format_duration_display
+            from .feeds import _source_capture_statuses, find_matching_subscription
 
             statuses = _source_capture_statuses(vault)
             target_url = str(exc.repair_hints.get("target") or url)
@@ -233,16 +299,7 @@ def capture_url(
             enriched_eps = []
             for idx, ep in enumerate(exc.repair_hints.get("recent_episodes") or [], start=1):
                 if isinstance(ep, dict):
-                    capture_status = statuses.get(ep.get("source_id"), "uncaptured")
-                    enriched_eps.append(
-                        {
-                            "index": idx,
-                            **ep,
-                            "capture_status": capture_status,
-                            "already_captured": capture_status == "captured",
-                            "duration_display": format_duration_display(ep.get("duration_seconds")),
-                        }
-                    )
+                    enriched_eps.append(episode_display_fields(ep, idx, statuses.get(ep.get("source_id"), "uncaptured")))
             exc.repair_hints["recent_episodes"] = enriched_eps
             exc.repair_hints["already_subscribed"] = existing_sub is not None
             exc.repair_hints["subscription_id"] = existing_sub["sub_id"] if existing_sub else None
@@ -251,7 +308,7 @@ def capture_url(
         _record_partial_failure(vault, url, exc)
         raise
 
-    result = _persist_capture_payload(vault, payload)
+    result = _persist_capture_payload(vault, payload, language=language)
     result["adapter"] = selected.name
     if progress_fn is not None:
         status_label = "reused" if result.get("reused") else "new"
@@ -322,13 +379,28 @@ def import_local_file(
 
     suffix = src_path.suffix.lower()
     resolved_source_id = source_id or f"import-{_slugify(src_path.stem)}"
-    resolved_url = original_url or f"file://{src_path}"
+    _registry_path(vault, resolved_source_id)
+    previous = _load_registry(vault, resolved_source_id)
+    resuming = str(previous.get("status", "")).startswith("partial_")
+    resumed_url = previous.get("original_url") if resuming else None
+    resolved_url = original_url or resumed_url or src_path.as_uri()
     transcript: TranscriptDocument | None = None
     extra_metadata: dict[str, Any] = {"imported_filename": src_path.name}
+    if resuming:
+        partial = (previous.get("last_error") or {}).get("partial_artifacts", {})
+        for key in ("duration_seconds", "description", "shownotes", "chapters", "show_title", "episode_title"):
+            if key in partial:
+                extra_metadata[key] = partial[key]
     warnings: list[str] = []
 
     if suffix == ".pdf":
-        pdf_info = extract_pdf_document(src_path)
+        try:
+            pdf_info = extract_pdf_document(src_path)
+        except WikiError as exc:
+            exc.repair_hints["source_id"] = resolved_source_id
+            if exc.repair_hints.get("fallback_command"):
+                exc.repair_hints["fallback_command"] += f" --source-id {resolved_source_id}"
+            raise
         resolved_title = title or pdf_info["title"] or src_path.stem.replace("-", " ").replace("_", " ").strip()
         evidence_md = render_pdf_evidence_md(
             source_id=resolved_source_id,
@@ -346,7 +418,7 @@ def import_local_file(
             }
         )
         if pdf_info["extractor"] == "stdlib":
-            warnings.append("Extracted via basic stdlib PDF fallback; install project dependencies (`./install.sh`) for full `pypdf` support.")
+            warnings.append(STDLIB_PDF_WARNING)
     else:
         raw_text = src_path.read_text(encoding="utf-8")
         resolved_title = title or src_path.stem.replace("-", " ").replace("_", " ").strip()
@@ -363,7 +435,7 @@ def import_local_file(
             parsed_html = extract_web_article_html(raw_text, fallback_url=resolved_url)
             resolved_title = title or parsed_html["title"] or resolved_title
             raw_text = parsed_html["body_md"]
-            extra_metadata["extractor"] = parsed_html["extractor"]
+            extra_metadata.update(extractor=parsed_html["extractor"], language=parsed_html.get("language"))
 
         if transcript is not None:
             evidence_md = render_transcript_evidence_md(
@@ -407,7 +479,7 @@ def import_local_file(
         metadata=extra_metadata,
         warnings=warnings,
     )
-    result = _persist_capture_payload(vault, payload)
+    result = _persist_capture_payload(vault, payload, language=language)
     result["adapter"] = "manual-import"
     return result
 
@@ -426,7 +498,7 @@ def read_source_evidence(
     if max_lines < 1:
         raise WikiError(ErrorCode.INVALID_INPUT, "max_lines must be >= 1.")
 
-    reg_path = vault.source_registry_dir / f"{source_id}.json"
+    reg_path = _registry_path(vault, source_id)
     if not reg_path.is_file():
         raise WikiError(
             ErrorCode.INVALID_INPUT,

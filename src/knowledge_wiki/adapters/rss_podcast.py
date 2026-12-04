@@ -22,7 +22,7 @@ from ..asr import (
 )
 from ..errors import ErrorCode, WikiError
 from ..vault import sha256_bytes
-from .base import CapturePayload, HttpFetcher, enrich_network_repair_hints
+from .base import CapturePayload, HttpFetcher, enrich_network_repair_hints, transcript_repair_hints
 
 _APPLE_PODCAST_RE = re.compile(r"podcasts\.apple\.com/.+/id(?P<show_id>\d+)", re.IGNORECASE)
 _XIAOYUZHOU_RE = re.compile(r"xiaoyuzhoufm\.com/episode/(?P<eid>[a-zA-Z0-9]+)", re.IGNORECASE)
@@ -45,6 +45,15 @@ def parse_xiaoyuzhou_podcast_url(url: str) -> str | None:
     """Return podcast ID if URL is a Xiaoyuzhou FM podcast show page link."""
     match = _XIAOYUZHOU_PODCAST_RE.search(url.strip())
     return match.group("pid") if match else None
+
+
+def xiaoyuzhou_show_repair_hints(pid: str) -> dict[str, str]:
+    return {
+        "source_id": f"xyz-show-{pid}",
+        "failure_category": "xiaoyuzhou_show_not_yet_supported",
+        "action": "Open the Xiaoyuzhou show, copy a specific episode URL (https://www.xiaoyuzhoufm.com/episode/...), and capture that URL.",
+        "fallback_command": "folio capture <xiaoyuzhou-episode-url>",
+    }
 
 
 def parse_xiaoyuzhou_podcast_show(raw_html: str, pid: str) -> dict[str, Any]:
@@ -87,7 +96,7 @@ def parse_xiaoyuzhou_podcast_show(raw_html: str, pid: str) -> dict[str, Any]:
         ErrorCode.FETCH_FAILED,
         f"Unable to extract Xiaoyuzhou podcast show episodes for pid={pid}.",
         stage="parse_feed",
-        repair_hints={"action": "Paste a specific Xiaoyuzhou episode URL (`https://www.xiaoyuzhoufm.com/episode/...`)."},
+        repair_hints=xiaoyuzhou_show_repair_hints(pid),
     )
 
 
@@ -146,6 +155,7 @@ def _parse_xiaoyuzhou_episode(raw_html: str, eid: str) -> dict[str, Any]:
                     "pub_date": str(ep.get("pubDate") or "")[:19],
                     "duration_seconds": float(dur) if isinstance(dur, (int, float)) else None,
                     "description": _strip_html(str(ep.get("shownotes") or ep.get("description") or "")),
+                    "shownotes": str(ep.get("shownotes") or ep.get("description") or ""),
                     "audio_url": audio_url,
                 }
         except ValueError:
@@ -162,6 +172,7 @@ def _parse_xiaoyuzhou_episode(raw_html: str, eid: str) -> dict[str, Any]:
         "pub_date": "",
         "duration_seconds": None,
         "description": parser.og.get("og:description") or parser.og.get("description") or "",
+        "shownotes": parser.og.get("og:description") or parser.og.get("description") or "",
         "audio_url": audio_url,
     }
 
@@ -229,6 +240,7 @@ def _parse_rss_episodes(xml_bytes: bytes) -> tuple[str, list[dict[str, Any]]]:
             break
     container = channel if channel is not None else root
     show_title = _child_text(container, "title") or "Untitled Podcast"
+    feed_language = _child_text(container, "language") or container.attrib.get("{http://www.w3.org/XML/1998/namespace}lang", "")
 
     episodes: list[dict[str, Any]] = []
     for elem in container:
@@ -243,7 +255,9 @@ def _parse_rss_episodes(xml_bytes: bytes) -> tuple[str, list[dict[str, Any]]]:
                     link = child.attrib["href"].strip()
                     break
         pub_date = _child_text(elem, "pubdate", "published", "updated")
-        description = _strip_html(_child_text(elem, "encoded", "description", "summary", "content"))
+        shownotes = (_child_text(elem, "encoded") or _child_text(elem, "content")
+                     or _child_text(elem, "description", "summary"))
+        description = _strip_html(shownotes)
         duration_raw = _child_text(elem, "duration")
         duration_seconds = _parse_duration_seconds(duration_raw)
 
@@ -271,6 +285,8 @@ def _parse_rss_episodes(xml_bytes: bytes) -> tuple[str, list[dict[str, Any]]]:
                 "link": link,
                 "pub_date": pub_date,
                 "description": description,
+                "shownotes": shownotes,
+                "language": feed_language,
                 "duration_seconds": duration_seconds,
                 "audio_url": audio_url,
                 "audio_type": audio_type,
@@ -414,6 +430,7 @@ class RssPodcastAdapter:
                         f"No recent episode in Xiaoyuzhou show '{show['name']}' matched --episode '{episode_hint}'.",
                         stage="select_episode",
                         repair_hints={
+                            **xiaoyuzhou_show_repair_hints(xyz_pid),
                             "container_kind": "podcast_rss",
                             "channel_name": show["name"],
                             "target": show["target"],
@@ -440,6 +457,7 @@ class RssPodcastAdapter:
                 f"'{show['name']}' is a Xiaoyuzhou podcast show page, not a single episode. Pick an episode to capture and ask whether to subscribe.",
                 stage="select_episode",
                 repair_hints={
+                    **xiaoyuzhou_show_repair_hints(xyz_pid),
                     "container_kind": "podcast_rss",
                     "channel_name": show["name"],
                     "target": show["target"],
@@ -464,7 +482,7 @@ class RssPodcastAdapter:
                     f"Failed to fetch Xiaoyuzhou episode {xyz_eid}: {exc}",
                     stage="fetch_episode",
                     partial_artifacts={"source_id": f"xyz-{xyz_eid}"},
-                    repair_hints=enrich_network_repair_hints({"episode_url": url}, exc, target_url=url),
+                    repair_hints=enrich_network_repair_hints({**transcript_repair_hints(f"xyz-{xyz_eid}"), "episode_url": url}, exc, target_url=url),
                 ) from exc
             ep_info = _parse_xiaoyuzhou_episode(xyz_html, xyz_eid)
             show_title = ep_info["show_title"]
@@ -474,6 +492,7 @@ class RssPodcastAdapter:
                 "link": url,
                 "pub_date": ep_info["pub_date"],
                 "description": ep_info["description"],
+                "shownotes": ep_info["shownotes"],
                 "duration_seconds": ep_info["duration_seconds"],
                 "audio_url": ep_info["audio_url"],
                 "audio_type": "audio/mp4",
@@ -493,7 +512,7 @@ class RssPodcastAdapter:
                 canonical_url=canonical_url,
                 attachments_dir=attachments_dir,
                 asr_adapter=asr_adapter,
-                language=language if language != "auto" else "zh",
+                language=language,
                 download_media=download_media,
                 http_get=http_get,
             )
@@ -617,6 +636,12 @@ class RssPodcastAdapter:
         http_get: HttpFetcher,
     ) -> CapturePayload:
         warnings: list[str] = []
+        repair = transcript_repair_hints(source_id)
+        partial = {
+            "source_id": source_id, "show_title": show_title, "episode_title": episode["title"],
+            "feed_url": feed_url, "audio_url": audio_url, "duration_seconds": episode["duration_seconds"],
+            "description": episode["description"], "shownotes": episode.get("shownotes", ""),
+        }
         attachments: list[dict[str, Any]] = []
         audio_local_path: Path | None = None
 
@@ -635,9 +660,9 @@ class RssPodcastAdapter:
                         ErrorCode.FETCH_FAILED,
                         f"Failed to download podcast audio from {audio_url}: {exc}",
                         stage="download_audio",
-                        partial_artifacts={"source_id": source_id, "feed_url": feed_url, "episode_title": episode["title"]},
+                        partial_artifacts=partial,
                         repair_hints=enrich_network_repair_hints(
-                            {"audio_url": audio_url, "action": "Retry capture or provide a local transcript via `folio import`."},
+                            {**repair, "audio_url": audio_url},
                             exc,
                             target_url=url,
                         ),
@@ -661,38 +686,29 @@ class RssPodcastAdapter:
                     t_bytes,
                     transcript_url=best_transcript["url"],
                     mime_type=best_transcript.get("type", ""),
-                    language=best_transcript.get("language") or language,
+                    language=best_transcript.get("language") or episode.get("language") or language,
                     duration_seconds=episode["duration_seconds"],
                 )
             except Exception as exc:
                 warnings.append(f"Publisher transcript fetch failed ({exc}).")
 
         if transcript is None and asr_adapter is not None and audio_local_path is not None:
-            transcript = asr_adapter.transcribe(
-                audio_local_path,
-                language=language,
-                duration_seconds=episode["duration_seconds"],
-            )
+            try:
+                transcript = asr_adapter.transcribe(
+                    audio_local_path, language=language, duration_seconds=episode["duration_seconds"],
+                )
+            except WikiError as exc:
+                exc.partial_artifacts.update(partial, audio_local_path=str(audio_local_path))
+                exc.repair_hints = {**repair, **exc.repair_hints}
+                raise
 
-        if transcript is None:
+        if transcript is None or not transcript.segments:
             raise WikiError(
                 ErrorCode.ASR_UNAVAILABLE,
-                f"Episode '{episode['title']}' has no publisher transcript and no active ASR backend configured.",
+                f"Episode '{episode['title']}' has no usable publisher transcript or ASR transcript.",
                 stage="transcribe",
-                partial_artifacts={
-                    "source_id": source_id,
-                    "show_title": show_title,
-                    "episode_title": episode["title"],
-                    "feed_url": feed_url,
-                    "audio_url": audio_url,
-                    "audio_local_path": str(audio_local_path) if audio_local_path else None,
-                },
-                repair_hints={
-                    "action": "Re-run with `--asr qwen3-asr` (with local ASR running) or import a transcript via `folio import <path> --kind transcript --source-id "
-                    + source_id
-                    + "`.",
-                    "source_id": source_id,
-                },
+                partial_artifacts={**partial, "audio_local_path": str(audio_local_path) if audio_local_path else None},
+                repair_hints=repair,
             )
 
         evidence_md = render_transcript_evidence_md(
@@ -727,6 +743,8 @@ class RssPodcastAdapter:
                 "guid": episode["guid"],
                 "published": episode["pub_date"],
                 "description": episode["description"],
+                "shownotes": episode.get("shownotes", ""),
+                "language": episode.get("language"),
                 "duration_seconds": episode["duration_seconds"],
                 "feed_url": feed_url,
                 "audio_url": audio_url,

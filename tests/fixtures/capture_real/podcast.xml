@@ -1,0 +1,106 @@
+<rss xmlns:ns0="http://www.itunes.com/dtds/podcast-1.0.dtd" xmlns:ns1="http://purl.org/rss/1.0/modules/content/" version="2.0">
+  <channel>
+    <title>The Changelog: Software Development, Open Source</title>
+    <language>en-us</language>
+    <item>
+      <title>Warp bets on the software factory (Interview)</title>
+      <guid isPermaLink="false">changelog.com/1/2840</guid>
+      <link>https://changelog.com/podcast/693</link>
+      <pubDate>Tue, 24 Nov 2026 20:00:00 +0000</pubDate>
+      <enclosure type="audio/mpeg" length="155714478" url="https://op3.dev/e/https://pscrb.fm/rss/p/https://cdn.changelog.com/uploads/podcast/693/the-changelog-693.mp3" />
+      <description>&lt;p&gt;Zach Lloyd, founder and CEO of Warp, is back to talk about what he calls the company&amp;#x27;s primary bet: Warp&lt;/p&gt;</description>
+      <ns0:duration>1:48:01</ns0:duration>
+      <ns1:encoded>&lt;p&gt;Zach Lloyd, founder and CEO of Warp, is back to talk about what he calls the company&#8217;s primary bet: Warp&lt;/p&gt;</ns1:encoded>
+    </item>
+    <item>
+      <title>A seminal moment in computing (Interview)</title>
+      <guid isPermaLink="false">changelog.com/1/2839</guid>
+      <link>https://changelog.com/podcast/692</link>
+      <pubDate>Fri, 20 Nov 2026 20:00:00 +0000</pubDate>
+      <enclosure type="audio/mpeg" length="105658851" url="https://op3.dev/e/https://pscrb.fm/rss/p/https://cdn.changelog.com/uploads/podcast/692/the-changelog-692.mp3" />
+      <description>&lt;p&gt;MG, founder and CEO of WorkOS, is back to talk about leading a company through what DHH called a seminal&lt;/p&gt;</description>
+      <ns0:duration>1:13:16</ns0:duration>
+      <ns1:encoded>&lt;p&gt;MG, founder and CEO of WorkOS, is back to talk about leading a company through what DHH called a seminal&lt;/p&gt;</ns1:encoded>
+    </item>
+    <item>
+      <title>Orbin' with Amp (Interview)</title>
+      <guid isPermaLink="false">changelog.com/1/2838</guid>
+      <link>https://changelog.com/podcast/691</link>
+      <pubDate>Wed, 18 Nov 2026 20:00:00 +0000</pubDate>
+      <enclosure type="audio/mpeg" length="121646011" url="https://op3.dev/e/https://pscrb.fm/rss/p/https://cdn.changelog.com/uploads/podcast/691/the-changelog-691.mp3" />
+      <description>&lt;p&gt;Quinn Slack is back and we&amp;#x27;re talking about the next level for Amp. Agents write the code, they review the&lt;/p&gt;</description>
+      <ns0:duration>1:24:22</ns0:duration>
+      <ns1:encoded>&lt;p&gt;Quinn Slack is back and we&#8217;re talking about the next level for Amp. Agents write the code, they review the&lt;/p&gt;</ns1:encoded>
+    </item>
+    <item>
+      <title>All your packages are belong to us (Interview)</title>
+      <guid isPermaLink="false">changelog.com/1/2837</guid>
+      <link>https://changelog.com/podcast/690</link>
+      <pubDate>Fri, 13 Nov 2026 03:00:00 +0000</pubDate>
+      <enclosure type="audio/mpeg" length="201299181" url="https://op3.dev/e/https://pscrb.fm/rss/p/https://cdn.changelog.com/uploads/podcast/690/the-changelog-690.mp3" />
+      <description>&lt;p&gt;AI agents can write the code, choose the packages, and run the install. Who&amp;#x27;s checking what they just invited onto&lt;/p&gt;</description>
+      <ns0:duration>2:19:41</ns0:duration>
+      <ns1:encoded>&lt;p&gt;AI agents can write the code, choose the packages, and run the install. Who&#8217;s checking what they just invited onto&lt;/p&gt;</ns1:encoded>
+    </item>
+    <item>
+      <title>We now have Kerr&#8217;s Law (Interview)</title>
+      <guid isPermaLink="false">changelog.com/1/2835</guid>
+      <link>https://changelog.com/podcast/689</link>
+      <pubDate>Wed, 04 Nov 2026 21:00:00 +0000</pubDate>
+      <enclosure type="audio/mpeg" length="211934258" url="https://op3.dev/e/https://pscrb.fm/rss/p/https://cdn.changelog.com/uploads/podcast/689/the-changelog-689.mp3" />
+      <description>&lt;p&gt;Dave Kerr created hacker laws, and now he finds himself reviewing agent-written code for them. Back on the show after&lt;/p&gt;</description>
+      <ns0:duration>2:27:04</ns0:duration>
+      <ns1:encoded>&lt;p&gt;Dave Kerr created hacker laws, and now he finds himself reviewing agent-written code for them. Back on the show after&lt;/p&gt;</ns1:encoded>
+    </item>
+    <item>
+      <title>The future is Postgres (Interview)</title>
+      <guid isPermaLink="false">changelog.com/1/2832</guid>
+      <link>https://changelog.com/podcast/688</link>
+      <pubDate>Wed, 28 Oct 2026 15:00:00 +0000</pubDate>
+      <enclosure type="audio/mpeg" length="153248014" url="https://op3.dev/e/https://pscrb.fm/rss/p/https://cdn.changelog.com/uploads/podcast/688/the-changelog-688.mp3" />
+      <description>&lt;p&gt;Craig Kerstiens returns to talk about the ever-expanding world of Postgres: a deliberately boring core, a thriving extension ecosystem, and&lt;/p&gt;</description>
+      <ns0:duration>1:46:19</ns0:duration>
+      <ns1:encoded>&lt;p&gt;Craig Kerstiens returns to talk about the ever-expanding world of Postgres: a deliberately boring core, a thriving extension ecosystem, and&lt;/p&gt;</ns1:encoded>
+    </item>
+    <item>
+      <title>Building what's next (Interview)</title>
+      <guid isPermaLink="false">changelog.com/1/2833</guid>
+      <link>https://changelog.com/podcast/687</link>
+      <pubDate>Thu, 22 Oct 2026 16:00:00 +0000</pubDate>
+      <enclosure type="audio/mpeg" length="173473836" url="https://op3.dev/e/https://pscrb.fm/rss/p/https://cdn.changelog.com/uploads/podcast/687/the-changelog-687.mp3" />
+      <description>&lt;p&gt;This week I&amp;#x27;m talking with Zeno Rocha, CEO of Resend, about scaling &amp;quot;boring&amp;quot; email to 3 million users, the secret&lt;/p&gt;</description>
+      <ns0:duration>2:00:21</ns0:duration>
+      <ns1:encoded>&lt;p&gt;This week I&#8217;m talking with Zeno Rocha, CEO of Resend, about scaling &#8220;boring&#8221; email to 3 million users, the secret&lt;/p&gt;</ns1:encoded>
+    </item>
+    <item>
+      <title>From zero to NanoClaw (Interview)</title>
+      <guid isPermaLink="false">changelog.com/1/2834</guid>
+      <link>https://changelog.com/podcast/686</link>
+      <pubDate>Fri, 09 Oct 2026 19:00:00 +0000</pubDate>
+      <enclosure type="audio/mpeg" length="234654580" url="https://op3.dev/e/https://pscrb.fm/rss/p/https://cdn.changelog.com/uploads/podcast/686/the-changelog-686.mp3" />
+      <description>&lt;p&gt;Gavriel Cohen, creator of NanoClaw and co-founder of NanoCo, joins Adam to explain how a 40-hour weekend project became a&lt;/p&gt;</description>
+      <ns0:duration>2:42:51</ns0:duration>
+      <ns1:encoded>&lt;p&gt;Gavriel Cohen, creator of NanoClaw and co-founder of NanoCo, joins Adam to explain how a 40-hour weekend project became a&lt;/p&gt;</ns1:encoded>
+    </item>
+    <item>
+      <title>Forking Cal.com to closed source (Interview)</title>
+      <guid isPermaLink="false">changelog.com/1/2836</guid>
+      <link>https://changelog.com/podcast/685</link>
+      <pubDate>Thu, 03 Sep 2026 20:00:00 +0000</pubDate>
+      <enclosure type="audio/mpeg" length="165091080" url="https://op3.dev/e/https://pscrb.fm/rss/p/https://cdn.changelog.com/uploads/podcast/685/the-changelog-685.mp3" />
+      <description>&lt;p&gt;This week I&amp;#x27;m joined by Peer Richelsen, co-founder of Cal.com. What if the majority of open source repositories are already&lt;/p&gt;</description>
+      <ns0:duration>1:54:32</ns0:duration>
+      <ns1:encoded>&lt;p&gt;This week I&#8217;m joined by Peer Richelsen, co-founder of Cal.com. What if the majority of open source repositories are already&lt;/p&gt;</ns1:encoded>
+    </item>
+    <item>
+      <title>Postgres at PlanetScale (Interview)</title>
+      <guid isPermaLink="false">changelog.com/1/2831</guid>
+      <link>https://changelog.com/podcast/684</link>
+      <pubDate>Tue, 25 Aug 2026 19:00:00 +0000</pubDate>
+      <enclosure type="audio/mpeg" length="147459633" url="https://op3.dev/e/https://pscrb.fm/rss/p/https://cdn.changelog.com/uploads/podcast/684/the-changelog-684.mp3" />
+      <description>&lt;p&gt;Sam Lambert is back after 4 years and he does not hold back! We cover $5 PlanetScale Postgres, the Neki&lt;/p&gt;</description>
+      <ns0:duration>1:42:17</ns0:duration>
+      <ns1:encoded>&lt;p&gt;Sam Lambert is back after 4 years and he does not hold back! We cover $5 PlanetScale Postgres, the Neki&lt;/p&gt;</ns1:encoded>
+    </item>
+    </channel>
+</rss>

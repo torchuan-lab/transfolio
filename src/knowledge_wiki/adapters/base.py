@@ -7,7 +7,7 @@ import errno
 from pathlib import Path
 import socket
 from typing import Any, Callable, Protocol
-from urllib.error import URLError
+from urllib.error import HTTPError, URLError
 
 from ..asr import ASRAdapter, TranscriptDocument
 
@@ -63,7 +63,11 @@ def enrich_network_repair_hints(
 ) -> dict[str, Any]:
     """Attach structured sandbox-network diagnostics when DNS/outbound network is restricted."""
     out = dict(hints)
+    if isinstance(exc, HTTPError) and exc.code in {401, 403, 429, 451}:
+        out.setdefault("failure_category", "http_blocked")
+        out["http_status"] = exc.code
     if is_network_restricted_error(exc):
+        out["failure_category"] = "network_restricted"
         out["network_restricted"] = True
         out["likely_cause"] = (
             "Outbound network/DNS appears blocked in the current shell sandbox "
@@ -75,6 +79,18 @@ def enrich_network_repair_hints(
             f"Or register the MCP server once via `folio setup` (or run `folio capture \"{target_url}\"` in a normal host terminal).",
         ]
     return out
+
+
+def transcript_repair_hints(source_id: str) -> dict[str, str]:
+    return {
+        "source_id": source_id,
+        "failure_category": "asr_required",
+        "action": (
+            "Check `folio asr status`, start or configure ASR, then retry capture. "
+            "If you have a transcript, import it with the same source ID."
+        ),
+        "fallback_command": f"folio import <transcript-file> --kind transcript --source-id {source_id}",
+    }
 
 
 @dataclass

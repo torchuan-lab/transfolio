@@ -6,6 +6,7 @@ import html
 import json
 import math
 import re
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -21,8 +22,9 @@ from .adapters.rss_podcast import (
     parse_xiaoyuzhou_podcast_show,
     parse_xiaoyuzhou_podcast_url,
     parse_xiaoyuzhou_url,
+    xiaoyuzhou_show_repair_hints,
 )
-from .adapters.youtube import extract_youtube_video_id
+from .adapters.youtube import _player_duration, _player_from_watch_page, extract_youtube_video_id
 from .errors import ErrorCode, WikiError
 from .evidence import validate_topic_id
 from .vault import Vault, atomic_write_json, sha256_bytes, utc_now_iso
@@ -177,6 +179,27 @@ def _parse_youtube_atom_feed(xml_bytes: bytes, *, limit: int) -> tuple[str, list
     return channel_name, items
 
 
+def _fill_youtube_durations(items: list[dict[str, Any]], http_get: HttpFetcher, *, live: bool) -> None:
+    def get_duration(item: dict[str, Any]) -> float | None:
+        try:
+            page = http_get(item["url"], 5).decode("utf-8", errors="replace")
+            return _player_duration(_player_from_watch_page(page) or {})
+        except Exception:
+            # Discovery can still render an item when its duration is unavailable.
+            return None
+
+    missing = [item for item in items if item.get("duration_seconds") is None]
+    if not missing:
+        return
+    if live:
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            durations = list(pool.map(get_duration, missing))
+    else:
+        durations = [get_duration(item) for item in missing]
+    for item, duration in zip(missing, durations):
+        item["duration_seconds"] = duration
+
+
 def _ytdlp_flat_playlist(url: str, *, limit: int) -> tuple[str, str | None, list[dict[str, Any]]] | None:
     """Fallback channel/playlist listing via project-managed `yt_dlp` Python library (no host CLI)."""
     try:
@@ -268,6 +291,7 @@ def inspect_youtube_channel(
         try:
             xml_bytes = http_get(feed_url, 25)
             name, items = _parse_youtube_atom_feed(xml_bytes, limit=limit)
+            _fill_youtube_durations(items, http_get, live=fetcher is None)
             return {
                 "kind": "youtube_channel",
                 "name": name,
@@ -342,7 +366,9 @@ def inspect_podcast_feed(
                 ErrorCode.FETCH_FAILED,
                 f"Failed to fetch Xiaoyuzhou podcast page {feed_url}: {exc}",
                 stage="fetch_feed",
-                repair_hints=enrich_network_repair_hints({"feed_url": feed_url}, exc, target_url=url),
+                repair_hints=enrich_network_repair_hints(
+                    {**xiaoyuzhou_show_repair_hints(xyz_pid), "feed_url": feed_url}, exc, target_url=url,
+                ),
             ) from exc
         parsed_show = parse_xiaoyuzhou_podcast_show(show_html, xyz_pid)
         return {
@@ -562,10 +588,26 @@ def _captured_source_ids(vault: Vault) -> set[str]:
 
 def format_duration_display(duration_seconds: float | int | None) -> str:
     """Format a positive duration as a rounded-up display minute count."""
-    if duration_seconds is None or duration_seconds <= 0:
+    if duration_seconds is None or not math.isfinite(duration_seconds) or duration_seconds <= 0:
         return "-"
     minutes = max(1, math.floor(duration_seconds / 60 + 0.5))
     return f"{minutes} 分钟"
+
+
+def is_short_clip_duration(duration_seconds: float | int | None) -> bool:
+    return isinstance(duration_seconds, (int, float)) and 0 < duration_seconds <= 90
+
+
+def episode_display_fields(item: dict[str, Any], index: int, capture_status: str) -> dict[str, Any]:
+    duration = item.get("duration_seconds")
+    return {
+        **item,
+        "index": index,
+        "duration_display": format_duration_display(duration),
+        "is_short_clip": is_short_clip_duration(duration),
+        "capture_status": capture_status,
+        "already_captured": capture_status == "captured",
+    }
 
 
 def find_matching_subscription(
@@ -609,17 +651,10 @@ def list_episodes(
         target=info["target"],
         resolved_feed_url=info["resolved_feed_url"],
     )
-    enriched_items: list[dict[str, Any]] = []
-    for idx, item in enumerate(info["items"], start=1):
-        enriched_items.append(
-            {
-                "index": idx,
-                **item,
-                "capture_status": statuses.get(item["source_id"], "uncaptured"),
-                "already_captured": statuses.get(item["source_id"]) == "captured",
-                "duration_display": format_duration_display(item.get("duration_seconds")),
-            }
-        )
+    enriched_items = [
+        episode_display_fields(item, idx, statuses.get(item["source_id"], "uncaptured"))
+        for idx, item in enumerate(info["items"], start=1)
+    ]
 
     return {
         "kind": info["kind"],
@@ -878,14 +913,8 @@ def check_subscriptions(
                 capture_status = statuses.get(src_id, "uncaptured")
                 already_cap = capture_status == "captured"
                 is_new = (not already_cap) and (src_id not in seen_set)
-                enriched = {
-                    "index": idx,
-                    **item,
-                    "already_captured": already_cap,
-                    "capture_status": capture_status,
-                    "duration_display": format_duration_display(item.get("duration_seconds")),
-                    "is_new": is_new,
-                }
+                enriched = episode_display_fields(item, idx, capture_status)
+                enriched["is_new"] = is_new
                 items_out.append(enriched)
                 if is_new:
                     new_items.append(enriched)
@@ -898,6 +927,7 @@ def check_subscriptions(
                     "kind": kind,
                     "name": sub["name"],
                     "topic_id": sub.get("topic_id"),
+                    "ask_subscribe": False,
                     "ok": True,
                     "new_count": len(new_items),
                     "new_items": new_items,

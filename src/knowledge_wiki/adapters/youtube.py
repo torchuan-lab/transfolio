@@ -5,6 +5,7 @@ from __future__ import annotations
 import dataclasses
 import html
 import json
+import math
 import re
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -22,7 +23,7 @@ from ..asr import (
 )
 from ..errors import ErrorCode, WikiError
 from ..vault import sha256_bytes
-from .base import CapturePayload, HttpFetcher, enrich_network_repair_hints
+from .base import CapturePayload, HttpFetcher, enrich_network_repair_hints, transcript_repair_hints
 
 _YT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
 _INNERTUBE_PLAYER_URL = "https://www.youtube.com/youtubei/v1/player"
@@ -353,6 +354,50 @@ def _ytdlp_py_download_audio(canonical_url: str, video_id: str, attachments_dir:
     raise RuntimeError(f"yt_dlp audio download failed: {last_err}")
 
 
+def _player_from_watch_page(watch_html: str) -> dict[str, Any] | None:
+    return (_extract_json_object_after(watch_html, "ytInitialPlayerResponse =")
+            or _extract_json_object_after(watch_html, '"ytInitialPlayerResponse":'))
+
+
+def _player_duration(player: dict[str, Any]) -> float | None:
+    raw = (player.get("videoDetails") or {}).get("lengthSeconds")
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return None
+    return value if math.isfinite(value) and value > 0 else None
+
+
+def _watch_chapters(watch_html: str) -> list[dict[str, Any]]:
+    data = _extract_json_object_after(watch_html, "ytInitialData =") or {}
+    path = ("playerOverlays", "playerOverlayRenderer", "decoratedPlayerBarRenderer",
+            "decoratedPlayerBarRenderer", "playerBar")
+    for key in path:
+        data = data.get(key) or {}
+    markers = (data.get("multiMarkersPlayerBarRenderer") or {}).get("markersMap") or []
+    tracks = {marker.get("key"): (marker.get("value") or {}).get("chapters") for marker in markers}
+    entries = ((data.get("chapteredPlayerBarRenderer") or {}).get("chapters")
+               or tracks.get("DESCRIPTION_CHAPTERS") or tracks.get("AUTO_CHAPTERS") or [])
+    chapters = []
+    for entry in entries:
+        chapter = entry.get("chapterRenderer") or {}
+        title = (chapter.get("title") or {}).get("simpleText")
+        start = chapter.get("timeRangeStartMillis")
+        if title and str(start).isdigit():
+            chapters.append({"start_time": int(start) / 1000, "title": title})
+    return chapters
+
+
+def _description_chapters(description: str) -> list[dict[str, Any]]:
+    chapters: list[dict[str, Any]] = []
+    for match in re.finditer(r"^\s*(\d+(?::[0-5]\d){1,2})[ \t]+(.+)$", description, re.MULTILINE):
+        timestamp, title = match.groups()
+        parts = timestamp.split(":")
+        seconds = sum(int(part) * 60**index for index, part in enumerate(reversed(parts)))
+        chapters.append({"start_time": seconds, "title": title.strip()})
+    return chapters
+
+
 def _extract_metadata_and_captions_from_player(
     player: dict[str, Any],
     *,
@@ -365,12 +410,7 @@ def _extract_metadata_and_captions_from_player(
     details = player.get("videoDetails") or {}
     title = str(details.get("title") or "").strip()
     channel = str(details.get("author") or "").strip()
-    duration_seconds: float | None = None
-    if details.get("lengthSeconds"):
-        try:
-            duration_seconds = float(details["lengthSeconds"])
-        except ValueError:
-            duration_seconds = None
+    duration_seconds = _player_duration(player)
     micro = (player.get("microformat") or {}).get("playerMicroformatRenderer") or {}
     upload_date = str(micro.get("publishDate") or micro.get("uploadDate") or "")[:10]
     default_lang = str(details.get("defaultAudioLanguage") or "")
@@ -398,7 +438,10 @@ def _extract_metadata_and_captions_from_player(
                     transcript = doc
                     break
             except Exception as sub_exc:
-                warnings.append(f"Caption track {track_lang} ({ext}) fetch failed: {sub_exc}")
+                # Caption URLs may contain short-lived signatures.
+                status = getattr(sub_exc, "code", None)
+                reason = f"HTTP {status}" if status else type(sub_exc).__name__
+                warnings.append(f"Caption track {track_lang} ({ext}) fetch failed: {reason}")
         if transcript is not None:
             break
 
@@ -503,6 +546,11 @@ class YoutubeAdapter:
 
         # Path 1 (Live primary, pure stdlib): YouTube Android InnerTube player API (fast, reliable, avoids web 429).
         innertube_err: Exception | None = None
+        player: dict[str, Any] = {}
+        description = ""
+        chapters: list[dict[str, Any]] = []
+        watch_html = ""
+        failure_hints = transcript_repair_hints(source_id)
         if fetcher is None:
             try:
                 player = _fetch_innertube_player(video_id)
@@ -516,33 +564,38 @@ class YoutubeAdapter:
                         prefer_json3=False,
                     )
                 )
-                if transcript is None:
-                    warnings.extend(sub_warns)
+                warnings.extend(sub_warns)
+                description = str((player.get("videoDetails") or {}).get("shortDescription") or "")
             except Exception as exc:
                 innertube_err = exc
 
         # Path 2 (Offline unit tests with injected fetcher OR fallback when InnerTube lacked captions): watch page parser.
-        if transcript is None and (fetcher is not None or not title):
+        if transcript is None:
             try:
                 watch_html = http_get(canonical_url, 30).decode("utf-8", errors="replace")
             except Exception as exc:
-                raise WikiError(
-                    ErrorCode.FETCH_FAILED,
-                    f"Failed to fetch YouTube watch page for {video_id}: {exc}",
-                    stage="fetch_metadata",
-                    partial_artifacts={"source_id": source_id, "video_id": video_id},
-                    repair_hints=enrich_network_repair_hints(
-                        {"canonical_url": canonical_url},
-                        exc if innertube_err is None else innertube_err,
-                        target_url=url,
-                    ),
-                ) from exc
+                if not title:
+                    hints = enrich_network_repair_hints(
+                        {**failure_hints, "canonical_url": canonical_url}, exc, target_url=url,
+                    )
+                    if not hints.get("network_restricted"):
+                        hints = enrich_network_repair_hints(hints, innertube_err, target_url=url)
+                    if hints.get("http_status") and not hints.get("network_restricted"):
+                        hints["failure_category"] = "http_blocked"
+                    raise WikiError(
+                        ErrorCode.FETCH_FAILED,
+                        f"Failed to fetch YouTube watch page for {video_id}: {exc}",
+                        stage="fetch_metadata",
+                        partial_artifacts={"source_id": source_id, "video_id": video_id},
+                        repair_hints=hints,
+                    ) from exc
+                watch_html = ""
 
-            player = _extract_json_object_after(watch_html, "ytInitialPlayerResponse =")
-            if player is None:
-                player = _extract_json_object_after(watch_html, '"ytInitialPlayerResponse":')
-            if player is not None:
-                w_title, w_channel, w_date, w_dur, w_tr, _ = _extract_metadata_and_captions_from_player(
+            watch_player = _player_from_watch_page(watch_html)
+            if watch_player is not None:
+                player = watch_player
+                description = str((player.get("videoDetails") or {}).get("shortDescription") or description)
+                w_title, w_channel, w_date, w_dur, w_tr, w_warnings = _extract_metadata_and_captions_from_player(
                     player,
                     video_id=video_id,
                     language=language,
@@ -554,21 +607,22 @@ class YoutubeAdapter:
                 upload_date = upload_date or w_date
                 duration_seconds = duration_seconds if duration_seconds is not None else w_dur
                 transcript = transcript or w_tr
+                warnings.extend(w_warnings)
             elif fetcher is not None:
                 raise WikiError(
                     ErrorCode.FETCH_FAILED,
                     f"Unable to locate ytInitialPlayerResponse for YouTube video {video_id}.",
                     stage="parse_metadata",
                     partial_artifacts={"source_id": source_id, "video_id": video_id},
-                    repair_hints={
-                        "action": f"Import subtitles via `folio import <sub.vtt|json3> --kind transcript --source-id {source_id}`.",
-                    },
+                    repair_hints={**failure_hints, "failure_category": "platform_anti_crawl"},
                 )
 
         # Path 3 (Managed in-project `yt_dlp` Python library fallback for captions/metadata in live runs).
         if transcript is None and fetcher is None:
             info = _ytdlp_py_extract_info(canonical_url)
             if info is not None:
+                description = description or str(info.get("description") or "")
+                chapters = info.get("chapters") or []
                 title = title or str(info.get("title") or "").strip()
                 channel = channel or str(info.get("channel") or info.get("uploader") or "").strip()
                 raw_date = str(info.get("upload_date") or "").strip()
@@ -594,6 +648,17 @@ class YoutubeAdapter:
 
         if not title:
             title = f"YouTube Video {video_id}"
+        chapters = chapters or _description_chapters(description)
+        if not watch_html and transcript is not None and not chapters and fetcher is None:
+            try:
+                watch_html = http_get(canonical_url, 8).decode("utf-8", errors="replace")
+            except OSError:
+                pass
+        chapters = chapters or _watch_chapters(watch_html)
+        partial = {
+            "source_id": source_id, "video_id": video_id, "title": title, "channel": channel,
+            "duration_seconds": duration_seconds, "description": description, "chapters": chapters,
+        }
 
         # Optional audio download & local ASR fallback (via project-managed `yt_dlp` Python library).
         attachments: list[dict[str, Any]] = []
@@ -616,38 +681,28 @@ class YoutubeAdapter:
                         ErrorCode.FETCH_FAILED,
                         f"Failed to download YouTube audio for ASR: {exc}",
                         stage="download_audio",
-                        partial_artifacts={"source_id": source_id, "video_id": video_id, "title": title},
-                        repair_hints=enrich_network_repair_hints({"canonical_url": canonical_url}, exc, target_url=url),
+                        partial_artifacts=partial,
+                        repair_hints=enrich_network_repair_hints({**failure_hints, "canonical_url": canonical_url}, exc, target_url=url),
                     ) from exc
                 warnings.append(f"Audio download skipped: {exc}")
 
         if transcript is None and asr_adapter is not None and audio_local_path is not None:
-            transcript = asr_adapter.transcribe(
-                audio_local_path,
-                language=language,
-                duration_seconds=duration_seconds,
-            )
+            try:
+                transcript = asr_adapter.transcribe(audio_local_path, language=language, duration_seconds=duration_seconds)
+            except WikiError as exc:
+                exc.partial_artifacts.update(partial, audio_local_path=str(audio_local_path))
+                exc.repair_hints = {**failure_hints, **exc.repair_hints}
+                raise
 
         if transcript is None or not transcript.segments:
+            if any("HTTP 429" in warning for warning in warnings):
+                failure_hints["caption_failure_category"] = "http_blocked"
             raise WikiError(
                 ErrorCode.ASR_UNAVAILABLE,
-                f"YouTube video '{title}' ({video_id}) has no available captions and no active ASR backend configured.",
+                f"YouTube video '{title}' ({video_id}) has no usable captions or ASR transcript.",
                 stage="transcribe",
-                partial_artifacts={
-                    "source_id": source_id,
-                    "video_id": video_id,
-                    "title": title,
-                    "channel": channel,
-                    "duration_seconds": duration_seconds,
-                    "audio_local_path": str(audio_local_path) if audio_local_path else None,
-                },
-                repair_hints={
-                    "source_id": source_id,
-                    "action": (
-                        "Re-run with `--asr qwen3-asr` (with local ASR running) or import subtitles via "
-                        f"`folio import <sub.vtt|json3> --kind transcript --source-id {source_id}`."
-                    ),
-                },
+                partial_artifacts={**partial, "audio_local_path": str(audio_local_path) if audio_local_path else None},
+                repair_hints=failure_hints,
             )
 
         evidence_md = render_transcript_evidence_md(
@@ -661,6 +716,8 @@ class YoutubeAdapter:
                 "published": upload_date,
             },
         )
+        if transcript.backend == "youtube-auto-captions":
+            warnings.append("YouTube automatic captions may contain transcription errors.")
         warnings.extend(transcript.computed_warnings())
 
         return CapturePayload(
@@ -681,6 +738,8 @@ class YoutubeAdapter:
                 "duration_seconds": duration_seconds,
                 "asr_backend": transcript.backend,
                 "language": transcript.language,
+                "description": description,
+                "chapters": chapters,
             },
             warnings=warnings,
         )

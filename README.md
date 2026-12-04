@@ -274,9 +274,13 @@ folio feed digest-config --disable
 
 #### CLI Quick Reference
 
+Existing Vaults without a saved preference use the system language. Run `folio --vault ./vault config --preferred-language zh-CN` to save a preference.
+
 | Command | Arguments / Role |
 | --- | --- |
-| `init` | `[vault] [--attachments <dir>]` (defaults to `./vault`) |
+| `init` | `[vault] [--attachments <dir>] [--preferred-language <lang>]` (defaults to `./vault` and the system language) |
+| `setup` | `[--preferred-language <lang>]` sets the language when initializing a fresh Vault |
+| `config` | `[--preferred-language <lang>]` reads or updates the Vault preference |
 | `doctor` | `[--bin-dir <dir>] [--human]` — offline, read-only environment & active Vault ASR check |
 | `update` | `[--check] [--remote <name>] [--branch <name>] [--skip-deps\|--sync-deps] [--bin-dir <dir>] [--human]` — check for or apply safe TransFolio updates |
 | `capture` | `<url-or-pdf> [--asr <auto\|none\|qwen3-asr\|whisper>] [--asr-endpoint <url>] [--lang <tag>] [--download-media] [--episode <hint>]` |

@@ -67,7 +67,7 @@ from .proposals import (
 from .publish import publish_proposal
 from .query import list_topics, search_wiki, show_topic, vault_status
 from .transactions import recover_vault
-from .vault import init_vault, load_vault, resolve_vault_path
+from .vault import init_vault, load_vault, read_preferred_language, resolve_vault_path, write_preferred_language
 from .demo import create_demo_vault
 from .human_format import render_human_error, render_human_response
 from .updater import run_update
@@ -150,6 +150,11 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="External directory for raw PDFs and media attachments.",
     )
+
+    p_init.add_argument("--preferred-language", help="Preferred language tag (defaults to the system language).")
+    p_config = sub.add_parser("config", help="Read or set the Vault's preferred language.")
+    _add_human_option(p_config)
+    p_config.add_argument("--preferred-language", help="Save a preferred language tag, such as en or zh-CN.")
 
     # folio capture <url-or-local-pdf>
     p_cap = sub.add_parser(
@@ -617,6 +622,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_setup.add_argument(
         "--attachments", default=None, help="External attachments directory path."
     )
+    p_setup.add_argument("--preferred-language", help="Preferred language tag for the new Vault.")
     p_setup.add_argument(
         "--json",
         action="store_true",
@@ -909,6 +915,7 @@ def main(argv: list[str] | None = None) -> int:
                 bin_dir=bin_dir,
                 vault_path=target_vault,
                 attachments_dir=attachments,
+                preferred_language=args.preferred_language,
                 assume_yes=args.yes,
                 print_fn=(lambda _msg: None) if args.json_output else print,
             )
@@ -991,11 +998,25 @@ def main(argv: list[str] | None = None) -> int:
 
         if cmd == "init":
             attachments = Path(args.attachments) if args.attachments else None
-            data = init_vault(Path(args.target_vault), attachments_dir=attachments)
+            data = init_vault(
+                Path(args.target_vault), attachments_dir=attachments, preferred_language=args.preferred_language,
+            )
             _emit_result(cmd, data, human=human)
             return 0
 
         vault = load_vault(_resolve_vault_arg(args.vault))
+
+        if cmd == "config":
+            if args.preferred_language is None:
+                preferred, configured = read_preferred_language(vault)
+            else:
+                preferred = write_preferred_language(vault, args.preferred_language)
+                configured = True
+            _emit_result(cmd, {
+                "preferred_language": preferred,
+                "preferred_language_configured": configured,
+            }, human=human)
+            return 0
 
         if cmd == "capture":
             asr_adapter = resolve_asr_adapter(

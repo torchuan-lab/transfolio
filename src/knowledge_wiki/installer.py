@@ -1157,6 +1157,7 @@ def run_interactive_setup(
     bin_dir: Path | None = None,
     vault_path: Path | None = None,
     attachments_dir: Path | None = None,
+    preferred_language: str | None = None,
     assume_yes: bool = False,
     open_obsidian: bool | None = None,
     configure_mcp: bool | None = None,
@@ -1339,9 +1340,10 @@ def run_interactive_setup(
                 if (chosen_vault / ".git").exists():
                     check_git_author(chosen_vault)
 
-            vault_result = init_vault(chosen_vault, attachments_dir=chosen_attach)
+            vault_result = init_vault(chosen_vault, attachments_dir=chosen_attach, preferred_language=preferred_language)
             print_fn(f"  {_style('✓', '32')} Vault 初始化完成: {vault_result['vault_path']}")
             print_fn(f"    附件目录: {vault_result['attachments_dir']}")
+            print_fn(f"    常用语言: {vault_result['preferred_language']}")
 
         # Open in Obsidian safely: `obsidian://open?path=` only works for vaults already
         # registered in obsidian.json; for a brand-new Vault, guide the 1-time registration.
