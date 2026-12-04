@@ -327,7 +327,7 @@ class TestWorkflow(unittest.TestCase):
         self.assertNotIn("pending-only-phrase", shown["body"])
         self.assertEqual(shown["git_head"], published["published_commit"])
         self.assertEqual(shown["content"], self.read(f"wiki/{TOPIC}.md"))
-        self.assertIn(f"[[wiki/{TOPIC}|{TITLE}]]", self.read("wiki/_index.md"))
+        self.assertIn(f"[{TITLE}](./{TOPIC}.md)", self.read("wiki/_index.md"))
         self.assertEqual(hits[0]["evidence_paths"], [source["evidence_path"] for source in sources])
         self.assertEqual([item["evidence_path"] for item in shown["verified_citations"]], hits[0]["evidence_paths"])
         for citation in shown["verified_citations"]:
@@ -438,13 +438,24 @@ class TestWorkflow(unittest.TestCase):
         self.assertFalse(reviewed["stale"])
         self.assertEqual(reviewed["seal_sha256"], proposal["seal_sha256"])
         self.assertEqual(self.git("rev-parse", "HEAD"), dream_commit)
+        log_before_revert = (self.vault.wiki_dir / "_log.md").read_bytes()
         result = self.publish(reviewed)
         after = self.git("log", "--format=%H").splitlines()
         self.assertEqual(after, [result["published_commit"], *history])
         self.assertIn(baseline["published_commit"], after)
         self.assertIn(dream_commit, after)
         self.assertEqual(self.git("rev-parse", "HEAD^"), dream_commit)
-        self.assertEqual(self.formal(), before)
+        original_wiki, original_relations = before
+        restored_wiki, restored_relations = self.formal()
+        self.assertEqual(restored_relations, original_relations)
+        self.assertEqual(restored_wiki[f"{TOPIC}.md"], original_wiki[f"{TOPIC}.md"])
+        log = restored_wiki["_log.md"]
+        self.assertTrue(log.startswith(log_before_revert))
+        self.assertIn(f"revert | {TOPIC} (r1)".encode("utf-8"), log[len(log_before_revert):])
+        old_log_hash = hashlib.sha256(original_wiki["_log.md"]).hexdigest().encode("ascii")
+        new_log_hash = hashlib.sha256(log).hexdigest().encode("ascii")
+        self.assertIn(b"<!-- knowledge-wiki-log-sha256 " + new_log_hash, restored_wiki["_index.md"])
+        self.assertEqual(restored_wiki["_index.md"].replace(new_log_hash, old_log_hash), original_wiki["_index.md"])
         self.assertEqual(self.cli("show", TOPIC)["verified_citations"], baseline["verified_citations"])
 
 

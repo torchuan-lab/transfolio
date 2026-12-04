@@ -31,6 +31,7 @@ from .feed_scheduler import (
     uninstall_feed_schedule,
 )
 from .auto_digest import read_auto_digest_config, configure_auto_digest
+from .lint import lint_vault
 from .proposals import list_proposals, prepare_ingest, review_proposal
 from .query import list_topics, search_wiki, show_topic, vault_status
 from .transactions import recover_vault
@@ -242,6 +243,22 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 "vault": {"type": "string", "description": "Optional Vault path."},
             },
             "required": ["topic"],
+        },
+    },
+    {
+        "name": "wiki_lint",
+        "description": "Inspect published wiki links, size, freshness, and relative dates (read-only).",
+        "annotations": {
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "vault": {"type": "string", "description": "Optional Vault path."},
+            },
         },
     },
     {
@@ -591,7 +608,10 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
 
 MCP_PROFILES: dict[str, tuple[str, ...]] = {
     "bridge": ("wiki_capture", "wiki_list_episodes", "wiki_feed_add", "wiki_feed_check", "wiki_feed_sync", "wiki_asr_status"),
-    "reader": ("wiki_topics", "wiki_search", "wiki_show", "wiki_read_evidence", "wiki_sources", "wiki_status", "wiki_capture"),
+    "reader": (
+        "wiki_topics", "wiki_search", "wiki_show", "wiki_read_evidence", "wiki_sources", "wiki_status", "wiki_capture",
+        "wiki_lint",
+    ),
     "full": tuple(item["name"] for item in TOOL_DEFINITIONS),
 }
 
@@ -779,6 +799,8 @@ class KnowledgeWikiMcpServer:
                 data = {"count": len(items), "status_filter": status_filter, "proposals": items}
             elif name == "wiki_status":
                 data = vault_status(vault)
+            elif name == "wiki_lint":
+                data = lint_vault(vault)
             elif name == "wiki_list_episodes":
                 url = str(args.get("url") or "").strip()
                 if not url:

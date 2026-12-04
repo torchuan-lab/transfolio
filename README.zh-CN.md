@@ -171,11 +171,11 @@ python3 scripts/run_demo_walkthrough.py --fast
 
 TransFolio 内置零依赖本地 stdio MCP 服务（`io.github.tonylt/transfolio`），支持按场景分层的 Profile 及只读 Resources / Prompts：
 
-| Profile | 默认适用客户端 | 实测工具占用 | 包含能力 |
+| Profile | 默认适用客户端 | 工具数 | 包含能力 |
 | --- | --- | --- | --- |
-| `bridge` | `codex`、`claude-code`、`folio agent` | 6 个工具（约 1,317 tokens） | 宿主机联网桥接工具（`wiki_capture`、`wiki_list_episodes`、`wiki_feed_*`、`wiki_asr_status`），本地 Vault 工作流交由 Skills + CLI 执行 |
-| `reader` | `claude-desktop`、`cursor`、`windsurf` | 7 个工具（约 1,109 tokens） | 检索与轻量采集工具（`wiki_topics`、`wiki_search`、`wiki_show`、`wiki_read_evidence`、`wiki_sources`、`wiki_status`、`wiki_capture`）+ 只读 Resources/Prompts（其中 `wiki_capture` 会写入新采集资料，其余工具与 Resources 严格只读） |
-| `full` | 直接运行 `folio mcp` | 24 个工具（约 3,953 tokens） | 全部 MCP 工具面（采集、订阅、定时同步、整理稿校验、准备/审阅/提案/状态/恢复） |
+| `bridge` | `codex`、`claude-code`、`folio agent` | 6 | 宿主机联网桥接工具（`wiki_capture`、`wiki_list_episodes`、`wiki_feed_*`、`wiki_asr_status`），本地 Vault 工作流交由 Skills + CLI 执行 |
+| `reader` | `claude-desktop`、`cursor`、`windsurf` | 8 | `wiki_topics`、`wiki_search`、`wiki_show`、`wiki_read_evidence`、`wiki_sources`、`wiki_status`、`wiki_lint`、`wiki_capture`，以及只读 Resources 和 Prompts。其中只有 `wiki_capture` 会写入 Vault。 |
+| `full` | 直接运行 `folio mcp` | 25 | 采集、订阅、定时同步、整理稿校验、准备、审阅、提案、状态、体检与恢复 |
 
 运行以下命令生成可直接粘贴的客户端配置。等 TransFolio 发布到 PyPI 后，可追加 `--uvx`。
 
@@ -245,9 +245,12 @@ folio status --human
 folio topics --human
 folio search "量化 批大小" --limit 5 --human
 folio show local-inference --human
+folio lint
 folio revert "$PUBLISHED_COMMIT" --reason "恢复到修订前的结论"
 folio recover
 ```
+
+`folio lint` 只读检查已提交的 wiki 页面，找出链接问题、过期内容、相对日期、页面膨胀和索引超限，并给出修复建议。MCP 的 `reader` 和 `full` Profile 支持 `wiki_lint`，`bridge` 可通过 `folio lint` 执行相同检查。
 
 `folio validate-digest` 和 `full` MCP profile 的 `wiki_validate_digest` 会读取整理稿 YAML frontmatter 中的 `depth`，缺省使用 `deep`。CLI 可用 `--depth skim`，MCP 参数可用 `"depth": "skim"`，校验 frontmatter、原文链接、摘要和导航。`deep` 会按来源类型执行完整校验。当前 MCP profile 未启用校验工具时，可用 `folio validate-digest`。
 

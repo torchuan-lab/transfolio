@@ -173,11 +173,11 @@ python3 scripts/run_demo_walkthrough.py --fast
 
 TransFolio's zero-dependency local MCP stdio server (`io.github.tonylt/transfolio`) exposes profiled toolsets plus read-only Resources and Prompts:
 
-| Profile | Default For | Measured Tool Footprint | Included Capabilities |
+| Profile | Default For | Tools | Included Capabilities |
 | --- | --- | --- | --- |
-| `bridge` | `codex`, `claude-code`, `folio agent` | 6 tools (~1,317 tokens) | Host-network tools (`wiki_capture`, `wiki_list_episodes`, `wiki_feed_*`, `wiki_asr_status`) while Skills + CLI handle local Vault work |
-| `reader` | `claude-desktop`, `cursor`, `windsurf` | 7 tools (~1,109 tokens) | Read/capture tools (`wiki_topics`, `wiki_search`, `wiki_show`, `wiki_read_evidence`, `wiki_sources`, `wiki_status`, `wiki_capture`) + read-only Resources/Prompts (`wiki_capture` writes newly captured sources; all other tools and Resources are strictly read-only) |
-| `full` | Direct `folio mcp` | 24 tools (~3,953 tokens) | Full MCP tool surface (capture, feeds, schedule, digest validation, prepare, review, proposals, status, recover) |
+| `bridge` | `codex`, `claude-code`, `folio agent` | 6 | Host-network tools (`wiki_capture`, `wiki_list_episodes`, `wiki_feed_*`, `wiki_asr_status`) while Skills + CLI handle local Vault work |
+| `reader` | `claude-desktop`, `cursor`, `windsurf` | 8 | `wiki_topics`, `wiki_search`, `wiki_show`, `wiki_read_evidence`, `wiki_sources`, `wiki_status`, `wiki_lint`, and `wiki_capture`, plus read-only Resources and Prompts. Of these tools, only `wiki_capture` writes to the Vault. |
+| `full` | Direct `folio mcp` | 25 | Capture, feeds, schedule, digest validation, prepare, review, proposals, status, lint, and recovery |
 
 To generate ready-to-paste client configs, run the commands below. Add `--uvx` only once TransFolio is available on PyPI.
 
@@ -247,9 +247,12 @@ folio status --human
 folio topics --human
 folio search "quantization batch" --limit 5 --human
 folio show local-inference --human
+folio lint
 folio revert "$PUBLISHED_COMMIT" --reason "Revert to pre-revision conclusion"
 folio recover
 ```
+
+`folio lint` checks committed pages for link and freshness issues, relative dates, page bloat, and index size. It returns diagnostics with repair hints and leaves the Vault untouched. MCP clients can use `wiki_lint` with the `reader` or `full` profile and `folio lint` with `bridge`.
 
 `folio validate-digest` and the full MCP profile's `wiki_validate_digest` read `depth` from the digest's YAML frontmatter and default to `deep`. Use `--depth skim` on the CLI or `"depth": "skim"` in MCP arguments to check the frontmatter, evidence link, summary, and navigation. Use `deep` for the source-specific checks. If the MCP profile omits the validation tool, run `folio validate-digest`.
 

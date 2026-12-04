@@ -734,7 +734,7 @@ def _revert_commit(vault: Vault, commit_ref: str, head: str) -> tuple[str, str, 
     if len(parents) != 2:
         raise WikiError(ErrorCode.SCOPE_VIOLATION, "A revert target must have exactly one parent.")
     changed = run_git(vault.root, ["diff-tree", "--no-commit-id", "--no-renames", "--name-only", "-r", "-z", commit]).stdout
-    formal_changes = set(filter(None, changed.split("\0"))) - {"wiki/_index.md"}
+    formal_changes = set(filter(None, changed.split("\0"))) - {"wiki/_index.md", "wiki/_log.md"}
     topics = set()
     for path in formal_changes:
         match = re.fullmatch(r"(?:wiki/([a-z0-9-]+)\.md|\.knowledge-wiki/topics/([a-z0-9-]+)\.json)", path)

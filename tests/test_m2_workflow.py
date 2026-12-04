@@ -92,7 +92,8 @@ class TestM2Workflow(WikiFixture):
         self.assertEqual(run_git(self.root, ["log", "-1", "--format=%s"]).stdout.strip(),
                          f"docs(wiki): publish quantization ({proposal_id} r2)")
         self.assertEqual(set(run_git(self.root, ["diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD"]).stdout.splitlines()),
-                         {"wiki/_index.md", "wiki/quantization.md", ".knowledge-wiki/topics/quantization.json"})
+                         {"wiki/_index.md", "wiki/_log.md", "wiki/quantization.md",
+                          ".knowledge-wiki/topics/quantization.json"})
         transaction = json.loads((self.root / published["transaction_path"]).read_text())
         self.assertEqual((transaction["status"], transaction["old_head"], transaction["new_head"]),
                          ("committed", start, new_head))
@@ -105,7 +106,7 @@ class TestM2Workflow(WikiFixture):
         topic = self.cli("topics")["topics"][0]
         self.assertEqual((topic["topic_id"], topic["title"], topic["source_count"]), ("quantization", "量化技术", 2))
         index = self.root / "wiki/_index.md"
-        self.assertIn("[[wiki/quantization|量化技术]]", index.read_text())
+        self.assertIn("[量化技术](./quantization.md)", index.read_text())
         self.assertEqual(index.read_text(), rebuild_index_md(self.vault))
         hits = self.cli("search", "单设备 QUANTIZATION", "--limit", "1")["hits"]
         self.assertEqual(hits[0]["topic_id"], "quantization")

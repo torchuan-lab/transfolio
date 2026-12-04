@@ -23,7 +23,8 @@ class TestM3Revert(M3Fixture):
     def test_restore_update_recovers_exact_page_relation_and_index(self) -> None:
         self.draft.write_bytes(self.candidate().replace("\n", "\r\n").encode("utf-8"))
         original = self.publish(self.seal())
-        old = {path: path.read_bytes() for path in (self.page, self.relation, self.index)}
+        old = {path: path.read_bytes() for path in (self.page, self.relation)}
+        old_index = self.index.read_text(encoding="utf-8")
         updated = self.publish_update("Overconfident claim [S1] [S2].")
         head = updated["published_commit"]
         proposal = self.cli("revert", head[:12], "--reason", "Reinstate the original language")
@@ -46,7 +47,12 @@ class TestM3Revert(M3Fixture):
         self.assertEqual(run_git(self.root, ["log", "-1", "--format=%s"]).stdout.strip(),
                          f"docs(wiki): revert {TOPIC} ({head[:12]}, {proposal['proposal_id']} r1)")
         self.assertEqual({path: path.read_bytes() for path in old}, old)
-        self.assertEqual(self.index.read_text(), rebuild_index_md(self.vault))
+        restored_index = self.index.read_text(encoding="utf-8")
+        self.assertEqual(restored_index, rebuild_index_md(self.vault))
+        self.assertEqual(
+            [line for line in restored_index.splitlines() if not line.startswith("<!-- knowledge-wiki-log-sha256 ")],
+            [line for line in old_index.splitlines() if not line.startswith("<!-- knowledge-wiki-log-sha256 ")],
+        )
         self.assert_ancestor(original["published_commit"])
         self.assert_ancestor(head)
 
@@ -73,7 +79,7 @@ class TestM3Revert(M3Fixture):
         self.assertIn(f"D\twiki/{TOPIC}.md", changes)
         self.assertIn(f"D\t.knowledge-wiki/topics/{TOPIC}.json", changes)
         tx = json.loads((self.root / published["transaction_path"]).read_text())
-        self.assertEqual([item.get("delete", False) for item in tx["files"]], [True, True, False])
+        self.assertEqual([item.get("delete", False) for item in tx["files"]], [True, True, False, False])
 
         restore_deletion = create_revert_proposal(self.vault, published["published_commit"])
         self.assertEqual(restore_deletion["revert_action"], "restore_page")

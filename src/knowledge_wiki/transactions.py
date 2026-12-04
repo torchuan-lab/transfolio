@@ -37,11 +37,13 @@ def _paths(vault: Vault, tx: dict[str, Any]) -> list[str]:
     paths = [entry["path"] for entry in tx["files"]]
     topic = tx["topic_id"]
     expected = [f"wiki/{topic}.md", f".knowledge-wiki/topics/{topic}.json", "wiki/_index.md"]
-    if paths != expected or not re.fullmatch(r"tx-[a-zA-Z0-9-]+", tx["tx_id"]):
+    # Publications journaled before the timeline log have three formal paths.
+    if paths not in (expected, [*expected, "wiki/_log.md"]) or not re.fullmatch(r"tx-[a-zA-Z0-9-]+", tx["tx_id"]):
         raise _conflict(tx, paths)
     try:
         topic_paths(vault, topic)
-        vault.checked_path(vault.wiki_dir / "_index.md")
+        for name in paths[2:]:
+            vault.checked_path(vault.root / name)
     except WikiError:
         # Report the lexical paths so aliases never become recovery targets.
         conflicts = []
@@ -52,7 +54,7 @@ def _paths(vault: Vault, tx: dict[str, Any]) -> list[str]:
                 conflicts.append(name)
         raise _conflict(tx, conflicts or paths) from None
     deletes = [entry.get("delete") is True for entry in tx["files"]]
-    if deletes != [tx.get("revert_action") == "delete_page"] * 2 + [False]:
+    if deletes != [tx.get("revert_action") == "delete_page"] * 2 + [False] * (len(paths) - 2):
         raise _conflict(tx, paths)
     return paths
 

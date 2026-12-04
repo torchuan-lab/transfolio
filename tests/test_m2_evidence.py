@@ -73,7 +73,10 @@ class TestM2Evidence(WikiFixture):
         header, body = parse_frontmatter(
             "---\r\ntitle: '模型''测试'\r\nsummary: Check: details\r\ntags:\r\n  - one\r\n- two\r\n---\r\n# Body\r\n",
         )
-        self.assertEqual(header, {"title": "模型'测试", "summary": "Check: details", "tags": ["one", "two"]})
+        self.assertEqual(header, {
+            "title": "模型'测试", "summary": "Check: details", "tags": ["one", "two"],
+            "type": "synthesis", "status": "active", "description": "Check: details",
+        })
         self.assertEqual(body, "# Body\n")
         inline, _ = parse_frontmatter('---\ntitle: Test\nsummary: Detail\ntags: ["x,y", z]\n---\n')
         self.assertEqual(inline["tags"], ["x,y", "z"])

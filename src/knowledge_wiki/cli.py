@@ -54,6 +54,7 @@ from .installer import (
     uninstall_knowledge_wiki,
     render_mcp_client_config,
 )
+from .lint import lint_vault
 from .mcp_server import serve_stdio
 from .proposals import (
     amend_proposal,
@@ -553,6 +554,8 @@ def build_parser() -> argparse.ArgumentParser:
     _add_human_option(search)
     search.add_argument("query")
     search.add_argument("--limit", type=int, default=10)
+    p_lint = sub.add_parser("lint", help="Inspect published wiki health without changing the Vault.")
+    _add_human_option(p_lint)
 
     # folio doctor & folio setup
     p_doc = sub.add_parser(
@@ -1323,6 +1326,8 @@ def main(argv: list[str] | None = None) -> int:
         elif cmd == "search":
             hits = search_wiki(vault, args.query, limit=args.limit)
             data = {"count": len(hits), "hits": hits}
+        elif cmd == "lint":
+            data = lint_vault(vault)
         else:
             raise WikiError(ErrorCode.INVALID_INPUT, f"Unknown command: {cmd}")
         _emit_result(cmd, data, human=human, vault_path=vault.root)

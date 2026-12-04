@@ -9,18 +9,42 @@ from typing import Any
 
 from . import CONTRACT_VERSION
 from .errors import ErrorCode, WikiError
-from .evidence import parse_frontmatter, verify_candidate_markdown
+from .evidence import PAGE_TYPES, parse_frontmatter, verify_candidate_markdown
 from .proposals import (
     _read_json, load_proposal, read_sealed_files, require_fresh, require_pending, revert_target, topic_paths,
 )
 from .transactions import commit_publication, published_transaction, recover_vault_locked
 from .vault import (
-    Vault, atomic_write_bytes, atomic_write_json, check_formal_tree_clean, check_git_author, run_git,
+    Vault, atomic_write_bytes, atomic_write_json, check_formal_tree_clean, check_git_author,
+    read_git_blob, run_git, sha256_bytes, utc_now_iso,
 )
 
 INDEX_HEADER = "# Knowledge Wiki Index"
 INDEX_ENTRY_PREFIX = "<!-- knowledge-wiki-topic "
 INDEX_ENTRY_SUFFIX = " -->"
+INDEX_MAX_LINES = 200
+INDEX_MAX_BYTES = 25_000
+
+
+def index_size(contents: bytes) -> dict[str, int]:
+    return {"lines": len(contents.splitlines()), "bytes": len(contents)}
+
+
+def index_budget_exceeded(size: dict[str, int]) -> bool:
+    return size["lines"] > INDEX_MAX_LINES or size["bytes"] > INDEX_MAX_BYTES
+
+
+def _index_warning(receipt: dict[str, Any], contents: bytes) -> dict[str, Any]:
+    size = index_size(contents)
+    if not index_budget_exceeded(size):
+        return receipt
+    warning = {
+        "error_code": "INDEX_BUDGET_EXCEEDED",
+        "message": "The wiki index exceeds 200 lines or 25 KB.",
+        "repair_hints": {"action": "Use an overview page to organize related topics."},
+        **size,
+    }
+    return {**receipt, "index_budget_exceeded": True, "warnings": [*receipt.get("warnings", []), warning]}
 
 
 def _topic_entry(topic_id: str, markdown: str, relation: dict[str, Any]) -> dict[str, Any]:
@@ -28,13 +52,22 @@ def _topic_entry(topic_id: str, markdown: str, relation: dict[str, Any]) -> dict
     return {"topic_id": topic_id, **frontmatter, "source_count": len(relation.get("sources", []))}
 
 
+def _uses_wikilinks(vault: Vault) -> bool:
+    try:
+        config = json.loads(vault.checked_path(vault.config_path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return isinstance(config, dict) and config.get("link_style") == "obsidian_wikilink"
+
+
 def _render_index(
     vault: Vault, replacement: dict[str, Any] | None = None, *, exclude_topic: str | None = None,
+    log: bytes = b"",
 ) -> str:
     vault.checked_path(vault.wiki_dir)
     entries = {}
     for page in sorted(vault.wiki_dir.glob("*.md")):
-        if page.name == "_index.md" or page.stem == exclude_topic:
+        if page.name in {"_index.md", "_log.md"} or page.stem == exclude_topic:
             continue
         page, relation = topic_paths(vault, page.stem)
         if page.is_file():
@@ -44,23 +77,45 @@ def _render_index(
     if replacement:
         entries[replacement["topic_id"]] = replacement
 
-    lines = [INDEX_HEADER, ""]
+    groups: dict[str, list[str]] = {page_type: [] for page_type in PAGE_TYPES}
+    wikilinks = _uses_wikilinks(vault)
     for topic_id, entry in sorted(entries.items()):
-        title = html.escape(" ".join(entry["title"].split())).replace("|", "&#124;").replace("]", "&#93;")
+        title = html.escape(" ".join(entry["title"].split())).replace("|", "&#124;")
+        title = title.replace("[", "&#91;").replace("]", "&#93;").replace("\\", "&#92;")
+        link = f"[[wiki/{topic_id}|{title}]]" if wikilinks else f"[{title}](./{topic_id}.md)"
         summary = " ".join(entry["summary"].split())
         tags = ", ".join(" ".join(tag.split()) for tag in entry["tags"])
-        lines.append(f"- [[wiki/{topic_id}|{title}]] — {summary} ({entry['source_count']} sources)")
+        group = groups[entry["type"]]
+        group.append(f"- {link} — {summary} ({entry['source_count']} sources)")
         if tags:
-            lines.append(f"  - Tags: {tags}")
+            group.append(f"  - Tags: {tags}")
         record = json.dumps(entry, ensure_ascii=False, sort_keys=True)
         record = record.replace("--", r"\u002d\u002d").replace("<", r"\u003c").replace(">", r"\u003e")
-        lines.extend([f"  {INDEX_ENTRY_PREFIX}{record}{INDEX_ENTRY_SUFFIX}", ""])
+        group.extend([f"  {INDEX_ENTRY_PREFIX}{record}{INDEX_ENTRY_SUFFIX}", ""])
+    lines = [INDEX_HEADER, ""]
+    if log:
+        # Give the index a revision marker even when only the body of a topic changed.
+        lines.extend([f"<!-- knowledge-wiki-log-sha256 {sha256_bytes(log)} -->", ""])
+    for page_type, group in groups.items():
+        if group:
+            lines.extend([f"## {page_type.title()}", "", *group])
     return "\n".join(lines)
 
 
 def rebuild_index_md(vault: Vault) -> str:
     """Render the formal index deterministically from wiki pages and topic relations."""
-    return _render_index(vault)
+    log = vault.checked_path(vault.wiki_dir / "_log.md")
+    return _render_index(vault, log=log.read_bytes() if log.is_file() else b"")
+
+
+def _append_log(previous: bytes, topic_id: str, revision: int, *, is_revert: bool) -> bytes:
+    log = previous or b"# Knowledge Wiki Log\n\n"
+    if not log.endswith(b"\n"):
+        log += b"\n"
+    if not log.endswith(b"\n\n"):
+        log += b"\n"
+    operation = "revert" if is_revert else "publish"
+    return log + f"## [{utc_now_iso()[:10]}] {operation} | {topic_id} (r{revision})\n\n".encode("utf-8")
 
 
 def publish_proposal(vault: Vault, proposal_id: str, revision: int, seal_sha256: str) -> dict[str, Any]:
@@ -74,10 +129,11 @@ def publish_proposal(vault: Vault, proposal_id: str, revision: int, seal_sha256:
             raise WikiError(ErrorCode.SEAL_MISMATCH, "Approval seal does not match the revision.")
         candidate, _ = read_sealed_files(vault, proposal_path, proposal)
         if proposal["status"] == "published":
+            contents = read_git_blob(vault, proposal["published_commit"], "wiki/_index.md") or b""
             for result in recovery["finalized"]:
                 if (result["proposal_id"], result["revision"]) == (proposal_id, revision):
-                    return {**result, **proposal}
-            return {**published_transaction(vault, proposal), **proposal}
+                    return _index_warning({**result, **proposal}, contents)
+            return _index_warning({**published_transaction(vault, proposal), **proposal}, contents)
 
         check_git_author(vault.root)
         check_formal_tree_clean(vault)
@@ -92,6 +148,7 @@ def publish_proposal(vault: Vault, proposal_id: str, revision: int, seal_sha256:
         topic_id = proposal["topic_id"]
         page, relation_path = topic_paths(vault, topic_id)
         index = vault.checked_path(vault.wiki_dir / "_index.md")
+        log = vault.checked_path(vault.wiki_dir / "_log.md")
         if is_revert:
             page_bytes, relation_bytes, relation = revert_target(vault, proposal, candidate)
         else:
@@ -107,13 +164,18 @@ def publish_proposal(vault: Vault, proposal_id: str, revision: int, seal_sha256:
             relation_bytes = (json.dumps(relation, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode("utf-8")
 
         replacement = _topic_entry(topic_id, candidate, relation) if page_bytes is not None else None
+        previous_log = read_git_blob(vault, proposal["base_commit"], "wiki/_log.md") or b""
+        log_contents = _append_log(previous_log, topic_id, revision, is_revert=is_revert)
+        index_contents = _render_index(vault, replacement, exclude_topic=topic_id, log=log_contents).encode("utf-8")
         artifacts = {
             page: page_bytes,
             relation_path: relation_bytes,
-            index: _render_index(vault, replacement, exclude_topic=topic_id).encode("utf-8"),
+            index: index_contents,
+            log: log_contents,
         }
         # Keep the publication I/O injectable for fault testing.
-        return commit_publication(
+        receipt = commit_publication(
             vault, proposal_path, proposal, artifacts, verify_baseline=verify_baseline,
             git=run_git, write_json=atomic_write_json, write_bytes=atomic_write_bytes,
         )
+        return _index_warning(receipt, index_contents)

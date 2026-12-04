@@ -3,17 +3,25 @@
 from __future__ import annotations
 
 import json
+import posixpath
 import re
+from collections.abc import Iterator
+from datetime import date
 from difflib import SequenceMatcher
 from heapq import nlargest
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote, urlsplit
 
 from .errors import ErrorCode, WikiError
 from .vault import Vault, sha256_bytes
 
 _TOPIC_ID = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
-_FIELDS = ("title", "summary", "tags")
+_REQUIRED_FIELDS = ("title", "summary", "tags")
+PAGE_TYPES = ("synthesis", "concept", "entity", "comparison", "overview")
+PAGE_STATUSES = ("active", "needs_review", "superseded", "archived")
+WIKI_NAVIGATION_PATHS = frozenset({"wiki/_index.md", "wiki/_log.md"})
+_OPTIONAL_FIELDS = ("type", "description", "status", "stale_after", "timestamp")
 _LIST_ITEM = re.compile(r"""\s*("(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|[^,'"]+?)\s*(,|$)""")
 _HEADING = re.compile(r" {0,3}(#{1,6})[ \t]+(.+?)[ \t]*#*[ \t]*$")
 _FENCE = re.compile(r" {0,3}(`{3,}|~{3,})(.*)")
@@ -23,7 +31,18 @@ _CITATION_ENTRY = re.compile(
     r'(?:[ \t]+\(`([^`]+)`\))?:[ \t]*"(.*?)"'
     r'(?:[ \t]*\(lines [0-9]+(?:-[0-9]+)?\))?(?:[ \t]*\|.*)?[ \t]*$'
 )
-_WIKILINK = re.compile(r"\[\[([^\]\n]*)\]\]")
+_LINK_DESTINATION = r'<[^<>\n]*>|(?:\\[^\n]|[^\s()\\]|\([^()\n]*\))*'
+_LINK_TITLE = r'(?:"[^"\n]*"|\'[^\'\n]*\'|\([^()\n]*\))'
+_LINK = re.compile(
+    r'(?P<wiki>\[\[(?P<wiki_target>[^\]\n]*)\]\])'
+    r'|\[(?:\\.|[^\[\]\n])*\]\([ \t]*(?:\n[ \t]*)?'
+    rf'(?P<md_target>{_LINK_DESTINATION})'
+    rf'(?:[ \t]+{_LINK_TITLE})?[ \t]*(?:\n[ \t]*)?\)'
+    rf'|^ {{0,3}}\[(?!\^)[^\[\]\n]+\]:[ \t]*(?:\n[ \t]*)?'
+    rf'(?P<reference>{_LINK_DESTINATION})(?:[ \t]+{_LINK_TITLE})?[ \t]*$',
+    re.MULTILINE,
+)
+_NON_LINK = re.compile(r'<!--.*?(?:-->|\Z)|(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)|\\[\[\]]', re.DOTALL)
 _SEGMENT = re.compile(
     r"^\[(SEG-[0-9]{4,})\][ \t]+"
     r"\[([0-9]{2,}:[0-9]{2}:[0-9]{2})[ \t]+-[ \t]+([0-9]{2,}:[0-9]{2}:[0-9]{2})\]"
@@ -76,6 +95,11 @@ def _inline_tags(value: str) -> list[str]:
     return items
 
 
+def _optional_scalar(raw: str) -> str:
+    match = re.fullmatch(r"""("(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|[^"'].*?)\s+#.*""", raw)
+    return _scalar(match[1] if match else raw)
+
+
 def parse_frontmatter(markdown_text: str) -> tuple[dict[str, Any], str]:
     """Read the supported frontmatter fields and return the Markdown body."""
     lines = markdown_text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
@@ -94,7 +118,7 @@ def parse_frontmatter(markdown_text: str) -> tuple[dict[str, Any], str]:
             continue
         block_tags = False
         key, separator, raw_value = line.partition(":")
-        if not separator or key not in _FIELDS:
+        if not separator or key not in (*_REQUIRED_FIELDS, *_OPTIONAL_FIELDS):
             continue
         if key in fields:
             raise WikiError(ErrorCode.INVALID_INPUT, f"Duplicate frontmatter field: {key}")
@@ -102,15 +126,33 @@ def parse_frontmatter(markdown_text: str) -> tuple[dict[str, Any], str]:
         if key == "tags":
             fields[key] = _inline_tags(value) if value else []
             block_tags = not value
+        elif key in _OPTIONAL_FIELDS:
+            fields[key] = _optional_scalar(value)
         else:
             fields[key] = _scalar(value)
 
-    missing = [key for key in _FIELDS if key not in fields or (key != "tags" and not fields[key].strip())]
+    missing = [key for key in _REQUIRED_FIELDS if key not in fields or (key != "tags" and not fields[key].strip())]
     if missing:
         raise WikiError(
             ErrorCode.INVALID_INPUT, "Candidate frontmatter requires title, summary, and tags.",
             {"missing_fields": missing},
         )
+    fields.setdefault("type", "synthesis")
+    fields.setdefault("status", "active")
+    fields.setdefault("description", fields["summary"])
+    for key, allowed in (("type", PAGE_TYPES), ("status", PAGE_STATUSES)):
+        if fields[key] not in allowed:
+            raise WikiError(ErrorCode.INVALID_INPUT, f"Invalid frontmatter {key}: {fields[key]!r}.",
+                            {"field": key, "allowed_values": list(allowed)})
+    if "stale_after" in fields:
+        try:
+            value = fields["stale_after"]
+            if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", value):
+                raise ValueError(value)
+            date.fromisoformat(value)
+        except ValueError as exc:
+            raise WikiError(ErrorCode.INVALID_INPUT, "Frontmatter stale_after must be a valid YYYY-MM-DD date.",
+                            {"field": "stale_after"}) from exc
     return fields, "\n".join(lines[end + 1:])
 
 
@@ -155,24 +197,97 @@ def _read_citations(body: str) -> dict[str, tuple[str, str | None, str]]:
     return entries
 
 
+def markdown_prose_lines(text: str) -> Iterator[tuple[int, str]]:
+    """Yield Markdown outside fenced code, comments, and inline code with original line numbers."""
+    lines = []
+    fence = None
+    for line in text.splitlines():
+        marker = _FENCE.fullmatch(line)
+        if fence:
+            lines.append(" " * len(line))
+            if marker and marker[1].startswith(fence) and not marker[2].strip():
+                fence = None
+        elif marker:
+            fence = marker[1]
+            lines.append(" " * len(line))
+        else:
+            lines.append(line)
+    prose = _NON_LINK.sub(lambda match: re.sub(r"[^\n]", " ", match[0]), "\n".join(lines))
+    yield from enumerate(prose.split("\n"), 1)
+
+
+def _local_path(raw: str, *, wikilink: bool) -> str | None:
+    """Normalize a destination relative to wiki/, or return None for an invalid local path."""
+    decoded = unquote(raw)
+    if not decoded or decoded.startswith("/") or "\\" in decoded or any(ord(c) < 32 for c in decoded):
+        return None
+    if wikilink and decoded.startswith(("wiki/", "sources/")):
+        target = decoded
+    else:
+        target = f"wiki/{decoded}"
+    path = posixpath.normpath(target)
+    if wikilink and not path.endswith(".md"):
+        path += ".md"
+    return path
+
+
+def local_markdown_links(text: str, topic_id: str) -> Iterator[tuple[int, str, str | None]]:
+    """Find local Markdown links and Wikilinks with their line and Vault-relative path."""
+    original = "\n".join(text.splitlines())
+    prose = "\n".join(line for _, line in markdown_prose_lines(text))
+    number, offset = 1, 0
+    for link in _LINK.finditer(prose):
+        start, end = link.span()
+        number += prose.count("\n", offset, start)
+        offset = start
+        if link["wiki"]:
+            raw = link["wiki_target"].split("|", 1)[0].strip()
+            target = raw.split("#", 1)[0].strip()
+            path = f"wiki/{topic_id}.md" if raw.startswith("#") else _local_path(target, wikilink=True)
+        else:
+            raw = (link["md_target"] if link["reference"] is None else link["reference"])
+            raw = raw.removeprefix("<").removesuffix(">")
+            try:
+                url = urlsplit(re.sub(r"\\([()])", r"\1", raw))
+            except ValueError:
+                path = None
+            else:
+                if url.scheme in {"https", "http", "mailto"} or (not url.scheme and url.netloc):
+                    continue
+                if url.scheme:
+                    path = None
+                elif raw.startswith("#"):
+                    path = f"wiki/{topic_id}.md"
+                else:
+                    path = _local_path(url.path, wikilink=False)
+        yield number, original[start:end], path
+
+
+def linked_topic_id(path: str | None) -> str | None:
+    if path and path.startswith("wiki/") and path.endswith(".md"):
+        topic_id = path[5:-3]
+        if len(topic_id) <= 80 and _TOPIC_ID.fullmatch(topic_id):
+            return topic_id
+    return None
+
+
 def _check_links(vault: Vault, text: str, topic_id: str, allowed_evidence: set[str]) -> None:
     broken = []
-    for link in _WIKILINK.finditer(text):
-        target = link[1].split("|", 1)[0].split("#", 1)[0].strip().removesuffix(".md")
-        if target in allowed_evidence:
+    for _, link, path in local_markdown_links(text, topic_id):
+        if path in allowed_evidence:
             continue
-        if target.startswith("wiki/"):
-            related = target.removeprefix("wiki/")
+        if path == f"wiki/{topic_id}.md":
+            continue
+        if linked_topic_id(path) or path in WIKI_NAVIGATION_PATHS:
             try:
-                validate_topic_id(related)
-                page = vault.checked_path(vault.root / f"{target}.md")
-                if related == topic_id or page.is_file():
+                if vault.checked_path(vault.root / path).is_file():
                     continue
             except WikiError:
                 pass
-        broken.append(link[0])
+        broken.append(link)
     if broken:
-        raise WikiError(ErrorCode.BROKEN_LINK, "Candidate contains broken or unauthorized wikilinks.", {"broken_links": broken})
+        raise WikiError(ErrorCode.BROKEN_LINK, "Candidate contains broken or unauthorized local links.",
+                        {"broken_links": broken})
 
 
 def _match_lines(text: str, excerpt: str) -> tuple[int, int] | None:
@@ -281,6 +396,6 @@ def verify_candidate_markdown(
         })
 
     evidence_paths = (source_evidence_path(vault, source["source_id"], source["version"]) for source in sources)
-    allowed_links = {vault.relpath(path).removesuffix(".md") for path in evidence_paths if path.is_file()}
+    allowed_links = {vault.relpath(path) for path in evidence_paths if path.is_file()}
     _check_links(vault, markdown_text, topic_id, allowed_links)
     return citations
