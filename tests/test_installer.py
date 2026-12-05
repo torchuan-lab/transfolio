@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import shlex
+import shutil
 import socket
 import subprocess
 import sys
@@ -46,7 +47,7 @@ class TestInstaller(unittest.TestCase):
             fake_home.mkdir()
             (fake_home / ".codex" / "skills").mkdir(parents=True)
             (fake_home / ".claude" / "skills").mkdir(parents=True)
-            bin_dir = fake_home / ".local" / "bin"
+            bin_dir = fake_home / "custom $bin's directory"
             vault_dir = root / "my-research-wiki"
             attach_dir = root / "my-attachments"
 
@@ -107,8 +108,14 @@ class TestInstaller(unittest.TestCase):
             )
             self.assertTrue(result2["vault"]["already_initialized"])
 
-            # Uninstall removes managed shim & symlinks while leaving Vault untouched.
-            uninst = uninstall_knowledge_wiki(home_dir=fake_home, bin_dir=bin_dir)
+            # The printed command works even when the custom bin is outside PATH.
+            uninstall_hint = logs[-1].strip()
+            proc = subprocess.run(
+                ["/bin/sh", "-c", f"{uninstall_hint} --json"],
+                cwd=root, env=run_env, capture_output=True, text=True, timeout=30,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            uninst = json.loads(proc.stdout)["data"]
             self.assertEqual(uninst["removed_shim"], str(shim.resolve()))
             self.assertEqual(uninst["removed_shims"], [str(shim.resolve())])
             self.assertEqual(len(uninst["removed_skills"]), 6)
@@ -425,6 +432,39 @@ class TestInstaller(unittest.TestCase):
             # Source setup must still refuse to replace the package manager's launcher.
             self.assertFalse(install_cli_shims(bin_dir=bin_dir)["installed"])
 
+    def test_packaged_setup_prints_working_uninstall_command(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            env = self._git_env(root / "home")
+            env.pop("PYTHONPATH", None)
+            env["PATH"] = os.defpath
+            venv = root / "venv"
+            subprocess.run(
+                [sys.executable, "-m", "venv", "--without-pip", str(venv)],
+                cwd=root, env=env, capture_output=True, text=True, timeout=30, check=True,
+            )
+            python = venv / "bin" / "python"
+            site_packages = subprocess.check_output(
+                [str(python), "-c", "import sysconfig; print(sysconfig.get_path('purelib'))"],
+                cwd=root, env=env, text=True, timeout=30,
+            ).strip()
+            shutil.copytree(PKG_ROOT / "src" / "knowledge_wiki", Path(site_packages) / "knowledge_wiki")
+            setup = subprocess.run(
+                [str(python), "-m", "knowledge_wiki", "setup", "--yes"],
+                cwd=root, env=env, capture_output=True, text=True, timeout=30,
+            )
+            self.assertEqual(setup.returncode, 0, setup.stderr)
+            shim = root / "home" / ".local" / "bin" / "folio"
+            self.assertTrue(shim.is_file())
+            uninstall_hint = setup.stdout.strip().splitlines()[-1].strip()
+            uninstall = subprocess.run(
+                ["/bin/sh", "-c", uninstall_hint],
+                cwd=root, env=env, capture_output=True, text=True, timeout=30,
+            )
+            self.assertEqual(uninstall.returncode, 0, uninstall.stderr)
+            self.assertFalse(shim.exists())
+            self.assertTrue((root / "vault" / "wiki" / "_index.md").is_file())
+
     def test_interactive_setup_shows_direct_module_command_when_folio_conflicts(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -482,7 +522,14 @@ class TestInstaller(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertTrue(result.stdout.startswith("usage: folio demo "))
 
-            uninst = uninstall_knowledge_wiki(home_dir=fake_home, bin_dir=bin_dir)
+            env.pop("PYTHONPATH", None)
+            uninstall_hint = logs[-1].strip()
+            uninstall = subprocess.run(
+                ["/bin/sh", "-c", f"{uninstall_hint} --json"],
+                cwd=work_dir, env=env, capture_output=True, text=True, timeout=30,
+            )
+            self.assertEqual(uninstall.returncode, 0, uninstall.stderr)
+            uninst = json.loads(uninstall.stdout)["data"]
             self.assertEqual(uninst["removed_shims"], [str(old_wiki.resolve())])
             self.assertEqual(uninst["preserved_shims"], [str(foreign_folio.resolve())])
             self.assertTrue(foreign_folio.is_file())

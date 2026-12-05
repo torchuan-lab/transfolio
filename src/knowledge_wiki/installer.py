@@ -1409,8 +1409,12 @@ def run_interactive_setup(
     print_fn(f"    {cli_cmd} asr setup")
     print_fn(f"    （Apple Silicon 默认 Qwen3-ASR，其他平台可用 `{cli_cmd} asr setup --engine whisper`）")
 
+    uninstall_cmd = shlex.quote(str(folio_bin)) if folio_bin is not None else cli_cmd
+    uninstall_cmd += " setup --uninstall"
+    if bin_dir is not None:
+        uninstall_cmd += f" --bin-dir {shlex.quote(str(target_bin))}"
     print_fn("\n随时可无损卸载（绝不删 Vault）：")
-    print_fn(f'  "{package_root() / "install.sh"}" --uninstall\n')
+    print_fn(f"  {uninstall_cmd}\n")
 
     return {
         "doctor": doctor,

@@ -35,6 +35,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Standardized `install.sh` status messages to English for cross-locale CLI compatibility.
 - Streamlined `./install.sh` onboarding summary (PATH quick-fix, `TRANSFOLIO_VAULT`, `folio agent` / `folio demo --human` / `folio asr setup` paths), `folio demo` `try_commands`, `skills/capture/SKILL.md`, and bilingual READMEs (MCP profile comparison table, local vs `--uvx` config examples, and WSL note).
 
+### Fixed
+- The setup summary now prints a working uninstall command and includes the custom `--bin-dir` when one was specified during setup.
+
 ## [0.1.0] - 2026-12-02
 
 ### Added
