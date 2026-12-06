@@ -193,6 +193,8 @@ folio --vault ./transfolio-demo-vault status --human
 folio --vault ./transfolio-demo-vault show local-inference --human
 ```
 
+`folio demo --force` moves the existing demo Vault and companion attachments to separate sibling directories named `<name>.backup-*` before rebuilding. The command reports backup paths in `--human` output or JSON `data.backup_paths`. To restore the old demo, move the new directories aside and return the backups to their original paths together.
+
 To watch fabricated-quote blocking (`QUOTE_NOT_FOUND` with `repair_hints.closest_lines`), Dreaming review, and read-only Q&A in a single four-act offline walkthrough:
 
 ```bash
@@ -313,6 +315,8 @@ Pick an item from `data.items`. For an item with `episode_hint`, pass the return
 When available, `earnings_context` in the preview and capture result includes details such as the company, ticker, fiscal period, event type, and publication date. Captured sources keep that context in `metadata.json`.
 
 Use `data.subscription.sub_id` from `feed add` with `folio feed check "<sub-id>"` to review new items. Add `--mark-seen` after reviewing them to record the batch as seen.
+
+For same-title RSS episodes, use the entry's full `guid` from `feed check` as `--episode "<guid>"` with its feed URL. This also lets you manually capture an episode an older sync marked seen without saving.
 
 #### Automated Feed Sync & Scheduling
 

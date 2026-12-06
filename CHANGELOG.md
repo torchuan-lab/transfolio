@@ -36,6 +36,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Streamlined `./install.sh` onboarding summary (PATH quick-fix, `TRANSFOLIO_VAULT`, `folio agent` / `folio demo --human` / `folio asr setup` paths), `folio demo` `try_commands`, `skills/capture/SKILL.md`, and bilingual READMEs (MCP profile comparison table, local vs `--uvx` config examples, and WSL note).
 
 ### Fixed
+- ASR endpoint overrides inherit the Vault's configured credential only when the override has the same origin.
+- `folio demo --force` preserves the previous Vault and attachments in separate sibling backups and reports their paths.
+- RSS and Atom sync select episodes by exact GUID and verify the captured source ID before marking an episode complete.
 - The setup summary now prints a working uninstall command and includes the custom `--bin-dir` when one was specified during setup.
 
 ## [0.1.0] - 2026-12-02

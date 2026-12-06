@@ -191,6 +191,8 @@ folio --vault ./transfolio-demo-vault status --human
 folio --vault ./transfolio-demo-vault show local-inference --human
 ```
 
+`folio demo --force` 会在重建前将旧演示 Vault 和配套附件分别移到同级的 `<原名>.backup-*` 目录。备份路径会显示在 `--human` 输出或 JSON 的 `data.backup_paths` 中。恢复旧演示库时，先移开新建的目录，再将两个备份一同移回原路径。
+
 如需一键观看四幕离线演示（含故意篡改数字触发 `QUOTE_NOT_FOUND` 与 `closest_lines` 修复提示、Dreaming 漂移审阅与只读问答）：
 
 ```bash
@@ -311,6 +313,8 @@ folio episodes "$IR_FEED"
 预览和采集结果里的 `earnings_context` 会在有据可查时提供公司、股票代码、财务期间、事件类型和发布日期等信息。采集后，这些信息也会保存在来源的 `metadata.json` 中。
 
 用 `feed add` 返回的 `data.subscription.sub_id` 执行 `folio feed check "<sub-id>"` 查看新条目。核对后可加上 `--mark-seen`，将本批条目标记为已读。
+
+要区分 RSS 同名节目，可将 `feed check` 返回的完整 `guid` 作为 `--episode "<guid>"` 的参数，与该条目的 Feed 地址一起使用。如果旧版同步把某期标成已读却没有保存，也可以用这个方法手动补采。
 
 #### 订阅自动同步与定时调度
 

@@ -73,6 +73,84 @@ class TestFeedSync(unittest.TestCase):
         )
         return result["subscription"]["sub_id"]
 
+    def _same_title_feed(self, feed_url):
+        feed = b"""<rss xmlns:podcast="https://podcastindex.org/namespace/1.0">
+          <channel><title>Weekly Show</title>
+            <item><title>Weekly Update</title><guid>release-20</guid>
+              <podcast:transcript url="https://publisher.example/20.vtt" type="text/vtt"/>
+            </item>
+            <item><title>Weekly Update</title><guid>release-2</guid>
+              <podcast:transcript url="https://publisher.example/2.vtt" type="text/vtt"/>
+            </item>
+          </channel></rss>"""
+        return {
+            feed_url: feed,
+            "https://publisher.example/20.vtt": b"WEBVTT\n\n00:00.000 --> 00:01.000\nEpisode twenty.\n",
+            "https://publisher.example/2.vtt": b"WEBVTT\n\n00:00.000 --> 00:01.000\nEpisode two.\n",
+        }
+
+    def test_sync_captures_both_rss_episodes_with_the_same_title(self):
+        feed_url = "https://publisher.example/rss"
+        responses = self._same_title_feed(feed_url)
+
+        def fetch(url, _timeout):
+            return responses[url]
+
+        added = add_subscription(self.vault, url=feed_url, mode="capture", fetcher=fetch)
+        sid = added["subscription"]["sub_id"]
+        expected_ids = [item["source_id"] for item in added["recent_items"]]
+        result = sync_subscriptions(self.vault, sub_id=sid, fetcher=fetch, asr_name="none")
+
+        self.assertEqual(result["failed"], [])
+        self.assertEqual([item["source_id"] for item in result["captured"]], expected_ids)
+        for item, expected_text in zip(result["captured"], ("Episode twenty.", "Episode two."), strict=True):
+            self.assertIn(item["source_id"], Path(item["evidence_path"]).parts)
+            evidence = (self.vault.root / item["evidence_path"]).read_text(encoding="utf-8")
+            self.assertIn(expected_text, evidence)
+        self.assertEqual(list_subscriptions(self.vault)[0]["seen_item_ids"], expected_ids)
+        next_sync = sync_subscriptions(self.vault, sub_id=sid, fetcher=fetch, asr_name="none")
+        self.assertEqual(next_sync["captured"], [])
+        self.assertEqual(next_sync["failed"], [])
+        manual_capture = capture_url(self.vault, feed_url, episode_hint="release-2", fetcher=fetch)
+        self.assertEqual(manual_capture["source_id"], expected_ids[1])
+
+    def test_sync_does_not_substitute_a_same_title_episode_that_disappeared(self):
+        feed_url = "https://publisher.example/weekly"
+        responses = self._same_title_feed(feed_url)
+        added = add_subscription(
+            self.vault, url=feed_url, mode="capture",
+            fetcher=lambda url, _timeout: responses[url],
+        )
+        sid = added["subscription"]["sub_id"]
+        retained, removed = [item["source_id"] for item in added["recent_items"]]
+        rotated = ET.fromstring(responses[feed_url])
+        channel = rotated.find("channel")
+        channel.remove(channel.findall("item")[1])
+
+        def fetch(url, _timeout):
+            response = responses[url]
+            if url == feed_url:
+                responses[feed_url] = ET.tostring(rotated)
+            return response
+
+        result = sync_subscriptions(self.vault, sub_id=sid, fetcher=fetch, asr_name="none")
+        self.assertEqual([item["source_id"] for item in result["captured"]], [retained])
+        failure, = result["failed"]
+        self.assertEqual((failure["source_id"], failure["error_code"]), (removed, ErrorCode.FETCH_FAILED))
+        self.assertEqual(list_subscriptions(self.vault)[0]["seen_item_ids"], [retained])
+
+    def test_sync_does_not_mark_an_rss_episode_seen_on_mismatched_capture_receipt(self):
+        sid = self.add_sub()
+        update_subscription_policy(self.vault, sid, clear_auto_since=True)
+        result = sync_subscriptions(
+            self.vault, sub_id=sid, fetcher=self.fetcher,
+            capture_fn=lambda *_args, **_kwargs: {"source_id": "another-episode"},
+        )
+        self.assertEqual(result["captured"], [])
+        failure, = result["failed"]
+        self.assertEqual(failure["error_code"], ErrorCode.FETCH_FAILED)
+        self.assertEqual(list_subscriptions(self.vault)[0]["seen_item_ids"], [])
+
     def test_policy_update_validation(self):
         sid = self.add_sub()
         self.assertEqual(
@@ -528,6 +606,7 @@ class TestFeedSync(unittest.TestCase):
             sub_id=sid,
             fetcher=self.fetcher,
             capture_fn=lambda vault, url, **kw: {
+                "source_id": exhausted["failed"][0]["source_id"],
                 "version": "v1",
                 "evidence_path": "sources/x/v1/evidence.md",
             },

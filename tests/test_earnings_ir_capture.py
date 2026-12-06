@@ -16,6 +16,7 @@ from knowledge_wiki.capture import capture_url
 from knowledge_wiki.cli import main
 from knowledge_wiki.earnings import extract_earnings_context, normalize_published_date
 from knowledge_wiki.errors import ErrorCode, WikiError
+from knowledge_wiki.feed_sync import sync_subscriptions
 from knowledge_wiki.feeds import add_subscription, check_subscriptions, inspect_podcast_feed, list_episodes
 from knowledge_wiki.vault import init_vault, load_vault, run_git
 
@@ -490,6 +491,48 @@ class TestEarningsCaptureWorkflow(unittest.TestCase):
         self.assertEqual(filing["earnings_context"], {
             "company": "Example Devices", "event_type": "10-q", "fiscal_period": "Q2 FY2026",
         })
+
+    def test_ir_sync_captures_audio_by_guid_and_filing_links_directly(self) -> None:
+        feed_url = "https://investors.example.test/feed.xml"
+        pdf_url = "https://investors.example.test/quarterly.pdf"
+        responses = {
+            feed_url: f"""<rss xmlns:podcast="https://podcastindex.org/namespace/1.0">
+              <channel><title>Example Devices Investor Relations</title>
+                <item><title>Example Devices Earnings Call</title><guid>call-20</guid>
+                  <enclosure url="https://media.example.test/20.mp3" type="audio/mpeg"/>
+                  <podcast:transcript url="https://media.example.test/20.vtt" type="text/vtt"/>
+                </item>
+                <item><title>Example Devices Earnings Call</title><guid>call-2</guid>
+                  <enclosure url="https://media.example.test/2.mp3" type="audio/mpeg"/>
+                  <podcast:transcript url="https://media.example.test/2.vtt" type="text/vtt"/>
+                </item>
+                <item><title>NVIDIA Announces Financial Results</title><link>{ARTICLE_URL}</link></item>
+                <item><title>NVIDIA Quarterly Filing</title><link>{pdf_url}</link></item>
+              </channel></rss>""".encode(),
+            "https://media.example.test/20.vtt": b"WEBVTT\n\n00:00.000 --> 00:01.000\nCall twenty.\n",
+            "https://media.example.test/2.vtt": b"WEBVTT\n\n00:00.000 --> 00:01.000\nCall two.\n",
+            ARTICLE_URL: (FIXTURES / "financial-release.html").read_bytes(),
+            pdf_url: (FIXTURES / "quarterly-filing.pdf").read_bytes(),
+        }
+
+        def fetch(url: str, _timeout: int) -> bytes:
+            return responses[url]
+
+        added = add_subscription(self.vault, url=feed_url, mode="capture", fetcher=fetch)
+        self.assertEqual(added["subscription"]["kind"], "ir_rss")
+        synced = sync_subscriptions(
+            self.vault, sub_id=added["subscription"]["sub_id"],
+            max_items=4, fetcher=fetch, asr_name="none",
+        )
+        self.assertEqual(synced["failed"], [])
+        expected_ids = [item["source_id"] for item in added["recent_items"]]
+        self.assertEqual([item["source_id"] for item in synced["captured"]], expected_ids)
+        for item, text in zip(synced["captured"][:2], ("Call twenty.", "Call two."), strict=True):
+            self.assertIn(text, (self.vault_path / item["evidence_path"]).read_text(encoding="utf-8"))
+        for item, kind, url in zip(synced["captured"][2:], ("article", "paper"), (ARTICLE_URL, pdf_url), strict=True):
+            metadata_path = (self.vault_path / item["evidence_path"]).parent / "metadata.json"
+            metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+            self.assertEqual((metadata["kind"], metadata["original_url"]), (kind, url))
 
     def test_ir_classification_survives_feed_rotation_and_preserves_legacy_seen_ids(self) -> None:
         feed_url = "https://example.test/feed.xml"

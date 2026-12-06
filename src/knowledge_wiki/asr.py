@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Protocol
 from urllib.error import HTTPError, URLError
+from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
 from .errors import ErrorCode, WikiError
@@ -516,6 +517,19 @@ class QwenHttpASRAdapter(OpenAIHttpASRAdapter):
         )
 
 
+def _http_origin(endpoint: str) -> tuple[str, str, int] | None:
+    try:
+        parsed = urlsplit(endpoint)
+        port = parsed.port
+    except ValueError:
+        return None
+    host = parsed.hostname
+    if parsed.scheme not in {"http", "https"} or not host:
+        return None
+    default_port = 443 if parsed.scheme == "https" else 80
+    return parsed.scheme, host, default_port if port is None else port
+
+
 def resolve_asr_adapter(
     backend: str | None,
     *,
@@ -528,15 +542,20 @@ def resolve_asr_adapter(
     if backend == "none":
         return None
 
-    vault_cfg = read_vault_asr_config(vault) if vault is not None else None
+    vault_cfg = read_vault_asr_config(vault) or {}
+    configured_endpoint = str(vault_cfg.get("endpoint") or DEFAULT_ASR_ENDPOINT)
+    resolved_endpoint = endpoint or configured_endpoint
+    resolved_key_env = api_key_env
+    if not resolved_key_env and vault_cfg.get("api_key_env"):
+        configured_origin = _http_origin(configured_endpoint)
+        if configured_origin is not None and configured_origin == _http_origin(resolved_endpoint):
+            resolved_key_env = vault_cfg["api_key_env"]
 
     if not backend or backend == "auto":
-        if vault_cfg is None:
+        if not vault_cfg:
             return None
         resolved_engine = str(vault_cfg.get("engine") or vault_cfg.get("backend") or "openai-compatible")
-        resolved_endpoint = endpoint or str(vault_cfg.get("endpoint") or DEFAULT_ASR_ENDPOINT)
         resolved_model = model or str(vault_cfg.get("model") or DEFAULT_QWEN_ASR_MODEL)
-        resolved_key_env = api_key_env or vault_cfg.get("api_key_env")
         auto_start = bool(vault_cfg.get("auto_start", False))
         hook = None
         if auto_start and ("127.0.0.1" in resolved_endpoint or "localhost" in resolved_endpoint):
@@ -553,14 +572,11 @@ def resolve_asr_adapter(
 
     if backend in ("qwen3-asr", "qwen-http", "whisper", "openai-compatible"):
         default_model = DEFAULT_WHISPER_ASR_MODEL if backend == "whisper" else DEFAULT_QWEN_ASR_MODEL
-        cfg_endpoint = str(vault_cfg.get("endpoint")) if vault_cfg and vault_cfg.get("endpoint") else DEFAULT_ASR_ENDPOINT
-        cfg_model = str(vault_cfg.get("model")) if vault_cfg and vault_cfg.get("model") else default_model
-        cfg_key_env = vault_cfg.get("api_key_env") if vault_cfg else None
         return OpenAIHttpASRAdapter(
             name="qwen3-asr" if backend == "qwen-http" else backend,
-            endpoint=endpoint or cfg_endpoint,
-            model=model or cfg_model,
-            api_key_env=api_key_env or cfg_key_env,
+            endpoint=resolved_endpoint,
+            model=model or str(vault_cfg.get("model") or default_model),
+            api_key_env=resolved_key_env,
         )
 
     raise WikiError(

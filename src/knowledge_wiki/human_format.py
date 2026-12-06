@@ -423,6 +423,12 @@ def _render_demo(data: dict[str, Any]) -> str:
         f"  Obsidian Open: {data.get('obsidian_open_path', '-')}",
     ]
 
+    backups = data.get("backup_paths") or {}
+    if backups:
+        lines.extend(["", _section("Previous Demo Backups")])
+        for kind, path in backups.items():
+            lines.append(f"  {kind.capitalize()}: {path}")
+
     sources = data.get("sources") or []
     if sources:
         lines.extend(["", _section(f"Created Sources ({len(sources)})")])

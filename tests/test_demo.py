@@ -1,6 +1,11 @@
 from __future__ import annotations
 import json, os, subprocess, sys, tempfile, unittest
 from pathlib import Path
+from unittest.mock import patch
+
+from knowledge_wiki.demo import create_demo_vault
+from knowledge_wiki.errors import ErrorCode, WikiError
+from knowledge_wiki.human_format import render_human_error
 from knowledge_wiki.vault import init_vault, run_git
 
 class DemoCliTests(unittest.TestCase):
@@ -36,6 +41,134 @@ class DemoCliTests(unittest.TestCase):
             self.assertFalse((vault / "demo-summary.md").exists())
             self.assertNotEqual(self.run_cli(work, "demo", str(vault)).returncode, 0)
             self.assertEqual(self.run_cli(work, "demo", str(vault), "--force").returncode, 0)
+
+    def test_force_preserves_user_files_in_sibling_backups(self):
+        with tempfile.TemporaryDirectory() as td:
+            work = Path(td).resolve()
+            vault = work / "demo"
+            attachments = work / "demo-attachments"
+            created = self.run_cli(work, "demo", str(vault))
+            self.assertEqual(created.returncode, 0, created.stderr)
+            note_bytes = b"a user's demo notes\n"
+            attachment_bytes = b"\x00\xd1\xff"
+            (vault / "notes.md").write_bytes(note_bytes)
+            (attachments / "audio.bin").write_bytes(attachment_bytes)
+
+            rebuilt = self.run_cli(work, "demo", str(vault), "--force")
+            self.assertEqual(rebuilt.returncode, 0, rebuilt.stderr)
+            backups = {key: Path(value) for key, value in json.loads(rebuilt.stdout)["data"]["backup_paths"].items()}
+            self.assertEqual({backup.parent for backup in backups.values()}, {work})
+            self.assertEqual((backups["vault"] / "notes.md").read_bytes(), note_bytes)
+            self.assertEqual((backups["attachments"] / "audio.bin").read_bytes(), attachment_bytes)
+            self.assertFalse((vault / "notes.md").exists())
+            self.assertFalse((attachments / "audio.bin").exists())
+            shown = self.run_cli(work, "--vault", str(vault), "show", "local-inference")
+            self.assertEqual(shown.returncode, 0, shown.stderr)
+
+            human = self.run_cli(work, "demo", str(vault), "--force", "--human")
+            self.assertEqual(human.returncode, 0, human.stderr)
+            for original, backup in ((vault, backups["vault"]), (attachments, backups["attachments"])):
+                later_backup, = set(work.glob(f"{original.name}.backup-*")) - {backup}
+                self.assertIn(str(later_backup), human.stdout)
+
+    def test_force_restores_vault_when_attachments_backup_fails(self):
+        with tempfile.TemporaryDirectory() as td:
+            work = Path(td).resolve()
+            vault = work / "demo"
+            attachments = work / "demo-attachments"
+            created = self.run_cli(work, "demo", str(vault))
+            self.assertEqual(created.returncode, 0, created.stderr)
+            (vault / "notes.md").write_bytes(b"original note")
+            (attachments / "audio.bin").write_bytes(b"original attachment")
+
+            rename = Path.rename
+
+            def fail_attachments(path, target):
+                if path == attachments:
+                    raise OSError("attachments backup failed")
+                return rename(path, target)
+
+            with patch.object(Path, "rename", autospec=True, side_effect=fail_attachments):
+                with self.assertRaises(WikiError) as failure:
+                    create_demo_vault(vault, force=True)
+            self.assertIn("attachments backup failed", failure.exception.message)
+            self.assertEqual((vault / "notes.md").read_bytes(), b"original note")
+            self.assertEqual((attachments / "audio.bin").read_bytes(), b"original attachment")
+            self.assertEqual(set(work.iterdir()), {vault, attachments})
+
+    def test_force_reports_backups_when_rebuild_fails(self):
+        with tempfile.TemporaryDirectory() as td:
+            work = Path(td).resolve()
+            vault = work / "demo"
+            attachments = work / "demo-attachments"
+            created = self.run_cli(work, "demo", str(vault))
+            self.assertEqual(created.returncode, 0, created.stderr)
+            (vault / "notes.md").write_bytes(b"original note")
+            (attachments / "audio.bin").write_bytes(b"original attachment")
+
+            def fail_init(*args):
+                (vault / "new-file").write_bytes(b"created during rebuild")
+                raise WikiError(ErrorCode.GIT_DIRTY_CONFLICT, "Git init failed")
+
+            with patch("knowledge_wiki.demo.run_git", side_effect=fail_init):
+                with self.assertRaises(WikiError) as failure:
+                    create_demo_vault(vault, force=True)
+            self.assertEqual(failure.exception.error_code, ErrorCode.GIT_DIRTY_CONFLICT)
+            backups = failure.exception.repair_hints["backup_paths"]
+            self.assertEqual((Path(backups["vault"]) / "notes.md").read_bytes(), b"original note")
+            self.assertEqual((Path(backups["attachments"]) / "audio.bin").read_bytes(), b"original attachment")
+            self.assertEqual((vault / "new-file").read_bytes(), b"created during rebuild")
+            for path in backups.values():
+                self.assertIn(path, render_human_error("demo", failure.exception))
+
+    def test_force_keeps_backup_if_original_path_is_occupied_during_rollback(self):
+        with tempfile.TemporaryDirectory() as td:
+            work = Path(td).resolve()
+            vault = work / "demo"
+            attachments = work / "demo-attachments"
+            created = self.run_cli(work, "demo", str(vault))
+            self.assertEqual(created.returncode, 0, created.stderr)
+            (vault / "notes.md").write_bytes(b"original note")
+
+            rename = Path.rename
+
+            def occupy_vault(path, target):
+                if path == attachments:
+                    vault.mkdir()
+                    (vault / "new-note.md").write_bytes(b"new note")
+                    raise OSError("attachments backup failed")
+                return rename(path, target)
+
+            with patch.object(Path, "rename", autospec=True, side_effect=occupy_vault):
+                with self.assertRaises(WikiError) as failure:
+                    create_demo_vault(vault, force=True)
+            backup = Path(failure.exception.repair_hints["backup_paths"]["vault"])
+            self.assertEqual((backup / "notes.md").read_bytes(), b"original note")
+            self.assertEqual((vault / "new-note.md").read_bytes(), b"new note")
+
+    def test_force_refuses_symlinked_vault_or_attachments(self):
+        with tempfile.TemporaryDirectory() as td:
+            work = Path(td).resolve()
+            vault = work / "demo"
+            attachments = work / "demo-attachments"
+            created = self.run_cli(work, "demo", str(vault))
+            self.assertEqual(created.returncode, 0, created.stderr)
+            (vault / "notes.md").write_bytes(b"original note")
+            (attachments / "audio.bin").write_bytes(b"original attachment")
+
+            alias = work / "demo-alias"
+            alias.symlink_to(vault, target_is_directory=True)
+            rejected = self.run_cli(work, "demo", str(alias), "--force")
+            self.assertNotEqual(rejected.returncode, 0)
+            self.assertEqual(json.loads(rejected.stdout)["error_code"], "INVALID_INPUT")
+            archived = attachments.rename(work / "elsewhere")
+            attachments.symlink_to(archived, target_is_directory=True)
+            rejected = self.run_cli(work, "demo", str(vault), "--force")
+            self.assertNotEqual(rejected.returncode, 0)
+            self.assertEqual(json.loads(rejected.stdout)["error_code"], "INVALID_INPUT")
+            self.assertEqual((vault / "notes.md").read_bytes(), b"original note")
+            self.assertEqual((archived / "audio.bin").read_bytes(), b"original attachment")
+            self.assertEqual(list(work.glob("*.backup-*")), [])
 
     def test_force_refuses_user_vault_and_non_demo_directory_without_touching_files(self):
         with tempfile.TemporaryDirectory() as td:

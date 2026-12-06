@@ -15,7 +15,7 @@ from urllib.request import Request, urlopen
 import unittest
 from pathlib import Path
 
-from knowledge_wiki.asr import OpenAIHttpASRAdapter, read_vault_asr_config, resolve_asr_adapter
+from knowledge_wiki.asr import OpenAIHttpASRAdapter, read_vault_asr_config, resolve_asr_adapter, write_vault_asr_config
 from knowledge_wiki import asr_manager
 from knowledge_wiki.asr_manager import asr_status, configure_asr, disable_asr, preset_spec, setup_local_asr, format_asr_status_panel, read_asr_log_tail
 from knowledge_wiki.asr_server import _LazyEngineRunner, cleanup_own_state_file, create_asr_http_server, start_idle_watchdog
@@ -45,6 +45,36 @@ class TestManagedAsr(unittest.TestCase):
         os.environ.clear()
         os.environ.update(self._old_env)
         self._tmp.cleanup()
+
+    def test_asr_endpoint_override_keeps_configured_key_on_its_origin(self) -> None:
+        write_vault_asr_config(self.vault, {
+            "endpoint": "https://asr.example.test/v1/audio/transcriptions",
+            "model": "test-model",
+            "api_key_env": "TEST_CONFIGURED_ASR_KEY",
+        })
+        audio = self.root / "snippet.wav"
+        audio.write_bytes(b"sample audio")
+        cases = (
+            (None, None, "Bearer configured-test-key"),
+            ("https://ASR.example.test:443/custom", None, "Bearer configured-test-key"),
+            ("https://other.example.test/custom", None, None),
+            ("https://asr.example.test:8443/custom", None, None),
+            ("http://asr.example.test:443/custom", None, None),
+            ("https://other.example.test/custom", "TEST_OVERRIDE_ASR_KEY", "Bearer override-test-key"),
+        )
+        with mock.patch.dict(os.environ, {
+            "TEST_CONFIGURED_ASR_KEY": "configured-test-key",
+            "TEST_OVERRIDE_ASR_KEY": "override-test-key",
+        }), mock.patch("knowledge_wiki.asr.urlopen") as open_request:
+            open_request.return_value.__enter__.return_value.read.return_value = b'{"text":"Sample"}'
+            for backend in ("auto", "whisper"):
+                for endpoint, key_env, expected_header in cases:
+                    with self.subTest(backend=backend, endpoint=endpoint, key_env=key_env):
+                        adapter = resolve_asr_adapter(backend, endpoint=endpoint, api_key_env=key_env, vault=self.vault)
+                        assert adapter is not None
+                        adapter.transcribe(audio)
+                        request = open_request.call_args.args[0]
+                        self.assertEqual(request.get_header("Authorization"), expected_header)
 
     def test_mlx_whisper_bounds_timestamps_to_decoded_audio(self) -> None:
         audio_path = self.root / "clip.m4a"

@@ -622,21 +622,23 @@ def sync_subscriptions(
                 stopped_window_end = True
                 break
             try:
+                capture_options = {"episode_hint": item.get("episode_hint"), "fetcher": fetcher}
+                if (
+                    item["kind"] in {"podcast_rss", "ir_rss"}
+                    and item.get("episode_hint")
+                    and item.get("guid")
+                ):
+                    capture_options["episode_guid"] = item["guid"]
                 if capture_fn:
-                    data = capture_fn(
-                        vault,
-                        item["url"],
-                        episode_hint=item.get("episode_hint"),
-                        fetcher=fetcher,
-                    )
+                    data = capture_fn(vault, item["url"], **capture_options)
                 else:
                     adapter = resolve_asr_adapter(asr_name, vault=vault)
-                    data = capture_url(
-                        vault,
-                        item["url"],
-                        asr_adapter=adapter,
-                        episode_hint=item.get("episode_hint"),
-                        fetcher=fetcher,
+                    data = capture_url(vault, item["url"], asr_adapter=adapter, **capture_options)
+                if "episode_guid" in capture_options and data.get("source_id") != item["source_id"]:
+                    raise WikiError(
+                        ErrorCode.FETCH_FAILED,
+                        f"Capture returned a different source for the requested episode: {item['source_id']}.",
+                        stage="select_episode",
                     )
                 entry = {
                     "source_id": item["source_id"],

@@ -334,26 +334,39 @@ def _select_episode(
     episodes: list[dict[str, Any]],
     *,
     episode_hint: str | None = None,
+    episode_guid: str | None = None,
     apple_guid: str | None = None,
     apple_title: str | None = None,
 ) -> dict[str, Any]:
+    guid = episode_guid if episode_guid is not None else apple_guid
+    if guid:
+        for ep in episodes:
+            if ep["guid"] == guid:
+                return ep
+    if episode_guid is not None:
+        raise WikiError(
+            ErrorCode.FETCH_FAILED,
+            "The requested episode GUID is no longer in this feed.",
+            stage="select_episode",
+            repair_hints={"episode_guid": episode_guid},
+        )
     if not episodes:
         raise WikiError(
             ErrorCode.FETCH_FAILED,
             "RSS feed contains no episodes.",
             stage="parse_feed",
         )
-    if apple_guid:
-        for ep in episodes:
-            if ep["guid"] == apple_guid:
-                return ep
     if apple_title:
         norm = apple_title.lower().strip()
         for ep in episodes:
             if ep["title"].lower().strip() == norm:
                 return ep
     if episode_hint:
-        hint = episode_hint.lower().strip()
+        hint = episode_hint.strip()
+        for ep in episodes:
+            if ep["guid"] == hint:
+                return ep
+        hint = hint.lower()
         for ep in episodes:
             if hint in ep["guid"].lower() or hint in ep["title"].lower():
                 return ep
@@ -443,6 +456,7 @@ class RssPodcastAdapter:
         language: str = "auto",
         download_media: bool = False,
         episode_hint: str | None = None,
+        episode_guid: str | None = None,
         fetcher: HttpFetcher | None = None,
     ) -> CapturePayload:
         http_get = fetcher or default_http_get
@@ -624,6 +638,7 @@ class RssPodcastAdapter:
         episode = _select_episode(
             episodes,
             episode_hint=episode_hint,
+            episode_guid=episode_guid,
             apple_guid=apple_guid,
             apple_title=apple_title,
         )

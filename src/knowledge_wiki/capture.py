@@ -7,6 +7,7 @@ import math
 import re
 from pathlib import Path
 from typing import Any, Callable
+from urllib.parse import urlsplit
 
 from . import CONTRACT_VERSION
 from .adapters import (
@@ -271,16 +272,18 @@ def capture_url(
     language: str = "auto",
     download_media: bool = False,
     episode_hint: str | None = None,
+    episode_guid: str | None = None,
     adapters: tuple[SourceAdapter, ...] = DEFAULT_ADAPTERS,
     fetcher: HttpFetcher | None = None,
     progress_fn: Callable[[str], None] | None = None,
 ) -> dict[str, Any]:
     """Route a URL through matching source adapter and persist into the Vault."""
-    selected: SourceAdapter | None = None
-    for adapter in adapters:
-        if adapter.matches(url):
-            selected = adapter
-            break
+    if episode_guid is None:
+        selected = next((adapter for adapter in adapters if adapter.matches(url)), None)
+    elif urlsplit(url).scheme in {"http", "https"}:
+        selected = next((adapter for adapter in adapters if isinstance(adapter, RssPodcastAdapter)), None)
+    else:
+        selected = None
 
     if selected is None:
         raise WikiError(
@@ -300,6 +303,7 @@ def capture_url(
         progress_fn(f"[transfolio] [1/3] Routing via {selected.name}: {url}")
         progress_fn("[transfolio] [2/3] Fetching and extracting evidence...")
 
+    selection = {"episode_guid": episode_guid} if episode_guid is not None else {}
     try:
         payload = selected.capture(
             url,
@@ -309,6 +313,7 @@ def capture_url(
             download_media=download_media,
             episode_hint=episode_hint,
             fetcher=fetcher,
+            **selection,
         )
     except WikiError as exc:
         if exc.stage == "select_episode" and exc.repair_hints.get("container_kind"):

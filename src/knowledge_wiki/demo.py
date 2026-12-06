@@ -4,6 +4,7 @@ from __future__ import annotations
 import shutil
 import tempfile
 import json
+from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
@@ -24,20 +25,55 @@ DEMO_ATTACHMENTS_MARKER_NAME = ".transfolio-demo-attachments.json"
 
 
 def _has_demo_marker(marker_path: Path) -> bool:
-    if not marker_path.is_file():
-        return False
     try:
+        if not marker_path.is_file() or marker_path.resolve() != marker_path:
+            return False
         marker_data = json.loads(marker_path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return False
     return isinstance(marker_data, dict) and marker_data.get("managed_by") == "transfolio-demo"
 
 
+def _move_to_demo_backup(path: Path) -> Path:
+    backup = Path(tempfile.mkdtemp(prefix=f"{path.name}.backup-", dir=path.parent))
+    try:
+        path.rename(backup)
+    except OSError:
+        with suppress(OSError):
+            backup.rmdir()
+        raise
+    return backup
+
+
+def _restore_demo_backup(backup: Path, original: Path) -> None:
+    original.mkdir()
+    try:
+        backup.rename(original)
+    except OSError:
+        with suppress(OSError):
+            original.rmdir()
+        raise
+
+
+def _demo_recovery_hints(backup_paths: dict[str, str]) -> dict[str, Any]:
+    if not backup_paths:
+        return {}
+    return {
+        "backup_paths": backup_paths,
+        "restore_action": "Move any new directories aside and return the backups to their original paths.",
+    }
+
+
 def create_demo_vault(target_dir: Path, *, force: bool = False) -> dict[str, Any]:
-    root = target_dir.expanduser().resolve()
-    attachments = default_attachments_path(root).resolve()
+    target_dir = target_dir.expanduser()
+    if target_dir.is_symlink():
+        raise WikiError(ErrorCode.INVALID_INPUT, f"Demo Vault path is a symlink: {target_dir}")
+    root = target_dir.resolve()
+    attachments = default_attachments_path(root)
+    if attachments.is_symlink() or root.is_relative_to(attachments) or attachments.is_relative_to(root):
+        raise WikiError(ErrorCode.INVALID_INPUT, f"Unsafe demo attachments path: {attachments}")
     root_non_empty = root.exists() and any(root.iterdir())
-    attachments_non_empty = attachments != root and attachments.exists() and any(attachments.iterdir())
+    attachments_non_empty = attachments.exists() and any(attachments.iterdir())
     if root_non_empty:
         if not force:
             raise WikiError(ErrorCode.INVALID_INPUT, f"Target directory is not empty: {root}", repair_hints={"action": "Pass --force to recreate an existing demo Vault or specify a different directory."})
@@ -50,10 +86,38 @@ def create_demo_vault(target_dir: Path, *, force: bool = False) -> dict[str, Any
         elif not force:
             raise WikiError(ErrorCode.INVALID_INPUT, f"Companion demo attachments directory is not empty: {attachments}", repair_hints={"action": "Pass --force to recreate the demo Vault and its attachments, or choose a different path."})
 
-    if root_non_empty:
-        shutil.rmtree(root)
-    if attachments_non_empty:
-        shutil.rmtree(attachments)
+    backup_paths: dict[str, str] = {}
+    try:
+        if root_non_empty:
+            backup_paths["vault"] = str(_move_to_demo_backup(root))
+        if attachments_non_empty:
+            backup_paths["attachments"] = str(_move_to_demo_backup(attachments))
+    except OSError as exc:
+        if "vault" in backup_paths:
+            with suppress(OSError):
+                _restore_demo_backup(Path(backup_paths["vault"]), root)
+                del backup_paths["vault"]
+        raise WikiError(ErrorCode.INVALID_INPUT, f"Could not back up demo directories: {exc}",
+                        repair_hints=_demo_recovery_hints(backup_paths)) from exc
+    try:
+        result = _populate_demo_vault(root, attachments)
+    except Exception as exc:
+        if not backup_paths:
+            raise
+        hints = _demo_recovery_hints(backup_paths)
+        if isinstance(exc, WikiError):
+            exc.repair_hints = {**exc.repair_hints, **hints}
+            raise
+        raise WikiError(ErrorCode.INVALID_INPUT, f"Could not rebuild demo: {exc}", repair_hints=hints) from exc
+    if backup_paths:
+        result["backup_paths"] = backup_paths
+    return result
+
+
+def _populate_demo_vault(root: Path, attachments: Path) -> dict[str, Any]:
+    for path in (root, attachments):
+        if path.is_symlink() or (path.exists() and any(path.iterdir())):
+            raise WikiError(ErrorCode.INVALID_INPUT, f"Demo directory is already occupied: {path}")
     root.mkdir(parents=True, exist_ok=True)
     run_git(root, ["init", "-b", "main"])
     run_git(root, ["config", "user.name", "TransFolio Demo"])
