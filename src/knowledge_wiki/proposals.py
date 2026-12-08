@@ -192,13 +192,14 @@ def published_baseline(vault: Vault, topic_id: str, head: str) -> tuple[dict[str
     return baseline, page.decode("utf-8"), _decode_relation(relation, f".knowledge-wiki/topics/{topic_id}.json")
 
 
-def prepare_ingest(vault: Vault, topic_id: str, source_ids: list[str], *, title: str | None = None) -> dict[str, Any]:
+def prepare_ingest(vault: Vault, topic_id: str, source_ids: list[str], *, title: str | None = None, promote_topic_local_only: bool = False) -> dict[str, Any]:
     """Record the source bindings and formal baseline for one ingest run."""
     page, relation_path = topic_paths(vault, topic_id)
     base_commit = vault.git_head()
     if not source_ids:
         raise WikiError(ErrorCode.INVALID_INPUT, "Prepare requires at least one source.", {"option": "--source"})
     relation = _read_json(relation_path) if relation_path.is_file() else {}
+    frontmatter = None
     if page.is_file():
         frontmatter, _ = parse_frontmatter(page.read_text(encoding="utf-8"))
         title = title or frontmatter["title"]
@@ -207,6 +208,8 @@ def prepare_ingest(vault: Vault, topic_id: str, source_ids: list[str], *, title:
 
     existing = [source["source_id"] for source in relation.get("sources", [])]
     sources = [_current_source(vault, source_id) for source_id in dict.fromkeys([*existing, *source_ids])]
+    from .privacy import assert_topic_ingest_allowed
+    target_privacy, promoted = assert_topic_ingest_allowed(vault, topic_id, relation, [s["source_id"] for s in sources], is_existing_published=page.is_file(), existing_frontmatter=frontmatter, promote_topic_local_only=promote_topic_local_only)
     pending = _pending_for_topic(vault, topic_id)
     runs_dir = vault.checked_path(vault.runs_dir)
     while True:
@@ -224,7 +227,10 @@ def prepare_ingest(vault: Vault, topic_id: str, source_ids: list[str], *, title:
         "target_page_sha256": _hash_if_present(page), "topic_relation_sha256": _hash_if_present(relation_path),
         "sources": sources, "contract_version": CONTRACT_VERSION, "created_at": utc_now_iso(),
         "model_id": None, "amend_diff": None, "existing_pending_proposals": pending,
+        "privacy_scope": target_privacy,
     }
+    if promoted:
+        snapshot["promoted_to_local_only"] = True
     snapshot["snapshot_sha256"] = _json_hash(snapshot)
     atomic_write_json(snapshot_path, snapshot)
     return {**snapshot, "snapshot_path": vault.relpath(snapshot_path)}
@@ -537,6 +543,8 @@ def seal_proposal(
         parent = _new_proposal_dir(vault, snapshot["topic_id"])
         existing_pending = _pending_for_topic(vault, snapshot["topic_id"])
         proposal = _revision(vault, snapshot, parent.name, 1, candidate, summary, model_id=model_id)
+        if snapshot.get("privacy_scope"):
+            proposal["privacy_scope"] = snapshot["privacy_scope"]
         if is_dream:
             _, published, relation = published_baseline(vault, snapshot["topic_id"], snapshot["base_commit"])
             if (candidate, proposal["target_sources"], proposal["verified_citations"]) == (
@@ -676,6 +684,7 @@ def list_proposals(
                     "review_md_path": vault.relpath(path.parent / "review.md"),
                     "seal_sha256": proposal.get("seal_sha256"),
                     "summary_first_line": first_line[:200],
+                    **({"privacy_scope": proposal["privacy_scope"]} if proposal.get("privacy_scope") else {}),
                 }
             )
     entries.sort(key=lambda item: (str(item.get("sealed_at") or ""), item["proposal_id"]), reverse=True)
@@ -704,6 +713,8 @@ def amend_proposal(
             vault, {**old, "sources": old["target_sources"]}, proposal_id, revision + 1, candidate, summary,
             model_id=model_id, amend_diff=amend_diff,
         )
+        if old.get("privacy_scope"):
+            proposal["privacy_scope"] = old["privacy_scope"]
         directory = vault.checked_path(path.parent.parent / str(revision + 1))
         if directory.exists():
             raise WikiError(ErrorCode.INVALID_INPUT, "The next revision already exists.")

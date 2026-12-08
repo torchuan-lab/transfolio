@@ -18,6 +18,7 @@ from .vault import (
     Vault, atomic_write_bytes, atomic_write_json, check_formal_tree_clean, check_git_author,
     read_git_blob, run_git, sha256_bytes, utc_now_iso,
 )
+from .privacy import effective_topic_privacy
 
 INDEX_HEADER = "# Knowledge Wiki Index"
 INDEX_ENTRY_PREFIX = "<!-- knowledge-wiki-topic "
@@ -160,6 +161,8 @@ def publish_proposal(vault: Vault, proposal_id: str, revision: int, seal_sha256:
                 "verified_citations": citations, "proposal_id": proposal_id, "revision": revision,
                 "seal_sha256": seal_sha256,
             }
+            if effective_topic_privacy(vault, {**relation, "privacy_scope": proposal.get("privacy_scope")}, frontmatter=parse_frontmatter(candidate)[0]) == "local_only":
+                relation["privacy_scope"] = "local_only"
             page_bytes = candidate.encode("utf-8")
             relation_bytes = (json.dumps(relation, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode("utf-8")
 

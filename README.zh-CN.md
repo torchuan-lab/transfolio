@@ -156,6 +156,7 @@ claude plugin install transfolio@transfolio
 - **播客与持续追更**：支持公开 RSS/Atom、Apple Podcasts 与**小宇宙（Xiaoyuzhou FM）**，统一追踪 YouTube 频道、播客与 arXiv 研究主题。
 - **公司财报与投资者关系（IR）**支持[订阅公开 RSS/Atom](#订阅公司投资者关系源)，并从受支持的视频、音频、网页或 PDF 采集财报电话会、业绩公告和申报文件。
 - **网页文章、本地 PDF 与受限平台专属降级**：自动提取干净 Markdown 正文与 `## Page N` 分页 PDF；遇到微信公众号、X、登录墙或扫描 PDF 时给出平台专属的一步 `folio import` 降级指引（绝不保存明文登录凭证）。
+- 敏感资料可用 `folio capture <url> --local-only` 或 `folio import <file> --kind <kind> --local-only` 标记为本地专属。将其加入已发布的公开主题需运行 `folio prepare <topic> --source <id> --promote-topic-local-only`；MCP 默认隐藏本地专属内容（`privacy.mcp_expose_local_only = false`）。
 
 ---
 
@@ -209,6 +210,8 @@ python3 scripts/run_demo_walkthrough.py --fast
 <summary><strong>MCP 客户端接入与 Profile 说明（Claude Desktop / Cursor / Windsurf / Codex / Claude Code）</strong></summary>
 
 TransFolio 内置零依赖本地 stdio MCP 服务（`io.github.tonylt/transfolio`），支持按场景分层的 Profile 及只读 Resources / Prompts：
+
+MCP 默认隐藏本地专属来源和主题；仅在信任 MCP 客户端时，才在 Vault 配置中设置 `privacy.mcp_expose_local_only = true`。
 
 | Profile | 默认适用客户端 | 工具数 | 包含能力 |
 | --- | --- | --- | --- |
@@ -392,6 +395,7 @@ folio feed digest-config --disable
 | `ADAPTER_UNSUPPORTED` / `FETCH_FAILED` | 查看 `stage`、`failure_category` 和 `repair_hints`，核对链接或改用 `folio import` 导入本地文件。 |
 | `ASR_UNAVAILABLE` / `ASR_FAILED` | 启动本地 ASR（`folio asr start`）或用相同 `--source-id` 导入已有转录文本。 |
 | `MODEL_UNAVAILABLE` / `MODEL_FAILED` | 检查接口地址和模型，运行 `folio model detect --human` 并配置可访问的模型槽位。 |
+| `PRIVACY_BLOCKED` | 本地专属来源仅使用 loopback 模型端点；向已发布的公开主题添加此类来源前，使用 `--promote-topic-local-only`。 |
 | `RESOURCE_GUARD_BLOCKED` | 清理磁盘空间或缩小 oMLX 缓存后再运行本地多模态任务。 |
 | `MISSING_SEGMENT` / `BROKEN_LINK` / `OVER_COMPRESSED` / `UNTRANSLATED_DIGEST` | 按 `validation.json` 或 `translation_validation.json` 中的 `repair_hints` 修复稿件，再用对应的 `validate-digest` 或 `validate-translation` 重新校验。 |
 | `QUOTE_NOT_FOUND` | 从 `repair_hints.closest_lines` 回查原文精确措辞；证据消失时修订或撤下对应论断。 |

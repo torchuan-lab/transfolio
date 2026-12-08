@@ -346,7 +346,9 @@ def run_auto_digest(
             f"Source '{source_id}' has no ready version",
             stage="auto_digest",
         )
+    from .privacy import effective_source_privacy_by_id, assert_cli_backend_allowed
     evidence = source_evidence_path(vault, source_id, ver)
+    privacy_scope = effective_source_privacy_by_id(vault, source_id, version=ver)
     if not evidence.is_file():
         raise WikiError(
             ErrorCode.SOURCE_UNAVAILABLE,
@@ -369,9 +371,15 @@ def run_auto_digest(
         }
     digest = vault.checked_path(vault.library_dir / source_id / ver / "digest.md")
     digest_rel, evidence_rel = vault.relpath(digest), vault.relpath(evidence)
+    if privacy_scope == "local_only" and runner is None and backend in {"auto", "codex", "claude", "command"}:
+        assert_cli_backend_allowed(backend, privacy_scope=privacy_scope, target=source_id, stage="auto_digest")
     resolved_runner = runner or resolve_digest_runner(
         backend, command_template=command_template
     )
+    if privacy_scope == "local_only" and getattr(resolved_runner, "is_local_only_safe", False) is not True:
+        selected_backend = getattr(resolved_runner, "backend_name", backend)
+        if isinstance(resolved_runner, (CodexDigestRunner, ClaudeDigestRunner, CustomCommandDigestRunner)) or selected_backend in {"codex", "claude", "command"}:
+            assert_cli_backend_allowed(selected_backend, privacy_scope=privacy_scope, target=source_id, stage="auto_digest")
     if isinstance(resolved_runner, CustomCommandDigestRunner):
         resolved_runner.values = {
             "source_id": source_id,

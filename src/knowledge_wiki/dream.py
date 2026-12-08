@@ -163,7 +163,7 @@ def _store_or_reuse(vault: Vault, snapshot: dict[str, Any]) -> dict[str, Any]:
 
 
 def prepare_dream(
-    vault: Vault, topic_id: str, *, add_source_ids: Iterable[str] = (), remove_source_ids: Iterable[str] = (),
+    vault: Vault, topic_id: str, *, add_source_ids: Iterable[str] = (), remove_source_ids: Iterable[str] = (), promote_topic_local_only: bool = False,
 ) -> dict[str, Any]:
     """Diagnose source and citation drift against the published baseline."""
     baseline, page, relation = published_baseline(vault, topic_id, vault.git_head())
@@ -174,6 +174,8 @@ def prepare_dream(
                         {"source_ids": sorted(additions & removals)})
 
     diagnostics, available, texts = _source_report(vault, relation["sources"], additions, removals)
+    from .privacy import assert_topic_ingest_allowed
+    target_privacy, promoted = assert_topic_ingest_allowed(vault, topic_id, relation, [s["source_id"] for s in available], is_existing_published=True, existing_frontmatter=parse_frontmatter(page)[0], promote_topic_local_only=promote_topic_local_only)
     citations = [_citation_diagnostic(citation, diagnostics, texts) for citation in relation["verified_citations"]]
     statuses = {entry["status"] for entry in diagnostics.values()}
     if statuses <= {"unchanged"} and all(citation["status"] == "VALID" for citation in citations):
@@ -188,9 +190,14 @@ def prepare_dream(
     }
     title, _ = parse_frontmatter(page)
     snapshot = {
-        **fingerprint_payload, "dream_fingerprint": _json_hash(fingerprint_payload),
+        **fingerprint_payload, "dream_fingerprint": _json_hash({
+            **fingerprint_payload, "privacy_scope": target_privacy, "promoted_to_local_only": bool(promoted),
+        }),
         "operation": "dream", "title": title["title"], "is_new_topic": False,
         "dream_status": dream_status, "sources": available, "drift_report": citations,
         "contract_version": CONTRACT_VERSION, "model_id": None, "amend_diff": None,
+        "privacy_scope": target_privacy,
     }
+    if promoted:
+        snapshot["promoted_to_local_only"] = True
     return _store_or_reuse(vault, snapshot)

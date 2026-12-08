@@ -1,0 +1,360 @@
+"""Comprehensive offline tests for PrivacyGate, topic taint guard, and MCP redaction."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from knowledge_wiki.auto_digest import (
+    ClaudeDigestRunner,
+    CodexDigestRunner,
+    CustomCommandDigestRunner,
+    run_auto_digest,
+)
+from knowledge_wiki.capture import capture_url, import_local_file
+from knowledge_wiki.cli import build_parser
+from knowledge_wiki.dream import prepare_dream
+from knowledge_wiki.errors import ErrorCode, WikiError
+from knowledge_wiki.mcp_server import KnowledgeWikiMcpServer
+from knowledge_wiki.model_client import ModelClient
+from knowledge_wiki.privacy import (
+    assert_endpoint_allowed,
+    effective_source_privacy,
+    effective_source_privacy_by_id,
+    infer_source_privacy_scope,
+)
+from knowledge_wiki.proposals import amend_proposal, prepare_ingest, seal_proposal
+from knowledge_wiki.publish import publish_proposal
+from knowledge_wiki.vault import init_vault, load_vault, read_vault_config, save_vault_config
+
+
+def _minimal_pdf_bytes(text: str) -> bytes:
+    stream = f"BT /F1 12 Tf 72 720 Td ({text}) Tj ET".encode("latin-1")
+    return (
+        b"%PDF-1.4\n"
+        b"1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n"
+        b"2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n"
+        b"3 0 obj << /Type /Page /Parent 2 0 R /Contents 4 0 R >> endobj\n"
+        + f"4 0 obj << /Length {len(stream)} >>\nstream\n".encode("ascii")
+        + stream
+        + b"\nendstream\nendobj\n%%EOF\n"
+    )
+
+
+class TestPrivacyGate(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name) / "vault"
+        init_vault(self.root)
+        self.vault = load_vault(self.root)
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def _write_candidate(self, name: str, *, title: str, quote_source_id: str, quote: str, extra_quotes: list[tuple[str, str]] | None = None, privacy_scope: str | None = None) -> tuple[Path, Path]:
+        drafts = self.root / "library"
+        drafts.mkdir(parents=True, exist_ok=True)
+        cand = drafts / f"{name}.md"
+        summ = drafts / f"{name}-summary.md"
+        fm_extra = f"privacy_scope: {privacy_scope}\n" if privacy_scope else ""
+        refs = [f'- [S1] `{quote_source_id}`: "{quote}"']
+        body_cites = "[S1]"
+        for idx, (sid, q) in enumerate(extra_quotes or [], start=2):
+            refs.append(f'- [S{idx}] `{sid}`: "{q}"')
+            body_cites += f" [S{idx}]"
+        cand.write_text(
+            f"---\ntitle: {title}\nsummary: Summary for {title}\ntags: [privacy]\n{fm_extra}---\n\n"
+            f"Key verified finding for {title} {body_cites}.\n\n## Sources\n" + "\n".join(refs) + "\n",
+            encoding="utf-8",
+        )
+        summ.write_text(f"Update {title}.\n", encoding="utf-8")
+        return cand, summ
+
+    def test_classification_defaults_pdf_and_flag_tightening(self) -> None:
+        self.assertEqual(infer_source_privacy_scope(), "local_only")
+        self.assertEqual(infer_source_privacy_scope(canonical_url="https://example.com"), "public")
+        self.assertEqual(infer_source_privacy_scope(public_safe=True), "public")
+        self.assertEqual(infer_source_privacy_scope(canonical_url="https://example.com", explicit_local_only=True), "local_only")
+        self.assertEqual(effective_source_privacy(self.vault, {}), "public")
+
+        pdf_path = Path(self.tmp.name) / "board-memo.pdf"
+        pdf_path.write_bytes(_minimal_pdf_bytes("Confidential quarterly memo with private numbers 42."))
+        cap = capture_url(self.vault, str(pdf_path))
+        self.assertEqual(cap["privacy_scope"], "local_only")
+        self.assertEqual(effective_source_privacy_by_id(self.vault, cap["source_id"]), "local_only")
+
+        note_path = Path(self.tmp.name) / "public-note.md"
+        note_path.write_text("Public article sentence verified cleanly.\n", encoding="utf-8")
+        pub = import_local_file(self.vault, note_path, kind="article", source_id="pub-note", original_url="https://example.org/post")
+        self.assertEqual(pub["privacy_scope"], "public")
+
+        tightened = import_local_file(self.vault, note_path, kind="article", source_id="pub-note", original_url="https://example.org/post", local_only=True)
+        self.assertEqual(tightened["privacy_scope"], "local_only")
+        self.assertEqual(effective_source_privacy_by_id(self.vault, "pub-note"), "local_only")
+
+    def test_model_client_blocks_non_loopback_with_zero_http_and_allows_loopback(self) -> None:
+        client = ModelClient("https://api.example.com/v1", "cloud-model")
+        with patch.object(client, "_post_chat") as post:
+            with self.assertRaises(WikiError) as caught:
+                client.chat([{"role": "user", "content": "secret"}], privacy_scope="local_only")
+            self.assertEqual(caught.exception.error_code, ErrorCode.PRIVACY_BLOCKED)
+            self.assertEqual(caught.exception.repair_hints["reason"], "non_loopback_endpoint")
+            post.assert_not_called()
+        assert_endpoint_allowed("http://127.0.0.1:8001/v1", privacy_scope="local_only", target="llm_local")
+        assert_endpoint_allowed("http://localhost:11434/v1", privacy_scope="local_only", target="llm_local")
+
+    def test_auto_digest_blocks_external_cli_even_without_installed_cli(self) -> None:
+        note = Path(self.tmp.name) / "private.md"
+        note.write_text("Private note content for local processing only.\n", encoding="utf-8")
+        imp = import_local_file(self.vault, note, kind="article", source_id="priv-doc")
+        self.assertEqual(imp["privacy_scope"], "local_only")
+
+        with patch("knowledge_wiki.auto_digest.shutil.which", return_value=None), patch(
+            "knowledge_wiki.auto_digest._run_in_digest_workspace"
+        ) as run_ws:
+            for backend in ("auto", "codex", "claude", "command"):
+                with self.assertRaises(WikiError) as caught:
+                    run_auto_digest(self.vault, "priv-doc", backend=backend)
+                self.assertEqual(caught.exception.error_code, ErrorCode.PRIVACY_BLOCKED)
+            for runner in (CodexDigestRunner(), ClaudeDigestRunner(), CustomCommandDigestRunner("echo {vault}")):
+                with self.assertRaises(WikiError) as caught:
+                    run_auto_digest(self.vault, "priv-doc", runner=runner)
+                self.assertEqual(caught.exception.error_code, ErrorCode.PRIVACY_BLOCKED)
+            run_ws.assert_not_called()
+
+    def test_topic_taint_guard_promotion_amend_and_dream(self) -> None:
+        pub_file = Path(self.tmp.name) / "pub.md"
+        pub_quote = "Public benchmark quote about inference throughput."
+        pub_file.write_text(pub_quote + "\n", encoding="utf-8")
+        import_local_file(self.vault, pub_file, kind="paper", source_id="pub-paper", public_safe=True)
+
+        priv_file = Path(self.tmp.name) / "priv.md"
+        priv_quote = "Confidential internal benchmark latency result."
+        priv_file.write_text(priv_quote + "\n", encoding="utf-8")
+        import_local_file(self.vault, priv_file, kind="paper", source_id="priv-paper", local_only=True)
+
+        snap = prepare_ingest(self.vault, "shared-topic", ["pub-paper"], title="Shared Topic")
+        self.assertEqual(snap["privacy_scope"], "public")
+        cand, summ = self._write_candidate("c1", title="Shared Topic", quote_source_id="pub-paper", quote=pub_quote)
+        sealed = seal_proposal(self.vault, snap["run_id"], cand, summ)
+        publish_proposal(self.vault, sealed["proposal_id"], 1, sealed["seal_sha256"])
+
+        with self.assertRaises(WikiError) as caught:
+            prepare_ingest(self.vault, "shared-topic", ["priv-paper"])
+        self.assertEqual(caught.exception.error_code, ErrorCode.PRIVACY_BLOCKED)
+        self.assertEqual(caught.exception.repair_hints["reason"], "local_only_in_public_topic")
+
+        with self.assertRaises(WikiError) as dream_caught:
+            prepare_dream(self.vault, "shared-topic", add_source_ids=["priv-paper"])
+        self.assertEqual(dream_caught.exception.error_code, ErrorCode.PRIVACY_BLOCKED)
+
+        promoted = prepare_ingest(self.vault, "shared-topic", ["priv-paper"], promote_topic_local_only=True)
+        self.assertEqual(promoted["privacy_scope"], "local_only")
+        self.assertTrue(promoted["promoted_to_local_only"])
+        cand2, summ2 = self._write_candidate(
+            "c2", title="Shared Topic", quote_source_id="pub-paper", quote=pub_quote, extra_quotes=[("priv-paper", priv_quote)]
+        )
+        r1 = seal_proposal(self.vault, promoted["run_id"], cand2, summ2)
+        self.assertEqual(r1["privacy_scope"], "local_only")
+        r2 = amend_proposal(self.vault, r1["proposal_id"], 1, cand2, summ2)
+        self.assertEqual(r2["privacy_scope"], "local_only")
+        publish_proposal(self.vault, r2["proposal_id"], 2, r2["seal_sha256"])
+
+        relation = json.loads((self.vault.topic_relations_dir / "shared-topic.json").read_text(encoding="utf-8"))
+        self.assertEqual(relation["privacy_scope"], "local_only")
+
+    def test_frozen_mcp_redaction_blocking_resources_and_opt_in(self) -> None:
+        pub_file = Path(self.tmp.name) / "open.md"
+        pub_quote = "Openly published memory bandwidth observation."
+        pub_file.write_text(pub_quote + "\n", encoding="utf-8")
+        import_local_file(self.vault, pub_file, kind="paper", source_id="open-src", public_safe=True)
+
+        priv_file = Path(self.tmp.name) / "secret.md"
+        priv_quote = "TopSecretProjectAlpha unreleased revenue projection."
+        priv_file.write_text(priv_quote + "\n", encoding="utf-8")
+        import_local_file(self.vault, priv_file, kind="paper", source_id="secret-src", local_only=True)
+
+        # Publish one public topic and one local_only topic.
+        s_pub = prepare_ingest(self.vault, "open-topic", ["open-src"], title="Open Topic")
+        c_pub, m_pub = self._write_candidate("open", title="Open Topic", quote_source_id="open-src", quote=pub_quote)
+        p_pub = seal_proposal(self.vault, s_pub["run_id"], c_pub, m_pub)
+        publish_proposal(self.vault, p_pub["proposal_id"], 1, p_pub["seal_sha256"])
+
+        s_priv = prepare_ingest(self.vault, "secret-topic", ["secret-src"], title="TopSecretProjectAlpha")
+        c_priv, m_priv = self._write_candidate("secret", title="TopSecretProjectAlpha", quote_source_id="secret-src", quote=priv_quote)
+        p_priv = seal_proposal(self.vault, s_priv["run_id"], c_priv, m_priv)
+        publish_proposal(self.vault, p_priv["proposal_id"], 1, p_priv["seal_sha256"])
+
+        mcp = KnowledgeWikiMcpServer(default_vault=self.root, profile="full")
+
+        def call(tool: str, args: dict | None = None) -> tuple[bool, dict]:
+            res = mcp.call_tool(tool, args or {})
+            return res["isError"], json.loads(res["content"][0]["text"])
+
+        # Single-item reads block local_only with PRIVACY_BLOCKED, allow public.
+        is_err, payload = call("wiki_read_evidence", {"source_id": "secret-src"})
+        self.assertTrue(is_err)
+        self.assertEqual(payload["error_code"], ErrorCode.PRIVACY_BLOCKED)
+        is_err, payload = call("wiki_read_evidence", {"source_id": "open-src"})
+        self.assertFalse(is_err)
+        self.assertIn(pub_quote, payload["data"]["content"])
+
+        is_err, payload = call("wiki_show", {"topic": "secret-topic"})
+        self.assertTrue(is_err)
+        self.assertEqual(payload["error_code"], ErrorCode.PRIVACY_BLOCKED)
+        is_err, payload = call("wiki_show", {"topic": "open-topic"})
+        self.assertFalse(is_err)
+        self.assertEqual(payload["data"]["topic_id"], "open-topic")
+
+        # List/search/status redact local_only without failing.
+        _, sources = call("wiki_sources")
+        self.assertEqual([s["source_id"] for s in sources["data"]["sources"]], ["open-src"])
+        self.assertEqual(sources["data"]["redacted_local_only_count"], 1)
+
+        _, topics = call("wiki_topics")
+        self.assertEqual([t["topic_id"] for t in topics["data"]["topics"]], ["open-topic"])
+        self.assertEqual(topics["data"]["redacted_local_only_count"], 1)
+
+        _, search = call("wiki_search", {"query": "Key verified finding", "limit": 1})
+        self.assertEqual([h["topic_id"] for h in search["data"]["hits"]], ["open-topic"])
+        self.assertEqual(search["data"]["redacted_local_only_count"], 1)
+
+        _, status = call("wiki_status")
+        self.assertEqual(status["data"]["sources_count"], 1)
+        self.assertEqual(status["data"]["topics_count"], 1)
+        self.assertEqual(status["data"]["redacted_local_only_sources_count"], 1)
+        self.assertEqual(status["data"]["redacted_local_only_topics_count"], 1)
+        self.assertEqual(status["data"]["redacted_local_only_count"], 2)
+
+        # Resources do not leak local_only topic titles or summaries.
+        idx_resp = mcp.handle_message({"jsonrpc": "2.0", "id": 10, "method": "resources/read", "params": {"uri": "transfolio://index"}})
+        idx_text = idx_resp["result"]["contents"][0]["text"]
+        self.assertIn("Open Topic", idx_text)
+        self.assertNotIn("TopSecretProjectAlpha", idx_text)
+        self.assertNotIn("secret-topic", idx_text)
+
+        st_resp = mcp.handle_message({"jsonrpc": "2.0", "id": 11, "method": "resources/read", "params": {"uri": "transfolio://status"}})
+        st_json = json.loads(st_resp["result"]["contents"][0]["text"])
+        self.assertEqual(st_json["redacted_local_only_count"], 2)
+
+        # Opting in exposes local_only entries again.
+        cfg = read_vault_config(self.vault)
+        cfg["privacy"] = {"mcp_expose_local_only": True}
+        save_vault_config(self.vault, cfg)
+        is_err, payload = call("wiki_read_evidence", {"source_id": "secret-src"})
+        self.assertFalse(is_err)
+        self.assertIn(priv_quote, payload["data"]["content"])
+        is_err, payload = call("wiki_show", {"topic": "secret-topic"})
+        self.assertFalse(is_err)
+        self.assertEqual(payload["data"]["topic_id"], "secret-topic")
+
+    def test_cli_flags_and_subprocess_roundtrip(self) -> None:
+        parser = build_parser()
+        self.assertTrue(parser.parse_args(["capture", "https://example.com", "--local-only"]).local_only)
+        self.assertTrue(parser.parse_args(["import", "x.pdf", "--kind", "paper", "--local-only"]).local_only)
+        self.assertTrue(parser.parse_args(["prepare", "topic", "--source", "s", "--promote-topic-local-only"]).promote_topic_local_only)
+
+        doc = Path(self.tmp.name) / "cli-doc.md"
+        doc.write_text("CLI imported private document line.\n", encoding="utf-8")
+        proc = subprocess.run(
+            [sys.executable, "-m", "knowledge_wiki", "--vault", str(self.root), "import", str(doc), "--kind", "article", "--source-id", "cli-priv", "--url", "https://example.org/x", "--local-only"],
+            capture_output=True, text=True, timeout=20,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        data = json.loads(proc.stdout)["data"]
+        self.assertEqual(data["privacy_scope"], "local_only")
+
+    def test_auto_digest_uses_effective_privacy_for_historical_version(self) -> None:
+        note = Path(self.tmp.name) / "versioned.md"
+        note.write_text("Version one public evidence.\n", encoding="utf-8")
+        v1 = import_local_file(self.vault, note, kind="article", source_id="versioned", public_safe=True)["version"]
+        note.write_text("Version two confidential evidence.\n", encoding="utf-8")
+        import_local_file(self.vault, note, kind="article", source_id="versioned", local_only=True)
+        with self.assertRaises(WikiError) as caught:
+            run_auto_digest(self.vault, "versioned", version=v1, backend="codex")
+        self.assertEqual(caught.exception.error_code, ErrorCode.PRIVACY_BLOCKED)
+
+    def test_mcp_proposal_privacy_endpoints(self) -> None:
+        quote_public = "Public proposal evidence is suitable for sharing."
+        quote_private = "SensitiveSecret proposal evidence must stay private."
+        for sid, quote, local in (("proposal-public", quote_public, False), ("proposal-private", quote_private, True)):
+            source = Path(self.tmp.name) / f"{sid}.md"
+            source.write_text(quote + "\n", encoding="utf-8")
+            import_local_file(self.vault, source, kind="paper", source_id=sid, public_safe=not local, local_only=local)
+        proposals = []
+        for topic, sid, quote, title, local in (
+            ("proposal-open", "proposal-public", quote_public, "Open proposal", False),
+            ("proposal-secret", "proposal-private", quote_private, "SensitiveSecret title", True),
+        ):
+            snapshot = prepare_ingest(self.vault, topic, [sid], title=title)
+            candidate, summary = self._write_candidate(topic, title=title, quote_source_id=sid, quote=quote, privacy_scope="local_only" if local else None)
+            summary.write_text("SensitiveSecret summary" if local else "Public summary", encoding="utf-8")
+            proposals.append(seal_proposal(self.vault, snapshot["run_id"], candidate, summary))
+        mcp = KnowledgeWikiMcpServer(default_vault=self.root, profile="full")
+
+        def call(name: str, args: dict | None = None) -> tuple[bool, dict]:
+            result = mcp.call_tool(name, args or {})
+            return result["isError"], json.loads(result["content"][0]["text"])
+
+        err, listing = call("wiki_proposals")
+        self.assertFalse(err)
+        data = listing["data"]
+        self.assertEqual((data["count"], data["redacted_local_only_count"]), (1, 1))
+        serialized = json.dumps(data)
+        self.assertNotIn("SensitiveSecret", serialized)
+        err, blocked = call("wiki_review", {"proposal_id": proposals[1]["proposal_id"]})
+        self.assertTrue(err)
+        self.assertEqual(blocked["error_code"], ErrorCode.PRIVACY_BLOCKED)
+        err, _ = call("wiki_review", {"proposal_id": proposals[0]["proposal_id"]})
+        self.assertFalse(err)
+        err, status = call("wiki_status")
+        self.assertFalse(err)
+        self.assertEqual(status["data"]["pending_proposals_count"], 1)
+        self.assertEqual(status["data"]["redacted_local_only_proposals_count"], 1)
+
+        cfg = read_vault_config(self.vault)
+        cfg["privacy"] = {"vault_local_only": True}
+        save_vault_config(self.vault, cfg)
+        _, listing = call("wiki_proposals")
+        self.assertEqual(listing["data"]["count"], 0)
+        self.assertEqual(listing["data"]["redacted_local_only_count"], 2)
+        err, _ = call("wiki_review", {"proposal_id": proposals[0]["proposal_id"]})
+        self.assertTrue(err)
+
+        cfg["privacy"] = {"vault_local_only": False, "mcp_expose_local_only": True}
+        save_vault_config(self.vault, cfg)
+        _, listing = call("wiki_proposals")
+        self.assertEqual(listing["data"]["count"], 2)
+        err, review = call("wiki_review", {"proposal_id": proposals[1]["proposal_id"]})
+        self.assertFalse(err)
+        self.assertEqual(review["data"]["proposal_id"], proposals[1]["proposal_id"])
+
+    def test_dream_fingerprint_includes_privacy_promotion(self) -> None:
+        quote = "Published evidence for privacy promotion fingerprinting."
+        source = Path(self.tmp.name) / "dream-public.md"
+        source.write_text(quote + "\n", encoding="utf-8")
+        import_local_file(self.vault, source, kind="paper", source_id="dream-public", public_safe=True)
+        snapshot = prepare_ingest(self.vault, "dream-promotion", ["dream-public"], title="Dream Promotion")
+        candidate, summary = self._write_candidate("dream-published", title="Dream Promotion", quote_source_id="dream-public", quote=quote)
+        proposal = seal_proposal(self.vault, snapshot["run_id"], candidate, summary)
+        publish_proposal(self.vault, proposal["proposal_id"], 1, proposal["seal_sha256"])
+
+        public = prepare_dream(self.vault, "dream-promotion")
+        promoted = prepare_dream(self.vault, "dream-promotion", promote_topic_local_only=True)
+        self.assertFalse(promoted["reused"])
+        self.assertEqual(promoted["privacy_scope"], "local_only")
+        self.assertTrue(promoted["promoted_to_local_only"])
+        self.assertNotEqual(public["dream_fingerprint"], promoted["dream_fingerprint"])
+        promoted_again = prepare_dream(self.vault, "dream-promotion", promote_topic_local_only=True)
+        self.assertTrue(promoted_again["reused"])
+        self.assertEqual(promoted_again["privacy_scope"], "local_only")
+        self.assertTrue(promoted_again["promoted_to_local_only"])
+
+
+if __name__ == "__main__":
+    unittest.main()

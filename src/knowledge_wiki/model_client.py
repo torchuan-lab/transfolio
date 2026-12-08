@@ -21,6 +21,7 @@ from .hardware import (
     recommend_tier,
 )
 from .vault import Vault, read_vault_config, save_vault_config
+from .privacy import assert_endpoint_allowed
 
 SLOT_ALIASES = {
     "chat": "llm_local",
@@ -195,7 +196,9 @@ class ModelClient:
         stage: str = "chat",
         validator: Callable[[dict[str, Any]], list[str] | None] | None = None,
         max_repairs: int = 2,
+        privacy_scope: str = "public",
     ) -> Any:
+        assert_endpoint_allowed(self.endpoint, privacy_scope=privacy_scope, target=self.slot, stage="model_chat")
         headers = {"Content-Type": "application/json"}
         api_key = os.environ.get(self.api_key_env) if self.api_key_env else None
         if api_key:

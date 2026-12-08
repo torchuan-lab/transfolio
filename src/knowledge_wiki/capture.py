@@ -40,6 +40,7 @@ from .vault import (
     Vault, atomic_write_json, atomic_write_text, normalize_language_tag,
     read_preferred_language, sha256_bytes, utc_now_iso,
 )
+from .privacy import infer_source_privacy_scope
 
 DEFAULT_ADAPTERS: tuple[SourceAdapter, ...] = (
     ArxivAdapter(),
@@ -134,7 +135,7 @@ def _load_registry(vault: Vault, source_id: str) -> dict[str, Any]:
     }
 
 
-def _persist_capture_payload(vault: Vault, payload: CapturePayload, *, language: str) -> dict[str, Any]:
+def _persist_capture_payload(vault: Vault, payload: CapturePayload, *, language: str, local_only: bool = False) -> dict[str, Any]:
     """Persist CapturePayload into sources/<source-id>/<version>/ and update registry."""
     evidence_norm = _normalize_text(payload.evidence_md)
     evidence_bytes = evidence_norm.encode("utf-8")
@@ -148,9 +149,18 @@ def _persist_capture_payload(vault: Vault, payload: CapturePayload, *, language:
     transcript_path = vault.checked_path(version_dir / "transcript.json")
 
     retrieved_at = utc_now_iso()
+    inferred_privacy_scope = infer_source_privacy_scope(explicit_local_only=local_only, public_safe=payload.public_safe, canonical_url=payload.canonical_url, original_url=payload.original_url)
     reused = False
 
     with vault.write_lock():
+        prior_reg = _load_registry(vault, payload.source_id)
+        existing_meta_scope = None
+        if metadata_path.is_file():
+            try:
+                existing_meta_scope = json.loads(metadata_path.read_text(encoding="utf-8")).get("privacy_scope")
+            except (OSError, ValueError):
+                pass
+        privacy_scope = "local_only" if local_only or prior_reg.get("privacy_scope") == "local_only" or existing_meta_scope == "local_only" else inferred_privacy_scope
         context = _capture_context(vault, payload, language)
         if evidence_path.is_file() and sha256_bytes(evidence_path.read_bytes()) == digest:
             reused = True
@@ -172,6 +182,7 @@ def _persist_capture_payload(vault: Vault, payload: CapturePayload, *, language:
                 "evidence_path": vault.relpath(evidence_path),
                 "sha256": digest,
                 "public_safe": payload.public_safe,
+                "privacy_scope": privacy_scope,
                 "source_revision": payload.source_revision,
                 "attachments": payload.attachments,
                 "warnings": payload.warnings,
@@ -192,16 +203,18 @@ def _persist_capture_payload(vault: Vault, payload: CapturePayload, *, language:
                     context["earnings_context"] = {**stored_earnings, **earnings}
             details = {**payload.metadata, **meta_doc.get("details", {})}
             refreshed = {**meta_doc, **context, "details": details}
+            refreshed["privacy_scope"] = privacy_scope
             if refreshed != meta_doc:
                 atomic_write_json(metadata_path, refreshed)
 
-        reg = _load_registry(vault, payload.source_id)
+        reg = prior_reg
         reg["source_id"] = payload.source_id
         reg["kind"] = payload.kind
         reg["title"] = payload.title
         reg["original_url"] = payload.original_url
         reg["canonical_url"] = payload.canonical_url
         reg["public_safe"] = payload.public_safe
+        reg["privacy_scope"] = privacy_scope
         reg["current_version"] = version
         reg["current_sha256"] = digest
         reg["status"] = "ready"
@@ -233,6 +246,7 @@ def _persist_capture_payload(vault: Vault, payload: CapturePayload, *, language:
         "sha256": digest,
         "reused": reused,
         "public_safe": payload.public_safe,
+        "privacy_scope": reg["privacy_scope"],
         "evidence_path": vault.relpath(evidence_path),
         "metadata_path": vault.relpath(metadata_path),
         "transcript_path": vault.relpath(transcript_path) if transcript_path.is_file() else None,
@@ -276,6 +290,7 @@ def capture_url(
     adapters: tuple[SourceAdapter, ...] = DEFAULT_ADAPTERS,
     fetcher: HttpFetcher | None = None,
     progress_fn: Callable[[str], None] | None = None,
+    local_only: bool = False,
 ) -> dict[str, Any]:
     """Route a URL through matching source adapter and persist into the Vault."""
     if episode_guid is None:
@@ -343,7 +358,7 @@ def capture_url(
         _record_partial_failure(vault, url, exc)
         raise
 
-    result = _persist_capture_payload(vault, payload, language=language)
+    result = _persist_capture_payload(vault, payload, language=language, local_only=local_only)
     result["adapter"] = selected.name
     if progress_fn is not None:
         status_label = "reused" if result.get("reused") else "new"
@@ -395,6 +410,7 @@ def import_local_file(
     original_url: str | None = None,
     language: str = "unknown",
     public_safe: bool = False,
+    local_only: bool = False,
 ) -> dict[str, Any]:
     """Import an existing local Markdown, text, subtitle, or transcript JSON file into sources/."""
     if kind not in ("paper", "transcript", "article"):
@@ -521,7 +537,7 @@ def import_local_file(
         metadata=extra_metadata,
         warnings=warnings,
     )
-    result = _persist_capture_payload(vault, payload, language=language)
+    result = _persist_capture_payload(vault, payload, language=language, local_only=local_only)
     result["adapter"] = "manual-import"
     return result
 

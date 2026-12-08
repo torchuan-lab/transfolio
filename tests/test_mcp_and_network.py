@@ -525,7 +525,7 @@ class TestMcpAndNetworkDiagnostics(unittest.TestCase):
                     encoding="utf-8",
                 )
                 imp = subprocess.run(
-                    [sys.executable, "-m", "knowledge_wiki", "--vault", str(vault_dir), "import", str(src_file), "--kind", "paper", "--source-id", "paper-a"],
+                    [sys.executable, "-m", "knowledge_wiki", "--vault", str(vault_dir), "import", str(src_file), "--kind", "paper", "--source-id", "paper-a", "--public-safe"],
                     capture_output=True, text=True, env=env, timeout=20,
                 )
                 self.assertEqual(imp.returncode, 0, imp.stderr)

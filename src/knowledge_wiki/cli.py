@@ -191,6 +191,7 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Download raw PDF or audio into the configured attachments directory.",
     )
+    p_cap.add_argument("--local-only", action="store_true", help="Keep this source local-only.")
     p_cap.add_argument(
         "--episode",
         default=None,
@@ -225,6 +226,7 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Mark imported material as safe for Phase 2 public training pools (default: false).",
     )
+    p_imp.add_argument("--local-only", action="store_true", help="Keep this source local-only.")
 
     # folio validate-digest <source-id> <digest.md>
     p_val = sub.add_parser(
@@ -481,6 +483,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_human_option(prepare)
     prepare.add_argument("topic")
+    prepare.add_argument("--promote-topic-local-only", action="store_true", help="Promote this published topic to local-only.")
     prepare.add_argument(
         "--dream",
         action="store_true",
@@ -1081,6 +1084,7 @@ def main(argv: list[str] | None = None) -> int:
                 download_media=args.download_media,
                 episode_hint=args.episode,
                 progress_fn=_stderr_progress,
+                local_only=args.local_only,
             )
             _emit_result(cmd, data, human=human)
             return 0
@@ -1095,6 +1099,7 @@ def main(argv: list[str] | None = None) -> int:
                 original_url=args.url,
                 language=args.lang,
                 public_safe=args.public_safe,
+                local_only=args.local_only,
             )
             _emit_result(cmd, data, human=human)
             return 0
@@ -1318,13 +1323,14 @@ def main(argv: list[str] | None = None) -> int:
                     args.topic,
                     add_source_ids=args.source,
                     remove_source_ids=args.remove_source,
+                    promote_topic_local_only=args.promote_topic_local_only,
                 )
             else:
                 if args.remove_source:
                     raise WikiError(
                         ErrorCode.INVALID_INPUT, "--remove-source requires --dream."
                     )
-                data = prepare_ingest(vault, args.topic, args.source, title=args.title)
+                data = prepare_ingest(vault, args.topic, args.source, title=args.title, promote_topic_local_only=args.promote_topic_local_only)
         elif cmd == "seal":
             data = seal_proposal(
                 vault, args.run_id, args.candidate, args.summary, model_id=args.model_id

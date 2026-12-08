@@ -158,6 +158,7 @@ Talk naturally to **Claude Code, Codex, OpenCode, or Pi** (or launch directly vi
 - **Podcasts & recurring feeds** — public RSS/Atom feeds, Apple Podcasts, and Xiaoyuzhou FM (小宇宙), with unified subscription tracking for YouTube, podcasts, and arXiv topics.
 - **Company earnings & investor relations (IR)** — [follow public RSS/Atom feeds](#follow-company-investor-relations-feeds) and capture earnings calls, releases, and filings from supported video, audio, web, or PDF sources.
 - **Web articles, local PDFs & restricted-platform fallback** — clean Markdown extraction for web pages, page-anchored (`## Page N`) PDF extraction, and platform-specific `folio import` fallback guidance for paywalled pages, WeChat, X, or scanned PDFs (never storing plaintext credentials).
+- Use `folio capture <url> --local-only` or `folio import <file> --kind <kind> --local-only` to mark sensitive material local-only. Adding it to a published public topic requires `folio prepare <topic> --source <id> --promote-topic-local-only`; MCP redacts local-only items by default (`privacy.mcp_expose_local_only = false`).
 
 ---
 
@@ -211,6 +212,8 @@ python3 scripts/run_demo_walkthrough.py --fast
 <summary><strong>MCP Clients &amp; Profiles (Claude Desktop, Cursor, Windsurf, Codex, Claude Code)</strong></summary>
 
 TransFolio's zero-dependency local MCP stdio server (`io.github.tonylt/transfolio`) exposes profiled toolsets plus read-only Resources and Prompts:
+
+Local-only sources and topics are redacted from MCP by default; set `privacy.mcp_expose_local_only = true` in the Vault config only when the MCP client is trusted.
 
 | Profile | Default For | Tools | Included Capabilities |
 | --- | --- | --- | --- |
@@ -394,6 +397,7 @@ Existing Vaults without a saved preference use the system language. Run `folio -
 | `ADAPTER_UNSUPPORTED` / `FETCH_FAILED` | Check `stage`, `failure_category`, and `repair_hints`, verify the URL, or fall back to `folio import`. |
 | `ASR_UNAVAILABLE` / `ASR_FAILED` | Start local ASR (`folio asr start`) or import an existing transcript with the same `--source-id`. |
 | `MODEL_UNAVAILABLE` / `MODEL_FAILED` | Check the configured endpoint and model; run `folio model detect --human` and configure a reachable model slot. |
+| `PRIVACY_BLOCKED` | Keep local-only sources on a loopback model endpoint; use `--promote-topic-local-only` before adding one to a published public topic. |
 | `RESOURCE_GUARD_BLOCKED` | Free disk space or reduce the oMLX cache before local multimodal work. |
 | `MISSING_SEGMENT` / `BROKEN_LINK` / `OVER_COMPRESSED` / `UNTRANSLATED_DIGEST` | Fix the flagged sections using `repair_hints` in `validation.json` or `translation_validation.json`. Rerun `validate-digest` or `validate-translation` for the corresponding manuscript. |
 | `QUOTE_NOT_FOUND` | Check `repair_hints.closest_lines` for exact source wording; revise or drop unsupported claims. |

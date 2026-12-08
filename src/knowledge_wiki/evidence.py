@@ -21,7 +21,7 @@ _REQUIRED_FIELDS = ("title", "summary", "tags")
 PAGE_TYPES = ("synthesis", "concept", "entity", "comparison", "overview")
 PAGE_STATUSES = ("active", "needs_review", "superseded", "archived")
 WIKI_NAVIGATION_PATHS = frozenset({"wiki/_index.md", "wiki/_log.md"})
-_OPTIONAL_FIELDS = ("type", "description", "status", "stale_after", "timestamp")
+_OPTIONAL_FIELDS = ("type", "description", "status", "stale_after", "timestamp", "privacy_scope")
 _LIST_ITEM = re.compile(r"""\s*("(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|[^,'"]+?)\s*(,|$)""")
 _HEADING = re.compile(r" {0,3}(#{1,6})[ \t]+(.+?)[ \t]*#*[ \t]*$")
 _FENCE = re.compile(r" {0,3}(`{3,}|~{3,})(.*)")
@@ -144,6 +144,8 @@ def parse_frontmatter(markdown_text: str) -> tuple[dict[str, Any], str]:
         if fields[key] not in allowed:
             raise WikiError(ErrorCode.INVALID_INPUT, f"Invalid frontmatter {key}: {fields[key]!r}.",
                             {"field": key, "allowed_values": list(allowed)})
+    if "privacy_scope" in fields and fields["privacy_scope"] not in ("public", "local_only"):
+        raise WikiError(ErrorCode.INVALID_INPUT, "Frontmatter privacy_scope must be 'public' or 'local_only'.")
     if "stale_after" in fields:
         try:
             value = fields["stale_after"]
