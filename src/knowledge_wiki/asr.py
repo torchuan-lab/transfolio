@@ -5,16 +5,120 @@ from __future__ import annotations
 import json
 import os
 import re
+import contextlib
+import shutil
+import subprocess
+import tempfile
+import time
+import urllib.parse
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Protocol
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
-from urllib.request import Request, urlopen
+from urllib.request import ProxyHandler, Request, build_opener, urlopen
 
 from .errors import ErrorCode, WikiError
 
 TRANSCRIPT_SCHEMA_VERSION = "1.0"
+_DEFAULT_URLOPEN = urlopen
+
+
+def _is_loopback_endpoint(url: str) -> bool:
+    return (urllib.parse.urlsplit(url).hostname or "").lower() in {"127.0.0.1", "localhost", "::1"}
+
+
+def _open_asr_request(req: Request, *, timeout: int):
+    if _is_loopback_endpoint(req.full_url) and urlopen is _DEFAULT_URLOPEN:
+        return build_opener(ProxyHandler({})).open(req, timeout=timeout)
+    return urlopen(req, timeout=timeout)
+
+
+def probe_audio_duration(audio_path: Path, *, timeout_seconds: float = 15.0) -> float | None:
+    if not shutil.which("ffprobe"):
+        return None
+    try:
+        result = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", str(audio_path)], capture_output=True, text=True, timeout=timeout_seconds, check=False)
+        value = float(result.stdout.strip())
+        return value if result.returncode == 0 and value > 0 else None
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        return None
+
+
+def detect_silence_points(audio_path: Path, *, noise_db: str = "-32dB", min_silence_s: float = 0.35, timeout_seconds: float = 60.0) -> list[float]:
+    if not shutil.which("ffmpeg"):
+        return []
+    try:
+        result = subprocess.run(["ffmpeg", "-hide_banner", "-nostats", "-i", str(audio_path), "-af", f"silencedetect=noise={noise_db}:d={min_silence_s}", "-f", "null", "-"], capture_output=True, text=True, timeout=timeout_seconds, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    if result.returncode != 0:
+        return []
+    output = result.stderr + result.stdout
+    ends = re.findall(r"silence_end:\s*([\d.]+)(?:\s*\|\s*silence_duration:\s*([\d.]+))?", output)
+    points = [float(end) - float(duration) / 2 if duration else float(end) for end, duration in ends]
+    return sorted(point for point in points if point > 0)
+
+
+def plan_pause_chunks(silences: list[float], duration: float, *, target_min: float = 30.0, target_max: float = 60.0, fallback_step: float = 45.0) -> list[tuple[float, float]]:
+    if duration <= 0:
+        return []
+    if duration <= target_max:
+        return [(0.0, round(duration, 3))]
+    chunks = []
+    start = 0.0
+    pauses = sorted(float(point) for point in silences if point > 0)
+    while start < duration:
+        if duration - start <= target_max:
+            chunks.append((round(start, 3), round(duration, 3)))
+            break
+        candidates = [point for point in pauses if start + target_min <= point <= start + target_max and point < duration]
+        end = min(candidates, key=lambda point: abs(point - (start + fallback_step))) if candidates else min(duration, start + fallback_step)
+        if end <= start:
+            end = min(duration, start + fallback_step)
+        chunks.append((round(start, 3), round(end, 3)))
+        start = end
+    return chunks
+
+
+def build_asr_glossary_prompt(vault: Any, *, max_chars: int = 600) -> str | None:
+    if max_chars <= len("Glossary terms: "):
+        return None
+    from .vault import read_glossary
+    try:
+        glossary = read_glossary(vault) if hasattr(vault, "state_dir") else {}
+    except (OSError, ValueError, AttributeError, TypeError):
+        return None
+    values = glossary.get("terms", glossary)
+    terms: list[str] = []
+    def add(value: Any) -> None:
+        if isinstance(value, str):
+            item = value.strip()
+            if item and item not in terms: terms.append(item)
+    if isinstance(values, dict):
+        for term, preferred in values.items():
+            add(term)
+            if isinstance(preferred, dict):
+                add(preferred.get("preferred"))
+                aliases = preferred.get("aliases", [])
+                if isinstance(aliases, list):
+                    for alias in aliases: add(alias)
+            else: add(preferred)
+    elif isinstance(values, list):
+        for entry in values:
+            if isinstance(entry, dict):
+                add(entry.get("term")); add(entry.get("preferred"))
+                aliases = entry.get("aliases", [])
+                if isinstance(aliases, list):
+                    for alias in aliases: add(alias)
+            else: add(entry)
+    prefix = "Glossary terms: "
+    selected = []
+    for term in terms:
+        candidate = prefix + ", ".join([*selected, term])
+        if len(candidate) > max_chars: break
+        selected.append(term)
+    return prefix + ", ".join(selected) if selected else None
 
 
 def format_timestamp(seconds: float) -> str:
@@ -344,179 +448,150 @@ def write_vault_asr_config(vault: Any, asr_cfg: dict[str, Any] | None) -> dict[s
 
 
 class OpenAIHttpASRAdapter:
-    """HTTP client adapter for any OpenAI-compatible `/v1/audio/transcriptions` endpoint.
+    """HTTP client adapter for OpenAI-compatible transcription endpoints."""
 
-    Works with Knowledge Wiki's managed local ASR server (`folio asr start` running
-    Qwen3-ASR via mlx-audio or Whisper via mlx-whisper / faster-whisper), any self-hosted
-    local server (vLLM, whisper.cpp, SenseVoice), or any cloud OpenAI-compatible endpoint.
-    """
-
-    def __init__(
-        self,
-        *,
-        name: str = "openai-compatible",
-        endpoint: str = DEFAULT_ASR_ENDPOINT,
-        model: str = DEFAULT_QWEN_ASR_MODEL,
-        api_key_env: str | None = None,
-        timeout_seconds: int = 1800,
-        auto_start_hook: Callable[[], None] | None = None,
-    ) -> None:
-        self.name = name
-        self.endpoint = endpoint
-        self.model = model
-        self.api_key_env = api_key_env
-        self.timeout_seconds = timeout_seconds
-        self._auto_start_hook = auto_start_hook
+    def __init__(self, *, name: str = "openai-compatible", endpoint: str = DEFAULT_ASR_ENDPOINT, model: str = DEFAULT_QWEN_ASR_MODEL, api_key_env: str | None = None, timeout_seconds: int = 1800, auto_start_hook: Callable[[], None] | None = None, prompt: str | None = None, vault: Any = None, chunk_threshold_seconds: float = 60.0, use_compute_lock: bool = False, compute_lock_timeout: float = 300.0, compute_lock_path: Path | None = None) -> None:
+        self.name, self.endpoint, self.model = name, endpoint, model
+        self.api_key_env, self.timeout_seconds, self._auto_start_hook = api_key_env, timeout_seconds, auto_start_hook
+        self.prompt, self.vault = prompt, vault
+        self.chunk_threshold_seconds, self.use_compute_lock = chunk_threshold_seconds, use_compute_lock
+        self.compute_lock_timeout, self.compute_lock_path = compute_lock_timeout, compute_lock_path
+        self._retries = 0
 
     def _post_audio(self, body: bytes, boundary: str) -> str:
-        headers: dict[str, str] = {"Content-Type": f"multipart/form-data; boundary={boundary}"}
+        headers = {"Content-Type": f"multipart/form-data; boundary={boundary}"}
         if self.api_key_env:
             token = os.environ.get(self.api_key_env, "").strip()
             if not token:
-                raise WikiError(
-                    ErrorCode.ASR_UNAVAILABLE,
-                    f"ASR API key environment variable `{self.api_key_env}` is not set.",
-                    stage="asr",
-                    repair_hints={
-                        "api_key_env": self.api_key_env,
-                        "action": f'Export `{self.api_key_env}` in your shell or switch to local ASR via `folio asr setup`.',
-                    },
-                )
+                raise WikiError(ErrorCode.ASR_UNAVAILABLE, f"ASR API key environment variable `{self.api_key_env}` is not set.", stage="asr", repair_hints={"api_key_env": self.api_key_env})
             headers["Authorization"] = f"Bearer {token}"
-
         req = Request(self.endpoint, data=body, headers=headers, method="POST")
-        with urlopen(req, timeout=self.timeout_seconds) as resp:  # noqa: S310 - user-configured ASR endpoint
+        with _open_asr_request(req, timeout=self.timeout_seconds) as resp:
             return resp.read().decode("utf-8", errors="replace")
 
-    def transcribe(
-        self,
-        audio_path: Path,
-        *,
-        language: str = "auto",
-        duration_seconds: float | None = None,
-    ) -> TranscriptDocument:
-        if not audio_path.is_file():
-            raise WikiError(
-                ErrorCode.ASR_FAILED,
-                f"Audio file not found for ASR: {audio_path}",
-                stage="asr",
-                repair_hints={"audio_path": str(audio_path)},
-            )
+    def _transcribe_single_file(self, audio_path: Path, *, language: str, duration_seconds: float | None, prompt: str | None) -> TranscriptDocument:
         boundary = "----KnowledgeWikiASRBoundary7MA4YWxkTrZu0gW"
         parts: list[bytes] = []
-
-        def add_field(field_name: str, value: str) -> None:
-            parts.append(
-                f"--{boundary}\r\nContent-Disposition: form-data; name=\"{field_name}\"\r\n\r\n{value}\r\n".encode(
-                    "utf-8"
-                )
-            )
-
-        add_field("model", self.model)
-        add_field("response_format", "verbose_json")
-        if language and language != "auto":
-            add_field("language", language)
-
-        audio_bytes = audio_path.read_bytes()
-        parts.append(
-            (
-                f"--{boundary}\r\n"
-                f'Content-Disposition: form-data; name="file"; filename="{audio_path.name}"\r\n'
-                f"Content-Type: application/octet-stream\r\n\r\n"
-            ).encode("utf-8")
-            + audio_bytes
-            + b"\r\n"
-        )
-        parts.append(f"--{boundary}--\r\n".encode("utf-8"))
+        def add_field(name: str, value: str) -> None:
+            parts.append(f"--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n".encode())
+        add_field("model", self.model); add_field("response_format", "verbose_json")
+        if language and language != "auto": add_field("language", language)
+        if prompt: add_field("prompt", prompt)
+        parts.append(f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{audio_path.name}\"\r\nContent-Type: application/octet-stream\r\n\r\n".encode() + audio_path.read_bytes() + b"\r\n")
+        parts.append(f"--{boundary}--\r\n".encode())
         body = b"".join(parts)
-
-        raw = ""
         try:
             raw = self._post_audio(body, boundary)
         except HTTPError as exc:
-            err_body = ""
+            detail = ""
             try:
-                err_body = exc.read().decode("utf-8", errors="replace")[:400]
+                detail = exc.read().decode("utf-8", errors="replace")[:400]
             except OSError:
                 pass
-            raise WikiError(
-                ErrorCode.ASR_FAILED,
-                f"ASR endpoint ({self.endpoint}) returned HTTP {exc.code}: {err_body or exc.reason}",
-                stage="asr",
-                repair_hints={"endpoint": self.endpoint, "model": self.model, "audio_path": str(audio_path)},
-            ) from exc
+            finally:
+                exc.close()
+            raise WikiError(ErrorCode.ASR_FAILED, f"ASR endpoint ({self.endpoint}) returned HTTP {exc.code}: {detail or exc.reason}", stage="asr", repair_hints={"endpoint": self.endpoint, "model": self.model}) from exc
         except (URLError, TimeoutError, OSError) as exc:
             if self._auto_start_hook is not None:
                 try:
-                    self._auto_start_hook()
-                    raw = self._post_audio(body, boundary)
+                    self._auto_start_hook(); self._retries += 1; raw = self._post_audio(body, boundary)
                 except Exception as retry_exc:
-                    raise WikiError(
-                        ErrorCode.ASR_UNAVAILABLE,
-                        f"Local ASR endpoint unavailable even after auto-start ({self.endpoint}): {retry_exc}",
-                        stage="asr",
-                        repair_hints={
-                            "endpoint": self.endpoint,
-                            "audio_path": str(audio_path),
-                            "action": "Check `folio asr status` or run `folio asr start`, or import a transcript via `folio import`.",
-                        },
-                    ) from retry_exc
+                    raise WikiError(ErrorCode.ASR_UNAVAILABLE, f"Local ASR endpoint unavailable even after auto-start ({self.endpoint}): {retry_exc}", stage="asr", repair_hints={"endpoint": self.endpoint, "action": "Check `folio asr status` or run `folio asr start`."}) from retry_exc
             else:
-                raise WikiError(
-                    ErrorCode.ASR_UNAVAILABLE,
-                    f"ASR endpoint unavailable ({self.endpoint}): {exc}",
-                    stage="asr",
-                    repair_hints={
-                        "endpoint": self.endpoint,
-                        "audio_path": str(audio_path),
-                        "action": (
-                            "Start managed local ASR via `folio asr start` (or install once with `folio asr setup`), "
-                            "configure an external endpoint via `folio asr configure --endpoint <url> --model <name>`, "
-                            "or import an existing transcript via `folio import`."
-                        ),
-                    },
-                ) from exc
-
+                raise WikiError(ErrorCode.ASR_UNAVAILABLE, f"ASR endpoint unavailable ({self.endpoint}): {exc}", stage="asr", repair_hints={"endpoint": self.endpoint}) from exc
         try:
             payload = json.loads(raw)
         except ValueError as exc:
-            raise WikiError(
-                ErrorCode.ASR_FAILED,
-                f"ASR endpoint returned non-JSON response: {raw[:200]}",
-                stage="asr",
-            ) from exc
-
+            raise WikiError(ErrorCode.ASR_FAILED, f"ASR endpoint returned non-JSON response: {raw[:200]}", stage="asr") from exc
+        effective = duration_seconds if duration_seconds and duration_seconds > 0 else None
         raw_segments = payload.get("segments") or []
-        segments: list[TranscriptSegment] = []
+        segments = []
         if raw_segments:
-            for idx, seg in enumerate(raw_segments, start=1):
+            for idx, seg in enumerate(raw_segments, 1):
                 text = str(seg.get("text", "")).strip()
                 if text:
-                    segments.append(
-                        TranscriptSegment(
-                            id=idx,
-                            start=float(seg.get("start", 0.0)),
-                            end=float(seg.get("end", seg.get("start", 0.0))),
-                            text=text,
-                            speaker=seg.get("speaker"),
-                        )
-                    )
+                    start = max(0.0, float(seg.get("start", 0.0)))
+                    end = max(0.0, float(seg.get("end", seg.get("start", 0.0))))
+                    if effective is not None: start, end = min(start, effective), min(end, effective)
+                    segments.append(TranscriptSegment(idx, start, end, text, speaker=seg.get("speaker")))
         elif payload.get("text"):
-            segments.append(
-                TranscriptSegment(
-                    id=1,
-                    start=0.0,
-                    end=float(duration_seconds or payload.get("duration") or 0.0),
-                    text=str(payload["text"]).strip(),
-                )
-            )
-        return TranscriptDocument(
-            backend=self.name,
-            model=self.model,
-            language=str(payload.get("language") or language),
-            segments=segments,
-            duration_seconds=duration_seconds or payload.get("duration"),
-        )
+            end = float(effective or payload.get("duration") or 0.0)
+            segments.append(TranscriptSegment(1, 0.0, min(end, effective) if effective else end, str(payload["text"]).strip()))
+        return TranscriptDocument(self.name, self.model, str(payload.get("language") or language), segments, duration_seconds or payload.get("duration"))
+
+    def transcribe(self, audio_path: Path, *, language: str = "auto", duration_seconds: float | None = None) -> TranscriptDocument:
+        if not audio_path.is_file():
+            raise WikiError(ErrorCode.ASR_FAILED, f"Audio file not found for ASR: {audio_path}", stage="asr", repair_hints={"audio_path": str(audio_path)})
+        started = time.monotonic(); self._retries = 0
+        probed_duration = probe_audio_duration(audio_path)
+        effective = probed_duration if probed_duration and probed_duration > 0 else (duration_seconds if duration_seconds and duration_seconds > 0 else None)
+        should_chunk = bool(effective and effective > self.chunk_threshold_seconds and shutil.which("ffmpeg"))
+        lock = contextlib.nullcontext()
+        if self.use_compute_lock:
+            from .scheduler import acquire_compute_lock
+            lock = acquire_compute_lock(timeout_seconds=self.compute_lock_timeout, lock_path=self.compute_lock_path)
+        count = 1
+        doc: TranscriptDocument | None = None
+        try:
+            with lock:
+                if should_chunk:
+                    chunks = plan_pause_chunks(detect_silence_points(audio_path), effective)
+                    if len(chunks) > 1:
+                        with tempfile.TemporaryDirectory(prefix="folio-asr-chunk-") as temp_dir:
+                            exported: list[tuple[Path, float, float]] = []
+                            export_ok = True
+                            try:
+                                for index, (start, end) in enumerate(chunks):
+                                    chunk_path = Path(temp_dir) / f"chunk-{index:04d}.wav"
+                                    subprocess.run(
+                                        [
+                                            "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+                                            "-ss", f"{start:.3f}", "-i", str(audio_path),
+                                            "-t", f"{end - start:.3f}", "-vn", "-ac", "1",
+                                            "-ar", "16000", "-c:a", "pcm_s16le", str(chunk_path),
+                                        ],
+                                        capture_output=True, text=True, timeout=120, check=True,
+                                    )
+                                    exported.append((chunk_path, start, end))
+                            except (OSError, subprocess.SubprocessError):
+                                export_ok = False
+                            if export_ok:
+                                merged: list[TranscriptSegment] = []
+                                resolved_language = language
+                                for chunk_path, start, end in exported:
+                                    chunk_doc = self._transcribe_single_file(
+                                        chunk_path, language=language, duration_seconds=end - start, prompt=self.prompt,
+                                    )
+                                    resolved_language = chunk_doc.language
+                                    for segment in chunk_doc.segments:
+                                        text = segment.text.strip()
+                                        if text:
+                                            merged.append(
+                                                TranscriptSegment(
+                                                    len(merged) + 1,
+                                                    max(0.0, start + segment.start),
+                                                    min(end, effective, start + segment.end),
+                                                    text,
+                                                    segment.speaker,
+                                                    segment.confidence,
+                                                )
+                                            )
+                                count = len(chunks)
+                                doc = TranscriptDocument(self.name, self.model, resolved_language, merged, effective)
+                            else:
+                                doc = self._transcribe_single_file(audio_path, language=language, duration_seconds=effective, prompt=self.prompt)
+                    else:
+                        doc = self._transcribe_single_file(audio_path, language=language, duration_seconds=effective, prompt=self.prompt)
+                else:
+                    doc = self._transcribe_single_file(audio_path, language=language, duration_seconds=effective, prompt=self.prompt)
+        finally:
+            if self.vault is not None:
+                try:
+                    from .vault import record_local_metric
+                    record_local_metric(self.vault, {"task": "asr", "slot": "asr", "provider": self.name, "model": self.model, "duration_ms": round((time.monotonic()-started)*1000), "audio_seconds": effective, "chunks": count, "validation_passed": bool(doc and doc.segments), "retries": self._retries, "is_local": _is_loopback_endpoint(self.endpoint)})
+                except Exception:
+                    pass
+        return doc
 
 
 class QwenHttpASRAdapter(OpenAIHttpASRAdapter):
@@ -592,6 +667,9 @@ def resolve_asr_adapter(
             model=resolved_model,
             api_key_env=resolved_key_env,
             auto_start_hook=hook,
+            prompt=build_asr_glossary_prompt(vault) if vault is not None else None,
+            vault=vault,
+            use_compute_lock=_is_loopback_endpoint(resolved_endpoint) if vault is not None else False,
         )
 
     if backend in ("qwen3-asr", "qwen-http", "whisper", "openai-compatible"):
@@ -601,6 +679,9 @@ def resolve_asr_adapter(
             endpoint=resolved_endpoint,
             model=model or str(vault_cfg.get("model") or default_model),
             api_key_env=resolved_key_env,
+            prompt=build_asr_glossary_prompt(vault) if vault is not None else None,
+            vault=vault,
+            use_compute_lock=_is_loopback_endpoint(resolved_endpoint) if vault is not None else False,
         )
 
     raise WikiError(

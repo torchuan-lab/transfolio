@@ -26,6 +26,7 @@ LOCK_FILENAME = "vault.lock"
 FORMAL_PATHS = ("wiki/", ".knowledge-wiki/topics/")
 VAULT_FORMAT_VERSION = 2
 SUPPORTED_MAX_VAULT_FORMAT_VERSION = 2
+METRIC_ALLOWED_FIELDS = frozenset({"ts", "task", "slot", "provider", "model", "prompt_tokens", "completion_tokens", "duration_ms", "audio_seconds", "chunks", "validation_passed", "retries", "is_local"})
 
 
 def resolve_vault_path(cli_vault: str | Path | None = None, *, cwd: Path | None = None) -> Path:
@@ -378,6 +379,21 @@ class Vault:
                 yield
             finally:
                 fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+
+
+def record_local_metric(vault: Vault, record: dict[str, Any]) -> Path:
+    """Append a privacy-filtered local runtime metric."""
+    sanitized = {key: value for key, value in record.items() if key in METRIC_ALLOWED_FIELDS}
+    ts = str(sanitized.get("ts") or utc_now_iso())
+    sanitized["ts"] = ts
+    month = ts[:7] if re.fullmatch(r"\d{4}-\d{2}", ts[:7]) else utc_now_iso()[:7]
+    path = vault.checked_path(vault.metrics_dir / f"{month}.jsonl")
+    vault.metrics_dir.mkdir(parents=True, exist_ok=True)
+    line = json.dumps(sanitized, ensure_ascii=False, separators=(",", ":")) + "\n"
+    with vault.write_lock():
+        with path.open("a", encoding="utf-8") as stream:
+            stream.write(line)
+    return path
 
 
 def load_vault(vault_path: Path) -> Vault:

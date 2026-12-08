@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import email.parser
 import email.policy
+import inspect
 import json
 import os
 import signal
@@ -26,7 +27,33 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable
 
-TranscriberFn = Callable[[Path, str | None], dict[str, Any]]
+TranscriberFn = Callable[..., dict[str, Any]]
+
+
+def _invoke_transcriber(transcriber: TranscriberFn, audio_path: Path, language: str | None, prompt: str | None) -> dict[str, Any]:
+    try:
+        parameters = inspect.signature(transcriber).parameters
+    except (TypeError, ValueError):
+        return transcriber(audio_path, language)
+    if "prompt" in parameters or any(p.kind is inspect.Parameter.VAR_KEYWORD for p in parameters.values()):
+        return transcriber(audio_path, language, prompt=prompt)
+    positional = [p for p in parameters.values() if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)]
+    if len(positional) >= 3 or any(p.kind is inspect.Parameter.VAR_POSITIONAL for p in parameters.values()):
+        return transcriber(audio_path, language, prompt)
+    return transcriber(audio_path, language)
+
+
+def _prompt_kwarg_name(fn: Callable[..., Any]) -> str | None:
+    try:
+        parameters = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return "prompt"
+    for name in ("context", "initial_prompt", "prompt"):
+        if name in parameters:
+            return name
+    if any(p.kind is inspect.Parameter.VAR_KEYWORD for p in parameters.values()):
+        return "prompt"
+    return None
 
 _LANG_NAME_MAP = {
     "zh": "Chinese",
@@ -102,24 +129,34 @@ class _LazyEngineRunner:
             self.loaded = True
             return self._loaded_model
 
-    def _transcribe_qwen_chunk(self, model: Any, audio_path: Path, language: str | None) -> tuple[str, list[dict[str, Any]]]:
+    def _transcribe_qwen_chunk(self, model: Any, audio_path: Path, language: str | None, *, prompt: str | None = None) -> tuple[str, list[dict[str, Any]]]:
         lang_arg = _LANG_NAME_MAP.get(language.lower(), language) if language and language != "auto" else None
         kwargs: dict[str, Any] = {}
         if lang_arg:
             kwargs["language"] = lang_arg
 
         if hasattr(model, "generate"):
-            try:
-                res = model.generate(str(audio_path), **kwargs)
-            except TypeError:
-                res = model.generate(str(audio_path))
+            fn = model.generate
+            args = (str(audio_path),)
         else:
             from mlx_audio.stt.generate import generate_transcription
-
-            try:
-                res = generate_transcription(model=model, audio=str(audio_path), **kwargs)
-            except TypeError:
-                res = generate_transcription(model=model, audio=str(audio_path))
+            fn = generate_transcription
+            args = ()
+        prompt_name = _prompt_kwarg_name(fn) if prompt else None
+        call_kwargs = {**kwargs, prompt_name: prompt} if prompt_name else kwargs
+        extra = {} if args else {"model": model, "audio": str(audio_path)}
+        try:
+            res = fn(*args, **extra, **call_kwargs)
+        except TypeError:
+            if prompt_name:
+                try:
+                    res = fn(*args, **extra, **kwargs)
+                except TypeError:
+                    res = fn(*args, **extra)
+            elif kwargs:
+                res = fn(*args, **extra)
+            else:
+                raise
 
         text = str(getattr(res, "text", "") or (res.get("text", "") if isinstance(res, dict) else res)).strip()
         raw_segs = getattr(res, "segments", None)
@@ -186,7 +223,7 @@ class _LazyEngineRunner:
         except Exception:
             return [(audio_path, 0.0, 0.0)], None, None
 
-    def transcribe(self, audio_path: Path, language: str | None, progress_cb: Callable[..., None] | None = None) -> dict[str, Any]:
+    def transcribe(self, audio_path: Path, language: str | None, progress_cb: Callable[..., None] | None = None, *, prompt: str | None = None) -> dict[str, Any]:
         loaded = self._ensure_loaded(progress_cb)
         if progress_cb:
             progress_cb("decoding_audio")
@@ -198,7 +235,7 @@ class _LazyEngineRunner:
                 for index, (chunk_path, start_offset, end_offset) in enumerate(chunks, start=1):
                     if progress_cb:
                         progress_cb("transcribing", chunk_index=index, chunk_total=len(chunks), audio_duration_seconds=total_dur)
-                    text, segs = self._transcribe_qwen_chunk(loaded, chunk_path, language)
+                    text, segs = self._transcribe_qwen_chunk(loaded, chunk_path, language, prompt=prompt)
                     if segs:
                         for seg in segs:
                             all_segments.append(
@@ -240,6 +277,8 @@ class _LazyEngineRunner:
             kwargs: dict[str, Any] = {"path_or_hf_repo": self.model}
             if language and language != "auto":
                 kwargs["language"] = language
+            if prompt:
+                kwargs["initial_prompt"] = prompt
             if progress_cb:
                 progress_cb("transcribing", chunk_index=1, chunk_total=1)
             result = impl.transcribe(samples, **kwargs)
@@ -268,6 +307,8 @@ class _LazyEngineRunner:
         kw: dict[str, Any] = {}
         if language and language != "auto":
             kw["language"] = language
+        if prompt:
+            kw["initial_prompt"] = prompt
         seg_iter, info = impl.transcribe(str(audio_path), **kw)
         segs = []
         texts = []
@@ -396,6 +437,7 @@ def create_asr_http_server(
                 filename, audio_bytes = uploaded
                 job["filename"] = filename
                 language = fields.get("language") or None
+                prompt = (fields.get("prompt") or "").strip() or None
                 suffix = Path(filename).suffix or ".audio"
                 with tempfile.TemporaryDirectory(prefix="kw-asr-req-") as tmp:
                     audio_path = Path(tmp) / f"input{suffix}"
@@ -426,10 +468,10 @@ def create_asr_http_server(
                                 sys.stderr.flush()
                             _flush_status()
                         if transcriber is not None:
-                            result = transcriber(audio_path, language)
+                            result = _invoke_transcriber(transcriber, audio_path, language, prompt)
                         else:
                             assert runner is not None
-                            result = runner.transcribe(audio_path, language, progress_cb=progress)
+                            result = runner.transcribe(audio_path, language, progress_cb=progress, prompt=prompt)
                 job_status = "ok"
                 with state_lock:
                     state["last_job"] = {"job_id": job_id, "filename": filename, "status": "ok",
