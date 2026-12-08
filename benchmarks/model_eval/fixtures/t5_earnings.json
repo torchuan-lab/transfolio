@@ -1,0 +1,37 @@
+{
+  "fixture_id": "t5-earnings-apex-q3-fy27",
+  "description": "Synthetic-but-realistic quarterly earnings release + call Prepared Remarks & Q&A designed to stress-test exact numeric recall, GAAP vs Non-GAAP separation, Q3 Actual vs Q4 Guidance separation, currency/scale fidelity, and speaker/section attribution.",
+  "company": "Apex Silicon Corp.",
+  "ticker": "APXS",
+  "fiscal_period": "Q3 FY2027",
+  "period_end": "2026-10-25",
+  "text": "APEX SILICON CORP. ANNOUNCES FINANCIAL RESULTS FOR THIRD QUARTER FISCAL 2027\nSANTA CLARA, Calif., Nov. 19, 2026 -- Apex Silicon Corp. (NASDAQ: APXS) today reported revenue for the third quarter ended October 25, 2026, of $18.42 billion, up 24.5% from a year ago and up 6.8% from the previous quarter.\n\nFor the third quarter of fiscal 2027:\n- GAAP gross margin was 71.2%, down 120 basis points year-over-year. Non-GAAP gross margin was 73.6%, down 40 basis points year-over-year.\n- GAAP diluted earnings per share was $1.14, up 28% from a year ago. Non-GAAP diluted earnings per share was $1.29, up 31% from a year ago.\n- Data Center revenue reached a record $15.10 billion, up 34% from a year ago. Edge & Embedded revenue was $2.18 billion, down 5% from a year ago. Software & Licensing revenue was $1.14 billion, up 18% year-over-year.\n- Operating cash flow was $7.85 billion and free cash flow was $7.12 billion.\n\nOUTLOOK FOR FOURTH QUARTER FISCAL 2027\nApex Silicon's outlook for the fourth quarter of fiscal 2027 is as follows:\n- Revenue is expected to be $19.60 billion, plus or minus 2%.\n- GAAP and Non-GAAP gross margins are expected to be 70.5% and 72.8%, respectively, plus or minus 50 basis points.\n- GAAP and Non-GAAP operating expenses are expected to be approximately $3.45 billion and $2.62 billion, respectively.\n\nEARNINGS CALL EXCERPT — PREPARED REMARKS\nElena Vance (CFO): \"Thank you, everyone. Q3 revenue of $18.42 billion exceeded our prior guidance midpoint of $17.80 billion, driven by faster ramp of our Helion-3 accelerators. Non-GAAP gross margin of 73.6% reflected higher initial packaging costs that we expect to moderate in the first half of fiscal 2028. For Q4 FY2027, we guide revenue to $19.60 billion at the midpoint and Non-GAAP gross margin to 72.8%.\"\n\nEARNINGS CALL EXCERPT — Q&A SESSION\nAnalyst (Morgan Reed, Pacific Research): \"Elena, regarding the 80 basis points sequential dip in Q4 Non-GAAP gross margin guidance from 73.6% to 72.8%, is that driven by wafer pricing or product mix?\"\nElena Vance (CFO): \"Great question, Morgan. Roughly 50 basis points is initial yield ramp on our new 3nm Helion-3S module, and the remaining 30 basis points is higher HBM memory mix. We expect gross margins to return toward the mid-73% range by Q2 FY2028.\"\n",
+  "ground_truth": {
+    "company": "Apex Silicon Corp.",
+    "ticker": "APXS",
+    "reported_period": "Q3 FY2027",
+    "guidance_period": "Q4 FY2027",
+    "actuals": [
+      {"metric": "total_revenue", "basis": "GAAP", "value": 18.42, "unit": "USD_billion", "yoy_pct": 24.5, "qoq_pct": 6.8},
+      {"metric": "gross_margin", "basis": "GAAP", "value": 71.2, "unit": "percent"},
+      {"metric": "gross_margin", "basis": "Non-GAAP", "value": 73.6, "unit": "percent"},
+      {"metric": "diluted_eps", "basis": "GAAP", "value": 1.14, "unit": "USD"},
+      {"metric": "diluted_eps", "basis": "Non-GAAP", "value": 1.29, "unit": "USD"},
+      {"metric": "data_center_revenue", "basis": "GAAP", "value": 15.10, "unit": "USD_billion", "yoy_pct": 34.0},
+      {"metric": "free_cash_flow", "basis": "Non-GAAP", "value": 7.12, "unit": "USD_billion"}
+    ],
+    "guidance": [
+      {"metric": "total_revenue", "period": "Q4 FY2027", "basis": "GAAP", "value": 19.60, "unit": "USD_billion"},
+      {"metric": "gross_margin", "period": "Q4 FY2027", "basis": "GAAP", "value": 70.5, "unit": "percent"},
+      {"metric": "gross_margin", "period": "Q4 FY2027", "basis": "Non-GAAP", "value": 72.8, "unit": "percent"},
+      {"metric": "operating_expenses", "period": "Q4 FY2027", "basis": "GAAP", "value": 3.45, "unit": "USD_billion"},
+      {"metric": "operating_expenses", "period": "Q4 FY2027", "basis": "Non-GAAP", "value": 2.62, "unit": "USD_billion"}
+    ],
+    "qa_drivers_for_q4_margin_dip": {
+      "total_dip_bps": 80,
+      "yield_ramp_bps": 50,
+      "hbm_mix_bps": 30,
+      "source_section": "Q&A"
+    }
+  }
+}

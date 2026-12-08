@@ -1,0 +1,1 @@
+{"images":[{"id":"chart","file":"synthetic_chart.png","expected_informative":true,"expected_type":"chart","required_tokens":["Q1","Q2","Q3"]},{"id":"portrait","file":"synthetic_portrait.png","expected_informative":false,"expected_type":"portrait","required_tokens":[]}],"optional_pdf":null}
