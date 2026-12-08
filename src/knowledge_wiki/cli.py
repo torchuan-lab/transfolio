@@ -535,6 +535,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Show a read-only overview of sources, published topics, and pending proposals.",
     )
     _add_human_option(p_status)
+    p_status.add_argument("--vault", default=argparse.SUPPRESS, help="Path to the Vault.")
 
     publish = sub.add_parser("publish", help="Publish an explicitly approved revision.")
     _add_human_option(publish)
@@ -577,6 +578,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Inspect Python, Git, Obsidian, local ASR, and installed skills (read-only).",
     )
     _add_human_option(p_doc)
+    p_doc.add_argument("--vault", default=argparse.SUPPRESS, help="Path to the Vault to inspect.")
     p_doc.add_argument(
         "--bin-dir",
         default=None,

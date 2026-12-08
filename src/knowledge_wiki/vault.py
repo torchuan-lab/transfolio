@@ -24,6 +24,8 @@ STATE_DIRNAME = ".knowledge-wiki"
 CONFIG_FILENAME = "config.json"
 LOCK_FILENAME = "vault.lock"
 FORMAL_PATHS = ("wiki/", ".knowledge-wiki/topics/")
+VAULT_FORMAT_VERSION = 2
+SUPPORTED_MAX_VAULT_FORMAT_VERSION = 2
 
 
 def resolve_vault_path(cli_vault: str | Path | None = None, *, cwd: Path | None = None) -> Path:
@@ -42,15 +44,14 @@ def resolve_vault_path(cli_vault: str | Path | None = None, *, cwd: Path | None 
     return base / "vault"
 
 DEFAULT_GITIGNORE = """# Knowledge Wiki: Git tracks only formal wiki pages, index, and published topic relations.
+briefings/
+notes/
+.knowledge-wiki/*
+!.knowledge-wiki/topics/
 START_HERE.md
 sources/
 library/
 reviews/
-.knowledge-wiki/sources/
-.knowledge-wiki/runs/
-.knowledge-wiki/transactions/
-.knowledge-wiki/config.json
-.knowledge-wiki/vault.lock
 .obsidian/
 .DS_Store
 """
@@ -71,6 +72,8 @@ Start browsing published knowledge from [[wiki/_index|Published Wiki Index]].
 | `sources/` | Content-addressed primary evidence (`evidence.md` with line numbers & timestamps) / 原始证据快照 |
 | `library/` | Reading manuscripts (`digest.md`) & validation reports / 整理稿与校验报告 |
 | `reviews/` | Pending review cards, diffs, and verbatim citations / 待审提案与差异卡片 |
+| `briefings/` | Daily & weekly briefings / 日报与周报速览 |
+| `notes/` | User freeform personal notes, never touched by TransFolio / 用户自由手写安全区 |
 | `wiki/` | Git-tracked published topic pages & `_index.md` / 已发布的正式主题页 |
 
 ## Important Guardrail / 重要提示
@@ -309,6 +312,18 @@ class Vault:
     def transactions_dir(self) -> Path:
         return self.state_dir / "transactions"
 
+    @property
+    def briefings_dir(self) -> Path:
+        return self.root / "briefings"
+
+    @property
+    def notes_dir(self) -> Path:
+        return self.root / "notes"
+
+    @property
+    def metrics_dir(self) -> Path:
+        return self.state_dir / "metrics"
+
     def relpath(self, target: Path) -> str:
         """Return POSIX vault-relative path, enforcing containment within vault root."""
         resolved = target.resolve()
@@ -389,6 +404,9 @@ def load_vault(vault_path: Path) -> Vault:
             repair_hints={"config_path": str(config_path)},
         ) from exc
 
+    if not isinstance(config, dict):
+        raise WikiError(ErrorCode.VAULT_NOT_INITIALIZED, f"Vault config must be a JSON object: {config_path}", repair_hints={"config_path": str(config_path)})
+    parse_vault_format_version(config, config_path=config_path)
     attachments_raw = config.get("attachments_dir")
     if attachments_raw:
         attachments_dir = Path(attachments_raw).expanduser()
@@ -451,11 +469,60 @@ def read_preferred_language(vault: Vault) -> tuple[str, bool]:
 def write_preferred_language(vault: Vault, value: str) -> str:
     tag = _validate_preferred_language(value)
     with vault.write_lock():
-        path = vault.checked_path(vault.config_path)
-        config = json.loads(path.read_text(encoding="utf-8"))
+        config = read_vault_config(vault)
         config["preferred_language"] = tag
-        atomic_write_json(path, config)
+        save_vault_config(vault, config)
     return tag
+
+
+_SECRET_KEY = re.compile(r"(?:^|_)(?:api_key|secret|token|cookie|password|authorization)$", re.IGNORECASE)
+_SECRET_VALUE = re.compile(r"(?:sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{20,}|AIza[0-9A-Za-z_-]{20,}|^(?i:bearer)\s+\S+|(?:^|[;\s])(?i:sessionid)=[^\s;]+)")
+
+
+def assert_no_plaintext_secrets(payload: Any, *, _path: str = "") -> None:
+    if isinstance(payload, dict):
+        for key, value in payload.items():
+            field_path = f"{_path}.{key}" if _path else str(key)
+            if isinstance(key, str) and _SECRET_KEY.search(key):
+                _raise_secret_error(field_path)
+            assert_no_plaintext_secrets(value, _path=field_path)
+    elif isinstance(payload, list):
+        for index, value in enumerate(payload):
+            assert_no_plaintext_secrets(value, _path=f"{_path}[{index}]")
+    elif isinstance(payload, str) and _SECRET_VALUE.search(payload):
+        _raise_secret_error(_path)
+
+
+def _raise_secret_error(field_path: str) -> None:
+    raise WikiError(ErrorCode.INVALID_INPUT, "Refusing to persist plaintext credentials in vault configuration.", repair_hints={
+        "field": field_path or "<root>",
+        "action": "Store an environment variable name such as api_key_env instead of plaintext secrets.",
+    })
+
+
+def read_vault_config(vault: Vault) -> dict[str, Any]:
+    path = vault.checked_path(vault.config_path)
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise WikiError(ErrorCode.VAULT_NOT_INITIALIZED, f"Corrupted vault config at {path}: {exc}", repair_hints={"config_path": str(path)}) from exc
+    if not isinstance(payload, dict):
+        raise WikiError(ErrorCode.VAULT_NOT_INITIALIZED, f"Vault config must be a JSON object: {path}", repair_hints={"config_path": str(path)})
+    return payload
+
+
+def save_vault_config(vault: Vault, config: dict[str, Any]) -> None:
+    assert_no_plaintext_secrets(config)
+    atomic_write_json(vault.checked_path(vault.config_path), config)
+
+
+def parse_vault_format_version(config: dict[str, Any], *, config_path: Path | None = None) -> int:
+    version = config.get("vault_format_version", 1)
+    if isinstance(version, bool) or not isinstance(version, int) or version < 1:
+        raise WikiError(ErrorCode.VAULT_NOT_INITIALIZED, f"Invalid vault_format_version in {config_path or 'vault config'}.", repair_hints={"config_path": str(config_path) if config_path else None})
+    if version > SUPPORTED_MAX_VAULT_FORMAT_VERSION:
+        raise WikiError(ErrorCode.UNSUPPORTED_VAULT_VERSION, f"Vault format version {version} is newer than supported maximum {SUPPORTED_MAX_VAULT_FORMAT_VERSION}.", repair_hints={"found_version": version, "supported_max_version": SUPPORTED_MAX_VAULT_FORMAT_VERSION, "action": "folio update"})
+    return version
 
 
 def read_link_style(vault: Vault) -> str:
@@ -534,6 +601,8 @@ def init_vault(
         vault.topic_relations_dir,
         vault.runs_dir,
         vault.transactions_dir,
+        vault.briefings_dir,
+        vault.notes_dir,
     ):
         directory.mkdir(parents=True, exist_ok=True)
 
@@ -541,11 +610,12 @@ def init_vault(
     atomic_write_text(root / ".gitignore", DEFAULT_GITIGNORE)
     atomic_write_text(root / "START_HERE.md", START_HERE_MD)
     atomic_write_text(vault.wiki_dir / "_index.md", INITIAL_INDEX_MD.format(updated=now[:10]))
-    atomic_write_json(
-        vault.config_path,
+    save_vault_config(
+        vault,
         {
             "schema_version": SCHEMA_VERSION,
             "contract_version": CONTRACT_VERSION,
+            "vault_format_version": VAULT_FORMAT_VERSION,
             "created_at": now,
             "attachments_dir": str(resolved_attachments),
             "preferred_language": language,
@@ -558,6 +628,7 @@ def init_vault(
 
     return {
         "vault_path": str(root),
+        "vault_format_version": VAULT_FORMAT_VERSION,
         "attachments_dir": str(resolved_attachments),
         "git_head": head,
         "preferred_language": language,
@@ -571,3 +642,27 @@ def init_vault(
             "attachments_dir_ready": resolved_attachments.is_dir(),
         },
     }
+
+
+def inspect_vault_format(vault_path: Path) -> dict[str, Any]:
+    root = vault_path.expanduser().resolve()
+    config_path = root / STATE_DIRNAME / CONFIG_FILENAME
+    base = {"vault_path": str(root), "supported_max_version": SUPPORTED_MAX_VAULT_FORMAT_VERSION}
+    try:
+        checked_config = Vault(root, root).checked_path(config_path)
+    except WikiError as exc:
+        return {**base, "vault_format_version": None, "unsupported": False, "suggested_command": None, "error": str(exc)}
+    if not checked_config.is_file():
+        return {**base, "vault_format_version": None, "unsupported": False, "suggested_command": None, "error": "Vault config is missing."}
+    try:
+        config = json.loads(checked_config.read_text(encoding="utf-8"))
+        if not isinstance(config, dict):
+            raise ValueError("Vault config must be a JSON object.")
+        version = config.get("vault_format_version", 1)
+        if isinstance(version, bool) or not isinstance(version, int) or version < 1:
+            raise ValueError("Invalid vault_format_version.")
+    except (OSError, json.JSONDecodeError, ValueError, WikiError) as exc:
+        return {**base, "vault_format_version": None, "unsupported": False, "suggested_command": None, "error": str(exc)}
+    unsupported = version > SUPPORTED_MAX_VAULT_FORMAT_VERSION
+    return {**base, "vault_format_version": version, "unsupported": unsupported,
+            "suggested_command": "folio update" if unsupported else None}

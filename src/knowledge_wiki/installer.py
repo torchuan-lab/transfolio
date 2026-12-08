@@ -21,7 +21,7 @@ from urllib.parse import quote, urlparse
 
 from .asr import DEFAULT_ASR_ENDPOINT, read_vault_asr_config
 from .errors import ErrorCode, WikiError
-from .vault import check_git_author, init_vault, load_vault, run_git
+from .vault import check_git_author, init_vault, inspect_vault_format, load_vault, run_git
 
 MANAGED_SHIM_MARKER = "# managed-by: knowledge-wiki"
 MCP_SERVER_NAME = "knowledge-wiki"
@@ -679,6 +679,7 @@ def run_doctor(
         "transfolio_command_path": str(transfolio_shim_path) if transfolio_shim_installed else shutil.which("transfolio"),
         "local_qwen_asr_online": local_default_online,
         "asr": asr_info,
+        "vault_format": inspect_vault_format(vault_path) if vault_path is not None else None,
         "managed_dependencies": {
             pkg: (
                 importlib.metadata.version(dist)

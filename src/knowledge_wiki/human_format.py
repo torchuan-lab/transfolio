@@ -11,6 +11,7 @@ from typing import Any, TextIO
 
 from .asr_manager import format_asr_status_panel
 from .errors import WikiError
+from .vault import SUPPORTED_MAX_VAULT_FORMAT_VERSION
 
 
 def _use_color(stream: TextIO | None = None) -> bool:
@@ -82,6 +83,16 @@ def _render_doctor(data: dict[str, Any]) -> str:
     )
     if bin_dir and not in_path:
         lines.append(f'    Hint: export PATH="{bin_dir}:$PATH"')
+    vault_format = data.get("vault_format")
+    if isinstance(vault_format, dict):
+        version = vault_format.get("vault_format_version")
+        if vault_format.get("unsupported"):
+            status = "unsupported -> run: folio update"
+        elif version is not None:
+            status = f"v{version} (current)" if version == SUPPORTED_MAX_VAULT_FORMAT_VERSION else f"v{version} (compatible)"
+        else:
+            status = str(vault_format.get("error") or "unknown")
+        lines.append(f"  Vault Format: {status}")
 
     asr_info = data.get("asr")
     if isinstance(asr_info, dict):

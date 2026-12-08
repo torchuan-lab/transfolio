@@ -373,6 +373,7 @@ folio feed digest-config --disable
 | 错误码 | 处理方式 |
 | --- | --- |
 | `VAULT_NOT_INITIALIZED` | 进入 Vault 目录运行、设置 `TRANSFOLIO_VAULT`、传入 `--vault <path>`，或让 AI 助手帮你初始化 Vault。 |
+| `UNSUPPORTED_VAULT_VERSION` | 该 Vault 使用了高于当前 CLI 支持范围的格式版本；请先运行 `folio update`（或升级 `transfolio`）后再重试。 |
 | `GIT_AUTHOR_MISSING` | 让 AI 助手自动配置 Vault 提交作者信息（或重新运行 `./install.sh` 引导设置）。 |
 | `ADAPTER_UNSUPPORTED` / `FETCH_FAILED` | 查看 `stage`、`failure_category` 和 `repair_hints`，核对链接或改用 `folio import` 导入本地文件。 |
 | `ASR_UNAVAILABLE` / `ASR_FAILED` | 启动本地 ASR（`folio asr start`）或用相同 `--source-id` 导入已有转录文本。 |

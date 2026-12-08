@@ -375,6 +375,7 @@ Existing Vaults without a saved preference use the system language. Run `folio -
 | Error Code | Recovery |
 | --- | --- |
 | `VAULT_NOT_INITIALIZED` | Run inside your Vault folder, set `TRANSFOLIO_VAULT`, pass `--vault <path>`, or ask your Agent to initialize the Vault. |
+| `UNSUPPORTED_VAULT_VERSION` | This Vault uses a newer on-disk format than your installed CLI supports; run `folio update` (or upgrade `transfolio`) before retrying. |
 | `GIT_AUTHOR_MISSING` | Ask your Agent to configure the Vault author identity (or re-run `./install.sh` to set it automatically). |
 | `ADAPTER_UNSUPPORTED` / `FETCH_FAILED` | Check `stage`, `failure_category`, and `repair_hints`, verify the URL, or fall back to `folio import`. |
 | `ASR_UNAVAILABLE` / `ASR_FAILED` | Start local ASR (`folio asr start`) or import an existing transcript with the same `--source-id`. |
