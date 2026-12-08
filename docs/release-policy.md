@@ -8,11 +8,19 @@ Use three numeric components with no leading zeroes. Select the largest bump req
 
 | Bump | When to use it | Example |
 | --- | --- | --- |
-| Patch | Backward-compatible fixes, including compatible security and packaging fixes | `0.2.0` → `0.2.1` |
-| Minor | Backward-compatible features or public deprecations. During `0.x`, also use a minor bump for an explicitly approved breaking change. | `0.2.1` → `0.3.0` |
-| Major | Declare the first stable compatibility baseline at `1.0.0`. Starting at `1.0.0`, bump the major version for an incompatible public change. | `1.3.2` → `2.0.0` |
+| Patch | Backward-compatible fixes, including compatible security and packaging fixes | `0.1.0` → `0.1.1` |
+| Minor | Backward-compatible features or public deprecations. During `0.x`, also use a minor bump for an explicitly approved breaking change. | `0.1.1` → `0.2.0` |
+| Major | Declare the first stable compatibility baseline at `1.0.0`. Starting at `1.0.0`, bump the major version for an incompatible public change. | `1.0.0` → `2.0.0` |
 
 Treat documented CLI commands, flags, JSON and exit codes, MCP tools and schemas, Vault formats, and installation and upgrade behavior as public compatibility surfaces. Follow [AGENTS.md](../AGENTS.md) for changes requiring prior confirmation. Document affected users and the migration or recovery path for every approved break, including during `0.x`. Increment the CLI contract or Vault schema version only when the corresponding contract changes and the change has been approved.
+
+### Three Decoupled Version Layers
+
+These versions describe separate compatibility surfaces and must not be bumped together automatically:
+
+1. **Package version** (`X.Y.Z` or `X.Y.Z{a|b|rc}N`): bump only in a dedicated `chore(release): prepare <version>` commit. Regular feature and fix PRs do not bump the package version.
+2. **CLI `CONTRACT_VERSION`**: bump only for an approved CLI envelope contract change.
+3. **Vault `vault_format_version`**: bump only for an approved Vault storage layout or schema change.
 
 ## Release Stages and Tags
 
@@ -25,9 +33,13 @@ Use canonical [PEP 440](https://packaging.python.org/en/latest/specifications/ve
 | Release candidate (RC) | `0.3.0rc1` | `preview/v0.3.0rc1` | Scope is frozen. Only release blockers, verification fixes and release documentation enter the candidate. |
 | Stable | `0.3.0` | `v0.3.0` | Release gates pass on the final commit, the maintainer signs off, and the public notes are ready. |
 
-Start each stage at `1` for each target version. Advance the number for each replacement candidate in the same stage, for example `0.3.0rc1` → `0.3.0rc2`. Advance stages in alpha, beta, RC order. Skip alpha or beta when their feedback would be served by the next stage. Minor and major releases require at least one verified RC. A narrowly scoped compatible patch may go directly to stable with the full release checks.
+### Monotonic Prerelease Increment Rules
 
-Previews are distributed as Actions artifacts or as GitHub prereleases for opt-in testing. The Release workflow matches pushes of `v*` tags and sends them through the PyPI publishing path. Reserve that prefix for stable tags. The `preview/v…` namespace leaves preview distribution to the maintainer, and PyPI serves stable packages.
+Prerelease stage order is forward-only: `aN` → `bN` → `rcN` → stable, with `N >= 1` and no leading zeroes. Skipping earlier stages, such as starting at `rc1`, is allowed; moving backward is prohibited. For the same target version, increment the number monotonically across milestones or replacement candidates: `preview/v0.1.0rc1` → `preview/v0.1.0rc2` → `preview/v0.1.0rc3` → `v0.1.0`. Never delete, overwrite, or reuse a pushed tag. Starting a new target version resets stage numbering to `1`, for example `preview/v0.2.0rc1` after `v0.1.0`.
+
+Minor and major releases require at least one verified RC. A narrowly scoped compatible patch may go directly to stable with the full release checks. The first stable trajectory is `preview/v0.1.0rc1` → `preview/v0.1.0rc2` → `preview/v0.1.0rc3` → `v0.1.0`, followed by `0.1.0` → `0.1.1` or `0.2.0`, and later `1.0.0` → `2.0.0` for an incompatible public change.
+
+Previews are distributed as Actions artifacts or as GitHub prereleases for opt-in testing. The Release workflow matches pushes of `v*` tags and sends them through the PyPI publishing path. Reserve that prefix for stable tags. The `preview/v…` namespace leaves preview distribution to the maintainer, and PyPI serves stable packages. `scripts/check_release_metadata.py --tag` enforces this binding (rejecting bare `v*` tags for prereleases and `preview/v*` tags for stable versions) so an accidental bare `v*` prerelease tag push fails in `verify-and-build` before `publish-pypi` can run.
 
 ## Prepare and Verify a Build
 
@@ -66,7 +78,7 @@ tested_commit=$(gh run view "$run_id" --repo "$repo" --json workflowName,event,c
   --jq 'select(.workflowName == "Release" and .event == "workflow_dispatch" and .conclusion == "success") | .headSha') &&
   test -n "$tested_commit" &&
   test "$(git rev-parse HEAD)" = "$tested_commit" &&
-  python3 scripts/check_release_metadata.py --tag "v$version" &&
+  python3 scripts/check_release_metadata.py --tag "$tag" &&
   artifacts=$(mktemp -d) &&
   gh run download "$run_id" --repo "$repo" --name dist --dir "$artifacts" &&
   test -f "$artifacts"/transfolio-"$version"-*.whl &&
@@ -78,7 +90,7 @@ tested_commit=$(gh run view "$run_id" --repo "$repo" --json workflowName,event,c
     --repo "$repo" --prerelease --latest=false --verify-tag --notes-file "$notes"
 ```
 
-The metadata check compares the version to `v$version`. The published preview tag adds the `preview/` namespace. Verify the GitHub release shows **Pre-release**, resolves to the tested commit, and has both distributions. Include the version and installation steps in the notes. Testers install the downloaded wheel in a fresh virtual environment with a command such as `python -m pip install ./transfolio-0.3.0rc1-py3-none-any.whl` and use a test Vault. Record the exact tested RC SHA and the results even when the candidate is shared internally.
+The metadata check enforces `preview/v$version` for prereleases and `v$version` for stable tags. Verify the GitHub release shows **Pre-release**, resolves to the tested commit, and has both distributions. Include the version and installation steps in the notes. Testers install the downloaded wheel in a fresh virtual environment with a command such as `python -m pip install ./transfolio-0.3.0rc1-py3-none-any.whl` and use a test Vault. Record the exact tested RC SHA and the results even when the candidate is shared internally.
 
 ## Publish a Stable Release
 

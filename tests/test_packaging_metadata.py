@@ -1,6 +1,7 @@
 """Offline checks for package, MCP registry, and agent plugin metadata."""
 import json
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
@@ -62,9 +63,11 @@ class PackagingMetadataTests(unittest.TestCase):
     def test_release_metadata_script(self):
         script = ROOT / "scripts" / "check_release_metadata.py"
         version = self.project["version"]
+        is_prerelease = bool(re.search(r"(a|b|rc)[1-9][0-9]*$", version))
+        required_tag = f"preview/v{version}" if is_prerelease else f"v{version}"
         commands = (
             [sys.executable, str(script)],
-            [sys.executable, str(script), "--tag", f"v{version}"],
+            [sys.executable, str(script), "--tag", required_tag],
         )
         for command in commands:
             with self.subTest(command=command):
@@ -81,6 +84,82 @@ class PackagingMetadataTests(unittest.TestCase):
             timeout=20,
         )
         self.assertNotEqual(result.returncode, 0)
+
+    def _run_metadata_check_for_version(self, version, tag=None):
+        files = (
+            "pyproject.toml",
+            "server.json",
+            "README.md",
+            "src/knowledge_wiki/__init__.py",
+            ".codex-plugin/plugin.json",
+            ".agents/plugins/marketplace.json",
+            ".claude-plugin/plugin.json",
+            ".claude-plugin/marketplace.json",
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            repo = pathlib.Path(directory) / "repo"
+            for filename in files:
+                destination = repo / filename
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(ROOT / filename, destination)
+            shutil.copytree(ROOT / "skills", repo / "skills")
+
+            pyproject = (repo / "pyproject.toml").read_text(encoding="utf-8")
+            pyproject = re.sub(
+                r'(?m)^(version\s*=\s*)"[^"]+"$',
+                lambda match: f'{match.group(1)}"{version}"',
+                pyproject,
+                count=1,
+            )
+            (repo / "pyproject.toml").write_text(pyproject, encoding="utf-8")
+            (repo / "src/knowledge_wiki/__init__.py").write_text(
+                f'__version__ = "{version}"\n', encoding="utf-8"
+            )
+            manifest = json.loads((repo / "server.json").read_text(encoding="utf-8"))
+            manifest["version"] = version
+            manifest["packages"][0]["version"] = version
+            (repo / "server.json").write_text(json.dumps(manifest), encoding="utf-8")
+            for filename in (".codex-plugin/plugin.json", ".claude-plugin/plugin.json"):
+                manifest = json.loads((repo / filename).read_text(encoding="utf-8"))
+                manifest["version"] = version
+                (repo / filename).write_text(json.dumps(manifest), encoding="utf-8")
+            marketplace = repo / ".claude-plugin/marketplace.json"
+            manifest = json.loads(marketplace.read_text(encoding="utf-8"))
+            manifest["plugins"][0]["version"] = version
+            marketplace.write_text(json.dumps(manifest), encoding="utf-8")
+
+            command = [
+                sys.executable,
+                str(ROOT / "scripts/check_release_metadata.py"),
+                "--repo-root",
+                str(repo),
+            ]
+            if tag is not None:
+                command.extend(("--tag", tag))
+            return subprocess.run(
+                command, cwd=ROOT, capture_output=True, text=True, timeout=20
+            )
+
+    def test_release_metadata_script_binds_tags_to_version_stage(self):
+        cases = (
+            ("0.1.0rc2", "preview/v0.1.0rc2", 0, None),
+            ("0.1.0rc2", "v0.1.0rc2", 1, "tag mismatch: expected preview/v0.1.0rc2"),
+            ("0.1.0", "v0.1.0", 0, None),
+            ("0.1.0", "preview/v0.1.0", 1, "tag mismatch: expected v0.1.0"),
+        )
+        for version, tag, expected_returncode, expected_error in cases:
+            with self.subTest(version=version, tag=tag):
+                result = self._run_metadata_check_for_version(version, tag)
+                self.assertEqual(result.returncode, expected_returncode, result.stderr)
+                if expected_error is not None:
+                    self.assertIn(expected_error, result.stderr)
+
+    def test_release_metadata_script_rejects_noncanonical_versions(self):
+        for version in ("0.1.0-rc2", "0.01.0", "0.1.0rc0"):
+            with self.subTest(version=version):
+                result = self._run_metadata_check_for_version(version)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn("canonical PEP 440 format", result.stderr)
 
     def test_release_metadata_script_rejects_invalid_agent_metadata(self):
         codex_plugin = ".codex-plugin/plugin.json"

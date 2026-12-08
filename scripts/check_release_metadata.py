@@ -5,9 +5,15 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 import tomllib
 from pathlib import Path
+
+
+CANONICAL_VERSION_RE = re.compile(
+    r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:(?P<pre>a|b|rc)[1-9][0-9]*)?$"
+)
 
 
 def _require_plugin_name(manifest: dict[str, object], field: str) -> None:
@@ -105,6 +111,13 @@ def validate_release_metadata(
     version = project.get("version")
     if not isinstance(version, str) or not version.strip():
         raise ValueError("pyproject.toml project version must be non-empty")
+    version_match = CANONICAL_VERSION_RE.fullmatch(version)
+    if version_match is None:
+        raise ValueError(
+            f"pyproject.toml project version {version!r} must use canonical PEP 440 format (X.Y.Z or X.Y.ZaN/X.Y.ZbN/X.Y.ZrcN)"
+        )
+    is_prerelease = bool(version_match.group("pre"))
+    required_tag = f"preview/v{version}" if is_prerelease else f"v{version}"
     urls = project.get("urls", {})
     for key in ("Homepage", "Repository", "Issues", "Changelog"):
         if not urls.get(key):
@@ -137,10 +150,14 @@ def validate_release_metadata(
 
     _validate_agent_plugins(repo_root, version)
 
-    if expected_tag and expected_tag != f"v{version}":
-        raise ValueError(f"tag mismatch: expected v{version}, got {expected_tag}")
+    if expected_tag is not None and expected_tag != required_tag:
+        raise ValueError(f"tag mismatch: expected {required_tag}, got {expected_tag}")
 
-    return {"version": version, "description_length": len(description)}
+    return {
+        "version": version,
+        "description_length": len(description),
+        "is_prerelease": is_prerelease,
+    }
 
 
 def main() -> int:
