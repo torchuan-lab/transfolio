@@ -26,6 +26,10 @@ TransFolio keeps your Vault in plain Markdown + Git and uses **Open Knowledge Fo
 
 ## Why TransFolio?
 
+### Local cognitive operators
+
+Run `folio skim <source_id> [--local] [--force] [--refresh] [--stale-model]` for a concise card, `folio translate <source_id> [--mode full|bilingual] [--local] [--force]` for a translation, or `folio digest <source_id> [--depth deep|skim] [--local] [--backend auto|local|codex|claude|command] [--force]` for a full digest. `skim.md` with `skim_validation.json`, `digest.md` with `validation.json`, and `translation.md` with `translation_validation.json` coexist as independent artifacts.
+
 - **Zero Lock-In & OKF v0.3 Compatible** — Your Vault holds captured evidence, digests, review cards, and published pages. Digests and published pages use OKF v0.3-compatible frontmatter and standard relative links by default, with optional Obsidian `[[wikilinks]]`.
 - **Deterministic Verbatim Citation Gate (`seal`)** — Before any wiki page can be published, a pure Python standard-library verifier checks every quoted excerpt verbatim against exact source line numbers or audio timestamps. Even a one-digit hallucination (`98.4%` → `99.4%`) is blocked (`QUOTE_NOT_FOUND`) with `closest_lines` repair hints.
 - **Evidence Drift & Wiki Health (`Dreaming` + `folio lint`)** — `Dreaming` flags shifted or broken citations for review. When new evidence changes a conclusion, you can review a draft that dates and preserves the superseded claim. Read-only `folio lint` flags orphan pages, broken links, expired `stale_after` dates, and oversized indexes.

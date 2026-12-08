@@ -31,7 +31,7 @@ DEFAULT_AUTO_DIGEST_CONFIG = {
     "max_source_chars": 120000,
     "command_template": None,
 }
-VALID_DIGEST_BACKENDS = ("auto", "codex", "claude", "command")
+VALID_DIGEST_BACKENDS = ("auto", "local", "codex", "claude", "command")
 
 
 def _validate_config(config: dict[str, Any]) -> dict[str, Any]:
@@ -369,6 +369,9 @@ def run_auto_digest(
             "source_chars": len(evidence_text),
             "max_source_chars": cap,
         }
+    if backend == "local":
+        from .local_ops import run_local_digest
+        return run_local_digest(vault, source_id, version=ver, force=True)
     digest = vault.checked_path(vault.library_dir / source_id / ver / "digest.md")
     digest_rel, evidence_rel = vault.relpath(digest), vault.relpath(evidence)
     if privacy_scope == "local_only" and runner is None and backend in {"auto", "codex", "claude", "command"}:

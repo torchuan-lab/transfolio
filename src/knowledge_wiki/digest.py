@@ -829,6 +829,9 @@ def validate_digest(
     *,
     version: str | None = None,
     depth: str | None = None,
+    validation_filename: str | None = None,
+    canonical_digest_relpath: str | None = None,
+    write_report: bool = True,
 ) -> dict[str, Any]:
     """Validate a reading manuscript and write its report next to it under library/."""
     if depth is not None and depth not in DIGEST_DEPTHS:
@@ -842,7 +845,8 @@ def validate_digest(
     abs_digest = digest_path if digest_path.is_absolute() else vault.root / digest_path
     abs_digest = vault.checked_path(abs_digest)
     digest_rel = vault.relpath(abs_digest)
-    validation_path = vault.checked_path(abs_digest.parent / "validation.json")
+    validation_filename = validation_filename or ("skim_validation.json" if abs_digest.name == "skim.md" else "validation.json")
+    validation_path = vault.checked_path(abs_digest.parent / validation_filename)
     if not abs_digest.is_relative_to(vault.library_dir) or abs_digest == validation_path:
         raise WikiError(ErrorCode.SCOPE_VIOLATION, "Digest files must be under library/ and separate from validation.json.",
                         repair_hints={"digest_path": digest_rel})
@@ -937,7 +941,7 @@ def validate_digest(
         "version": resolved_version,
         "evidence_path": evidence_rel,
         "evidence_sha256": sha256_bytes(evidence_bytes),
-        "digest_path": digest_rel,
+        "digest_path": canonical_digest_relpath or digest_rel,
         "digest_sha256": sha256_bytes(digest_bytes),
         "links_checked": links_checked,
         "links_to_evidence": bool(evidence_links),
@@ -948,7 +952,8 @@ def validate_digest(
         "errors": errors,
         "warnings": warnings,
     }
-    atomic_write_json(validation_path, report)
+    if write_report:
+        atomic_write_json(validation_path, report)
     report["validation_path"] = vault.relpath(validation_path)
     return report
 
@@ -1210,6 +1215,7 @@ def _translation_quality(
 def validate_translation(
     vault: Vault, source_id: str, translation_path: Path, *,
     version: str | None = None, mode: str | None = None,
+    canonical_translation_relpath: str | None = None, write_report: bool = True,
 ) -> dict[str, Any]:
     """Validate a standalone translation and write the pinned version's translation report."""
     if mode is not None and mode not in TRANSLATION_MODES:
@@ -1219,7 +1225,9 @@ def validate_translation(
     manuscript = vault.checked_path(vault.root / translation_path)
     library_version = vault.library_dir / source_id / version
     report_path = vault.checked_path(library_version / "translation_validation.json")
-    if manuscript != library_version / "translation.md":
+    expected_manuscript = library_version / "translation.md"
+    staged_manuscript = manuscript.parent == library_version and manuscript.name.startswith(".staging-")
+    if manuscript != expected_manuscript and not staged_manuscript:
         raise WikiError(ErrorCode.SCOPE_VIOLATION, "Put translation.md in the pinned source's library directory.",
                         repair_hints={"expected_path": vault.relpath(library_version / "translation.md")})
     if not manuscript.is_file():
@@ -1287,7 +1295,7 @@ def validate_translation(
         "mode": mode,
         "evidence_path": vault.relpath(evidence_path),
         "evidence_sha256": sha256_bytes(evidence_bytes),
-        "translation_path": vault.relpath(manuscript),
+        "translation_path": canonical_translation_relpath or vault.relpath(expected_manuscript if staged_manuscript else manuscript),
         "translation_sha256": sha256_bytes(manuscript_bytes),
         "links_checked": checked,
         "links_to_evidence": any("#" not in target for target, _ in evidence_targets),
@@ -1298,6 +1306,7 @@ def validate_translation(
         "errors": errors,
         "warnings": [],
     }
-    atomic_write_json(report_path, report)
+    if write_report:
+        atomic_write_json(report_path, report)
     report["validation_path"] = vault.relpath(report_path)
     return report

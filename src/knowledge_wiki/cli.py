@@ -417,7 +417,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_sync.add_argument("--with-digest", action="store_true")
     p_sync.add_argument("--max-digests", type=int, default=None)
     p_sync.add_argument(
-        "--digest-backend", choices=["auto", "codex", "claude", "command"], default=None
+        "--digest-backend", choices=["auto", "local", "codex", "claude", "command"], default=None
     )
     p_dcfg = feed_sub.add_parser(
         "digest-config", help="Inspect or configure guarded automatic digests."
@@ -429,7 +429,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_dcfg.add_argument("--max-per-run", type=int)
     p_dcfg.add_argument("--max-per-day", type=int)
     p_dcfg.add_argument("--max-source-chars", type=int)
-    p_dcfg.add_argument("--backend", choices=["auto", "codex", "claude", "command"])
+    p_dcfg.add_argument("--backend", choices=["auto", "local", "codex", "claude", "command"])
     p_dcfg.add_argument("--command-template")
 
     p_sched = feed_sub.add_parser(
@@ -450,7 +450,7 @@ def build_parser() -> argparse.ArgumentParser:
         p_inst.add_argument("--" + flag, action="store_true")
     p_inst.add_argument("--max-digests", type=int, default=None)
     p_inst.add_argument(
-        "--digest-backend", choices=["auto", "codex", "claude", "command"], default=None
+        "--digest-backend", choices=["auto", "local", "codex", "claude", "command"], default=None
     )
     p_stat = sched_sub.add_parser("status")
     _add_human_option(p_stat)
@@ -475,7 +475,7 @@ def build_parser() -> argparse.ArgumentParser:
         p_fprint.add_argument("--" + flag, action="store_true")
     p_fprint.add_argument("--max-digests", type=int, default=None)
     p_fprint.add_argument(
-        "--digest-backend", choices=["auto", "codex", "claude", "command"], default=None
+        "--digest-backend", choices=["auto", "local", "codex", "claude", "command"], default=None
     )
 
     prepare = sub.add_parser(
@@ -848,6 +848,18 @@ def build_parser() -> argparse.ArgumentParser:
     p_mst = model_sub.add_parser("status", help="Read model configuration and local reachability.")
     _add_human_option(p_mst); p_mst.add_argument("--vault", default=argparse.SUPPRESS)
 
+    for name in ("skim", "translate", "digest"):
+        op = sub.add_parser(name, help=f"Run local-first {name} processing for one source.")
+        _add_human_option(op)
+        op.add_argument("--vault", default=argparse.SUPPRESS)
+        op.add_argument("source_id"); op.add_argument("--version")
+        op.add_argument("--local", action="store_true")
+        op.add_argument("--backend", choices=["auto", "local", "codex", "claude", "command"], default="auto")
+        op.add_argument("--force", action="store_true")
+        if name == "skim": op.add_argument("--refresh", action="store_true"); op.add_argument("--stale-model", action="store_true")
+        if name == "translate": op.add_argument("--mode", choices=["full", "bilingual"], default="full")
+        if name == "digest": op.add_argument("--depth", choices=["deep", "skim"], default="deep"); op.add_argument("--command-template")
+
     return parser
 
 
@@ -912,6 +924,14 @@ def main(argv: list[str] | None = None) -> int:
         if cmd == "demo":
             _emit_result(cmd, create_demo_vault(Path(args.path), force=args.force), human=human)
             return 0
+
+        if cmd in {"skim", "translate", "digest"}:
+            from .local_ops import run_digest, run_skim, run_translate
+            vault = load_vault(_resolve_vault_arg(getattr(args, "vault", None)))
+            if cmd == "skim": data = run_skim(vault, args.source_id, version=args.version, local=args.local, backend=args.backend, force=args.force, refresh=args.refresh, stale_model=args.stale_model)
+            elif cmd == "translate": data = run_translate(vault, args.source_id, version=args.version, mode=args.mode, local=args.local, backend=args.backend, force=args.force)
+            else: data = run_digest(vault, args.source_id, version=args.version, depth=args.depth, local=args.local, backend=args.backend, force=args.force, command_template=args.command_template)
+            _emit_result(cmd, data, human=human, vault_path=vault.root); return 0
 
         if cmd == "agent":
             extra = list(args.agent_args or [])

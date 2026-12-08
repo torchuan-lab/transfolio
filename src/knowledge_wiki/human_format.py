@@ -719,6 +719,16 @@ def render_human_response(
         return _render_sources(data)
     if command == "show":
         return _render_show(data)
+    if command in {"skim", "translate", "digest"}:
+        state = "Reused existing artifact" if data.get("reused") else "Artifact generated"
+        validation = data.get("validation") or {}
+        privacy = data.get("privacy_scope", "unknown")
+        local = " [LOCAL-ONLY]" if privacy == "local_only" else ""
+        return (f"{_heading(command.title())}: {state}{local}\n"
+                f"  source: {data.get('source_id', '-')}  version: {data.get('version', '-')}\n"
+                f"  privacy_scope: {privacy}\n  path: {data.get('path', '-')}\n"
+                f"  validation.valid: {'yes' if validation.get('valid') else 'no'}\n"
+                f"  chunks: {data.get('chunks', 0)}")
     if command == "search":
         return _render_search(data)
     if command == "proposals":
