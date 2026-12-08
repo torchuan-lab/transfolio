@@ -9,11 +9,16 @@ import tomllib
 import unittest
 
 from knowledge_wiki import __version__
+from knowledge_wiki.hardware import load_model_presets
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 
 
 class PackagingMetadataTests(unittest.TestCase):
+    def test_model_presets_are_packaged(self):
+        metadata = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+        self.assertEqual(metadata["tool"]["setuptools"]["package-data"]["knowledge_wiki"], ["data/*.json"])
+        self.assertEqual(len(load_model_presets()["tiers"]), 6)
     @classmethod
     def setUpClass(cls):
         cls.project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]

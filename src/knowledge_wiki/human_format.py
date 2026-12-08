@@ -69,6 +69,9 @@ def _render_doctor(data: dict[str, Any]) -> str:
     lines.append(
         f"  Obsidian:    [{_badge(obs_ok, 'DETECTED', 'NOT DETECTED', warn=True)}]"
     )
+    runtime = data.get("local_runtime") or {}
+    tier = (runtime.get("recommended_tier") or {}).get("tier", "unknown")
+    lines.append(f"  Local Runtime: {tier} (oMLX {'installed' if (runtime.get('omlx_install_hint') or {}).get('installed') else 'not detected'})")
 
     folio_ok = bool(data.get("folio_command_installed"))
     lines.append(
@@ -704,6 +707,8 @@ def render_human_response(
     """Render a successful CLI response payload in human-readable terminal format."""
     if command == "doctor":
         return _render_doctor(data)
+    if command.startswith("model-"):
+        return _render_model(command, data)
     if command == "update":
         return _render_update(data)
     if command == "status":
@@ -730,6 +735,72 @@ def render_human_response(
         return _render_feed_schedule_config(data)
     if command == "mcp" and "snippet" in data:
         return _render_mcp_config(data)
+    return _render_generic(command, data)
+
+
+def _render_model(command: str, data: dict[str, Any]) -> str:
+    if command == "model-detect":
+        hw = data.get("hardware") or {}
+        tier = (data.get("recommended_tier") or {}).get("tier", "unknown")
+        servers = data.get("detected_servers") or []
+        slots = data.get("recommended_slots") or {}
+        lines = [
+            _heading(f"Local Model Detection ({tier})"),
+            f"  Hardware: {hw.get('cpu_brand') or hw.get('arch', '?')} | "
+            f"{hw.get('total_ram_gb', 0):.1f} GB RAM | {hw.get('free_disk_gb', 0):.1f} GB free disk",
+            f"  Context:  {data.get('recommended_context_tokens', '-')} tokens | Applied: {bool(data.get('applied'))}",
+            f"  Servers:  {len(servers)}",
+        ]
+        for server in servers:
+            state = "auth required" if server.get("auth_required") else "reachable"
+            lines.append(
+                f"  - {server.get('endpoint')} ({server.get('engine', 'unknown')}) [{state}] "
+                f"({len(server.get('models') or [])} models)"
+            )
+        lines.append("  Recommended Slots:")
+        for slot in ("llm_local", "vlm_local", "asr"):
+            val = slots.get(slot)
+            if isinstance(val, dict):
+                lines.append(f"  - {slot}: {val.get('model')} @ {val.get('endpoint')}")
+            else:
+                lines.append(f"  - {slot}: (none)")
+        for warning in data.get("warnings") or []:
+            lines.append(f"  ! {warning}")
+        return "\n".join(lines)
+    if command == "model-status":
+        lines = [
+            _heading("Model Runtime Status"),
+            f"  Vault:      {data.get('vault_path', '-')}",
+            f"  Tier:       {(data.get('recommended_tier') or {}).get('tier', 'unknown')}",
+            f"  ASR Source: {data.get('asr_resolution_source', 'unconfigured')}",
+        ]
+        for slot in ("llm_local", "vlm_local", "asr", "llm_strong"):
+            value = (data.get("slots") or {}).get(slot)
+            if isinstance(value, dict):
+                reach = value.get("reachable")
+                tag = " [ONLINE]" if reach is True else (" [OFFLINE]" if reach is False else "")
+                lines.append(f"  - {slot:10s} {value.get('model') or '-'} @ {value.get('endpoint') or '-'}{tag}")
+            else:
+                lines.append(f"  - {slot:10s} (not configured)")
+        for warning in data.get("warnings") or []:
+            lines.append(f"  ! {warning}")
+        return "\n".join(lines)
+    if command == "model-setup":
+        lines = [_heading(f"Model Setup ({data.get('preset', '-')})")]
+        for slot, value in (data.get("models") or {}).items():
+            lines.append(f"  - {slot:10s} {value.get('model')} @ {value.get('endpoint')}")
+        for hint in data.get("setup_hints") or []:
+            lines.append(f"  Note: {hint}")
+        return "\n".join(lines)
+    if command == "model-configure":
+        cfg = data.get("config") or {}
+        return "\n".join(
+            [
+                _heading(f"Configured Model Slot: {data.get('slot', '-')}"),
+                f"  Model:    {cfg.get('model', '-')}",
+                f"  Endpoint: {cfg.get('endpoint', '-')}",
+            ]
+        )
     return _render_generic(command, data)
 
 

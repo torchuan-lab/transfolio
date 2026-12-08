@@ -255,6 +255,20 @@ folio asr configure --endpoint https://api.example.com/v1/audio/transcriptions -
 </details>
 
 <details>
+<summary><strong>本地模型运行时</strong></summary>
+
+```bash
+folio model detect --human
+folio model setup --preset auto --human
+folio model configure --slot chat --endpoint http://127.0.0.1:8000/v1 --model MODEL
+folio model status --human
+```
+
+探测默认只读，只有传入 `--apply` 才会写入配置。setup 不会下载模型权重；API 密钥通过 `--api-key-env` 指定环境变量名。
+
+</details>
+
+<details>
 <summary><strong>CLI 速查、自动化调度与常见错误处理</strong></summary>
 
 以下命令均会自动识别当前 Vault（来自当前/上级 Vault 目录、`TRANSFOLIO_VAULT` 或 `./vault`），日常无需重复写 `--vault`；只有切换到其他 Vault 时才需要传入 `--vault <path>`。
@@ -377,6 +391,8 @@ folio feed digest-config --disable
 | `GIT_AUTHOR_MISSING` | 让 AI 助手自动配置 Vault 提交作者信息（或重新运行 `./install.sh` 引导设置）。 |
 | `ADAPTER_UNSUPPORTED` / `FETCH_FAILED` | 查看 `stage`、`failure_category` 和 `repair_hints`，核对链接或改用 `folio import` 导入本地文件。 |
 | `ASR_UNAVAILABLE` / `ASR_FAILED` | 启动本地 ASR（`folio asr start`）或用相同 `--source-id` 导入已有转录文本。 |
+| `MODEL_UNAVAILABLE` / `MODEL_FAILED` | 检查接口地址和模型，运行 `folio model detect --human` 并配置可访问的模型槽位。 |
+| `RESOURCE_GUARD_BLOCKED` | 清理磁盘空间或缩小 oMLX 缓存后再运行本地多模态任务。 |
 | `MISSING_SEGMENT` / `BROKEN_LINK` / `OVER_COMPRESSED` / `UNTRANSLATED_DIGEST` | 按 `validation.json` 或 `translation_validation.json` 中的 `repair_hints` 修复稿件，再用对应的 `validate-digest` 或 `validate-translation` 重新校验。 |
 | `QUOTE_NOT_FOUND` | 从 `repair_hints.closest_lines` 回查原文精确措辞；证据消失时修订或撤下对应论断。 |
 | `STALE_BASELINE` / `SEAL_MISMATCH` | 基于最新基线重新 `prepare`、封存并审批新修订。 |

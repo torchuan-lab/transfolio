@@ -22,6 +22,8 @@ from urllib.parse import quote, urlparse
 from .asr import DEFAULT_ASR_ENDPOINT, read_vault_asr_config
 from .errors import ErrorCode, WikiError
 from .vault import check_git_author, init_vault, inspect_vault_format, load_vault, run_git
+from .hardware import probe_hardware, recommend_tier
+from .model_client import inspect_omlx_install, read_omlx_settings_hint
 
 MANAGED_SHIM_MARKER = "# managed-by: knowledge-wiki"
 MCP_SERVER_NAME = "knowledge-wiki"
@@ -616,8 +618,8 @@ def run_doctor(
     git_author_name = ""
     git_author_email = ""
     if git_path:
-        name_proc = subprocess.run(["git", "config", "user.name"], capture_output=True, text=True, check=False)
-        email_proc = subprocess.run(["git", "config", "user.email"], capture_output=True, text=True, check=False)
+        name_proc = subprocess.run(["git", "config", "user.name"], capture_output=True, text=True, check=False, timeout=2)
+        email_proc = subprocess.run(["git", "config", "user.email"], capture_output=True, text=True, check=False, timeout=2)
         git_author_name = name_proc.stdout.strip()
         git_author_email = email_proc.stdout.strip()
         git_author_ok = bool(git_author_name and git_author_email)
@@ -693,6 +695,12 @@ def run_doctor(
         else None,
         "agent_skill_dirs": detected_agents,
         "mcp_clients": _detect_mcp_clients(home),
+        "local_runtime": {
+            "hardware": (profile := probe_hardware()).to_dict(),
+            "recommended_tier": recommend_tier(profile),
+            "omlx_install_hint": inspect_omlx_install(home),
+            "omlx_settings_hint": read_omlx_settings_hint(home),
+        },
     }
 
 

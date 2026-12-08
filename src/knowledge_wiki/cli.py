@@ -72,6 +72,7 @@ from .vault import init_vault, load_vault, read_preferred_language, resolve_vaul
 from .demo import create_demo_vault
 from .human_format import render_human_error, render_human_response
 from .updater import run_update
+from .model_client import detect_local_models, setup_model_preset, configure_model_slot, get_model_status
 
 
 def _emit(payload: dict[str, Any]) -> None:
@@ -830,6 +831,20 @@ def build_parser() -> argparse.ArgumentParser:
     p_demo.add_argument("path", nargs="?", default="./transfolio-demo-vault")
     p_demo.add_argument("--force", action="store_true")
 
+    p_model = sub.add_parser("model", help="Detect and configure local model runtimes.")
+    model_sub = p_model.add_subparsers(dest="model_action", required=True)
+    p_md = model_sub.add_parser("detect", help="Inspect local model servers (read-only unless --apply).")
+    _add_human_option(p_md); p_md.add_argument("--vault", default=argparse.SUPPRESS); p_md.add_argument("--apply", action="store_true"); p_md.add_argument("--prefer", choices=["balanced", "bilingual", "strict-json"], default="bilingual")
+    p_ms = model_sub.add_parser("setup", help="Configure model slots without downloading weights.")
+    _add_human_option(p_ms); p_ms.add_argument("--vault", default=argparse.SUPPRESS); p_ms.add_argument("--preset", choices=["auto", "cloud-assist", "compact-8g", "baseline-16g", "pro-24g", "studio-32g-48g", "flagship-64g-plus", "external"], default="auto"); p_ms.add_argument("--prefer", choices=["balanced", "bilingual", "strict-json"], default="bilingual")
+    for flag in ("endpoint", "chat-model", "vision-model", "asr-model", "api-key-env"): p_ms.add_argument("--"+flag)
+    p_mc = model_sub.add_parser("configure", help="Configure one model slot.")
+    _add_human_option(p_mc); p_mc.add_argument("--vault", default=argparse.SUPPRESS); p_mc.add_argument("--slot", choices=["chat", "vision", "asr", "llm_local", "vlm_local", "llm_strong"], required=True)
+    for flag in ("endpoint", "model", "api-key-env"): p_mc.add_argument("--"+flag)
+    p_mc.add_argument("--max-context-tokens", type=int); thinking=p_mc.add_mutually_exclusive_group(); thinking.add_argument("--disable-thinking", dest="disable_thinking", action="store_true"); thinking.add_argument("--allow-thinking", dest="disable_thinking", action="store_false"); p_mc.set_defaults(disable_thinking=None)
+    p_mst = model_sub.add_parser("status", help="Read model configuration and local reachability.")
+    _add_human_option(p_mst); p_mst.add_argument("--vault", default=argparse.SUPPRESS)
+
     return parser
 
 
@@ -850,6 +865,15 @@ def main(argv: list[str] | None = None) -> int:
             )
             _emit_result(cmd, run_doctor(bin_dir=bin_dir, vault_path=doctor_vault), human=human)
             return 0
+
+        if cmd == "model":
+            action=args.model_action; vault_path=_resolve_vault_arg(getattr(args,"vault",None)); has_vault=(vault_path/".knowledge-wiki/config.json").is_file()
+            vault=load_vault(vault_path) if (action!="detect" or args.apply or has_vault) else None
+            if action=="detect": data=detect_local_models(vault=vault,apply=args.apply,prefer=args.prefer)
+            elif action=="setup": data=setup_model_preset(vault,preset=args.preset,prefer=args.prefer,endpoint=args.endpoint,chat_model=args.chat_model,vision_model=args.vision_model,asr_model=args.asr_model,api_key_env=args.api_key_env)
+            elif action=="configure": data=configure_model_slot(vault,slot=args.slot,endpoint=args.endpoint,model=args.model,api_key_env=args.api_key_env,max_context_tokens=args.max_context_tokens,disable_thinking=args.disable_thinking)
+            else: data=get_model_status(vault)
+            _emit_result("model-"+action,data,human=human,vault_path=vault.root if vault else None); return 0
 
         if cmd == "update":
             bin_dir = Path(args.bin_dir) if args.bin_dir else None

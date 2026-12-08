@@ -47,3 +47,6 @@ folio = "knowledge_wiki.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+knowledge_wiki = ["data/*.json"]

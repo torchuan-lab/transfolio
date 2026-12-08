@@ -290,6 +290,17 @@ DEFAULT_QWEN_ASR_MODEL = "mlx-community/Qwen3-ASR-1.7B-8bit"
 DEFAULT_WHISPER_ASR_MODEL = "mlx-community/whisper-large-v3-turbo"
 
 
+def _normalize_asr_endpoint(endpoint: str) -> str:
+    """Complete a base OpenAI-compatible endpoint with the transcription path."""
+    cleaned = endpoint.strip().rstrip("/")
+    parsed = urlsplit(cleaned)
+    if parsed.path in {"", "/"}:
+        return f"{cleaned}/v1/audio/transcriptions"
+    if parsed.path.rstrip("/") == "/v1":
+        return f"{cleaned}/audio/transcriptions"
+    return cleaned
+
+
 def read_vault_asr_config(vault: Any) -> dict[str, Any] | None:
     """Read optional `asr` configuration from the Vault's `.knowledge-wiki/config.json` (read-only)."""
     cfg_path = getattr(vault, "config_path", None)
@@ -299,8 +310,18 @@ def read_vault_asr_config(vault: Any) -> dict[str, Any] | None:
         data = json.loads(cfg_path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
-    asr_cfg = data.get("asr") if isinstance(data, dict) else None
-    if isinstance(asr_cfg, dict) and asr_cfg.get("endpoint"):
+    if not isinstance(data, dict):
+        return None
+    models = data.get("models")
+    model_asr = models.get("asr") if isinstance(models, dict) else None
+    if isinstance(model_asr, dict) and isinstance(model_asr.get("endpoint"), str) and model_asr["endpoint"].strip():
+        result = dict(model_asr)
+        result["endpoint"] = _normalize_asr_endpoint(model_asr["endpoint"])
+        result["backend"] = model_asr.get("backend") or "openai-compatible"
+        result["engine"] = model_asr.get("engine") or model_asr.get("provider") or "openai-compatible"
+        return result
+    asr_cfg = data.get("asr")
+    if isinstance(asr_cfg, dict) and isinstance(asr_cfg.get("endpoint"), str) and asr_cfg["endpoint"].strip():
         return asr_cfg
     return None
 
@@ -315,6 +336,9 @@ def write_vault_asr_config(vault: Any, asr_cfg: dict[str, Any] | None) -> dict[s
             data.pop("asr", None)
         else:
             data["asr"] = asr_cfg
+        models = data.get("models")
+        if isinstance(models, dict) and "asr" in models:
+            models.pop("asr", None)
         atomic_write_json(vault.config_path, data)
     return asr_cfg
 

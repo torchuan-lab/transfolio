@@ -257,6 +257,20 @@ Lifecycle commands: `folio asr status --human`, `folio asr watch`, `folio asr lo
 </details>
 
 <details>
+<summary><strong>Local Model Runtime</strong></summary>
+
+```bash
+folio model detect --human
+folio model setup --preset auto --human
+folio model configure --slot chat --endpoint http://127.0.0.1:8000/v1 --model MODEL
+folio model status --human
+```
+
+Detection is read-only unless `--apply` is supplied. Setup never downloads model weights; API keys are referenced by environment variable name with `--api-key-env`.
+
+</details>
+
+<details>
 <summary><strong>CLI Command Reference, Automation &amp; Error Recovery</strong></summary>
 
 All commands below auto-detect your active Vault (from current/parent Vault directory, `TRANSFOLIO_VAULT`, or `./vault`). Only pass `--vault <path>` when targeting a different Vault.
@@ -379,6 +393,8 @@ Existing Vaults without a saved preference use the system language. Run `folio -
 | `GIT_AUTHOR_MISSING` | Ask your Agent to configure the Vault author identity (or re-run `./install.sh` to set it automatically). |
 | `ADAPTER_UNSUPPORTED` / `FETCH_FAILED` | Check `stage`, `failure_category`, and `repair_hints`, verify the URL, or fall back to `folio import`. |
 | `ASR_UNAVAILABLE` / `ASR_FAILED` | Start local ASR (`folio asr start`) or import an existing transcript with the same `--source-id`. |
+| `MODEL_UNAVAILABLE` / `MODEL_FAILED` | Check the configured endpoint and model; run `folio model detect --human` and configure a reachable model slot. |
+| `RESOURCE_GUARD_BLOCKED` | Free disk space or reduce the oMLX cache before local multimodal work. |
 | `MISSING_SEGMENT` / `BROKEN_LINK` / `OVER_COMPRESSED` / `UNTRANSLATED_DIGEST` | Fix the flagged sections using `repair_hints` in `validation.json` or `translation_validation.json`. Rerun `validate-digest` or `validate-translation` for the corresponding manuscript. |
 | `QUOTE_NOT_FOUND` | Check `repair_hints.closest_lines` for exact source wording; revise or drop unsupported claims. |
 | `STALE_BASELINE` / `SEAL_MISMATCH` | Re-run `prepare` on the latest baseline, re-seal, and approve the new revision. |
