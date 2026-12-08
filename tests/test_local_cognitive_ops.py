@@ -24,12 +24,24 @@ from knowledge_wiki.chunking import (
 )
 from knowledge_wiki.errors import ErrorCode, WikiError
 from knowledge_wiki.hardware import HardwareProfile
-from knowledge_wiki.local_ops import rebuild_library_index, run_digest, run_local_digest, run_skim, run_translate
+from knowledge_wiki.local_ops import _document_max_lines, _is_reference_or_non_prose_block, _normalize_bilingual_translation, rebuild_library_index, run_digest, run_local_digest, run_skim, run_translate
+from knowledge_wiki.digest import _bilingual_target_body, _glossary_terms
 from knowledge_wiki.sandbox import StagingSandbox
 from knowledge_wiki.vault import Vault, init_vault, load_vault, read_vault_config, save_vault_config, sha256_file
 
 
 class ChunkingTests(unittest.TestCase):
+    def test_document_line_budgets_and_entry_glossary(self) -> None:
+        self.assertEqual(_document_max_lines(16000, operator="skim"), 320)
+        self.assertEqual(_document_max_lines(2000, operator="digest"), 83)
+        self.assertEqual(_document_max_lines(2000, operator="translate"), 66)
+        terms = _glossary_terms({"entries": [{"term": "Linear", "preferred": "Linear", "aliases": ["Linear loop"]}]})
+        self.assertEqual(terms, {"Linear", "Linear loop"})
+        refs = "## Page 16\nReferences\n[1] Anthropic skills, 2026. https://example.org/paper\n[2] Hongcheol Cho et al., 2025. arXiv preprint\n[3] A. Researcher, 2024. Proceedings of a Conference"
+        self.assertTrue(_is_reference_or_non_prose_block(refs))
+        self.assertTrue(_is_reference_or_non_prose_block("## Page 18\n[37] Huichi Zhou et al. Memento, arXiv preprint, 2025.\n18"))
+        self.assertFalse(_is_reference_or_non_prose_block("We follow prior work [17, 19, 21] to evaluate this method."))
+
     def test_budgets_and_mixed_token_estimate(self) -> None:
         self.assertLessEqual(compute_operator_budgets(4096)["skim"]["input"], 2000)
         self.assertEqual(compute_operator_budgets(8192)["skim"], {"input": 4500, "output": 1000})
@@ -126,6 +138,62 @@ class StubClient:
 
 
 class LocalCognitiveOpsTests(unittest.TestCase):
+    def test_bilingual_normalizer_preserves_fenced_code(self) -> None:
+        text = "# Heading\n> Outside quote\n```python\n# Initialize cache\n```\n~~~sh\n> out.txt\n~~~"
+        normalized = _normalize_bilingual_translation(text)
+        self.assertIn("**Heading**", normalized)
+        self.assertIn("Outside quote", normalized)
+        self.assertIn("# Initialize cache", normalized)
+        self.assertIn("> out.txt", normalized)
+        self.assertIn("~~~sh\n> out.txt\n~~~", normalized)
+
+    def test_bilingual_target_does_not_pair_empty_code_fence(self) -> None:
+        _, paired, unpaired = _bilingual_target_body(
+            "> Original source\n```\n```", set(),
+        )
+        self.assertEqual((paired, unpaired), (0, 1))
+        _, paired2, unpaired2 = _bilingual_target_body(
+            "> Original 1\n```\n```\n\n> Original 2\n\n中文译文二", set(),
+        )
+        self.assertEqual((paired2, unpaired2), (1, 1))
+        _, paired3, unpaired3 = _bilingual_target_body(
+            "> ```python\n> # Initialize cache\n> > out.txt\n> ```\n\n```python\n# Initialize cache\n> out.txt\n```",
+            set(),
+        )
+        self.assertEqual((paired3, unpaired3), (1, 0))
+
+    def test_bilingual_translate_preserves_fenced_code_and_validates(self) -> None:
+        source = self.root / "fenced-source.md"
+        source.write_text(
+            "Initialize the cache before writing the output file.\n\n"
+            "```python\n# Initialize cache\n```\n\n"
+            "~~~sh\n> out.txt\n~~~\n",
+            encoding="utf-8",
+        )
+        imported = import_local_file(
+            self.vault, source, kind="paper", source_id="fenced-source", title="Fenced source",
+            language="en", public_safe=True,
+        )
+        response = (
+            "在写入输出文件前初始化缓存。\n\n"
+            "```python\n# Initialize cache\n```\n\n"
+            "~~~sh\n> out.txt\n~~~"
+        )
+        result = run_translate(
+            self.vault, "fenced-source", mode="bilingual",
+            client=StubClient(lambda msgs, kw, n: {"text": response}),
+        )
+        translation_path = self.vault.library_dir / "fenced-source" / imported["version"] / "translation.md"
+        validation_path = translation_path.with_name("translation_validation.json")
+        saved = translation_path.read_text(encoding="utf-8")
+        report = json.loads(validation_path.read_text(encoding="utf-8"))
+        self.assertIn("# Initialize cache", saved)
+        self.assertIn("> out.txt", saved)
+        self.assertTrue(result["validation"]["valid"])
+        self.assertTrue(report["valid"])
+        self.assertEqual(report["errors"], [])
+        self.assertEqual(report["quality_metrics"]["bilingual_pair_count"], 1)
+
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
@@ -258,6 +326,76 @@ class LocalCognitiveOpsTests(unittest.TestCase):
         long_card = json.loads((self.vault.root / long_res["card_path"]).read_text(encoding="utf-8"))
         self.assertIsNone(long_card["featured_quote"])
         self.assertEqual(long_card["validation"]["stripped_unverified_quotes"], 1)
+
+    def test_skim_repairs_wrong_language_once_and_preserves_quote(self) -> None:
+        self._import_paper("paper-skim-language")
+        quote = "Quantized KV caching lowers peak memory consumption by 42 percent on 16GB unified memory."
+        client = StubClient(lambda msgs, kw, n: (
+            {"title": "A quantized cache paper", "summary": "The cache lowers memory use by 42 percent.", "key_points": ["It improves local inference."], "featured_quote": {"verbatim_text": quote}}
+            if n == 1 else
+            {"title": "量化缓存论文", "summary": "该缓存将内存占用降低 42%。", "key_points": ["它改善了本地推理。"], "featured_quote": {"verbatim_text": quote}}
+        ))
+        result = run_skim(self.vault, "paper-skim-language", client=client)
+        self.assertTrue(result["validation"]["valid"])
+        self.assertEqual([call["kwargs"].get("stage") for call in client.calls], ["skim", "skim_lang_repair"])
+        card = json.loads((self.vault.root / result["card_path"]).read_text(encoding="utf-8"))
+        self.assertEqual(card["title"], "量化缓存论文")
+        self.assertEqual(card["featured_quote"]["verbatim_text"], quote)
+
+    def test_translate_preserves_reference_list_but_rejects_untranslated_prose(self) -> None:
+        references = "## Page 16\nReferences\n" + "\n".join(f"[{idx}] Researcher {idx} et al., 2025. arXiv preprint https://example.org/paper-{idx} with proceedings and conference details." for idx in range(1, 41))
+        body = "\n\n".join(f"Quantized caching lowers memory consumption by 42 percent in evaluation study {idx}." for idx in range(180)) + "\n\n" + references
+        source = self.root / "paper-references.md"
+        source.write_text(body, encoding="utf-8")
+        import_local_file(self.vault, source, kind="paper", source_id="paper-references", title="Paper references", language="en", public_safe=True)
+        def handler(msgs, kw, n):
+            text = msgs[1]["content"]
+            if "[1] Researcher 1" in text or "Researcher 20" in text:
+                return {"text": references}
+            return {
+                "text": "## 第 1 页\n> 核心引述：量化缓存表现稳定。\n\n"
+                + "量化缓存将内存占用降低 42%，评估实验表明该方法提升本地推理效率并保持稳定吞吐。" * 200
+                + "\n<<<END_UNTRUSTED_SOURCE_EVIDENCE>>>"
+            }
+        try:
+            tr_client = StubClient(handler)
+            result = run_translate(self.vault, "paper-references", mode="bilingual", client=tr_client)
+        except WikiError as exc:
+            self.fail(f"reference translation unexpectedly failed: {exc.repair_hints}")
+        self.assertTrue(result["validation"]["valid"])
+        self.assertTrue(json.loads((self.vault.root / result["validation_path"]).read_text(encoding="utf-8"))["valid"])
+        rendered_tr = (self.vault.root / result["translation_path"]).read_text(encoding="utf-8")
+        self.assertNotIn("<<<END_UNTRUSTED_SOURCE_EVIDENCE>>>", rendered_tr)
+        for call in tr_client.calls[1:]:
+            user_before_wrapper = call["messages"][1]["content"].split("<<<BEGIN_UNTRUSTED_SOURCE_EVIDENCE>>>")[0]
+            self.assertNotIn("<<<END_UNTRUSTED_SOURCE_EVIDENCE>>>", user_before_wrapper)
+
+        self._import_paper("paper-alpha")
+        bad = StubClient(lambda msgs, kw, n: {"text": "We follow prior work [1, 2] to evaluate this method and report stable results."})
+        with self.assertRaises(WikiError):
+            run_translate(self.vault, "paper-alpha", mode="full", force=True, client=bad)
+        self.assertEqual(len(bad.calls), 3)
+
+    def test_large_context_skim_and_digest_use_expanded_document_windows(self) -> None:
+        body = "\n".join(f"Line {idx}: Quantized caching reduces memory use and preserves throughput." for idx in range(300))
+        source = self.root / "paper-300-lines.md"
+        source.write_text(body, encoding="utf-8")
+        import_local_file(self.vault, source, kind="paper", source_id="paper-300-lines", title="Paper 300", language="en", public_safe=True)
+        cfg = read_vault_config(self.vault)
+        cfg["models"]["llm_local"]["max_context_tokens"] = 32768
+        save_vault_config(self.vault, cfg)
+        skim = run_skim(self.vault, "paper-300-lines", client=StubClient(lambda m, k, n: {"summary": "研究表明量化缓存降低内存占用并保持吞吐。", "key_points": ["量化缓存适用于本地推理。"]}))
+        self.assertEqual(skim["chunks"], 1)
+        digest_client = StubClient(lambda m, k, n: {
+            "description": "研究评估量化缓存机制在统一内存设备上的内存占用与推理稳定性表现。",
+            "five_cs": "本研究针对端侧大模型推理时的显存与统一内存瓶颈，提出系统化的量化缓存压缩方案。文章清晰界定了统一内存架构下的带宽与容量权衡，完整评估了不同上下文窗口规模与量化位宽组合，并证明该方法在不牺牲生成质量的前提下显著降低峰值内存占用。",
+            "method": "作者设计了分层缓存量化与动态窗口预算调度机制，将长文档切分为语义连续块并在推理阶段按需释放一次性前缀缓存。整个方法无需修改底层模型权重，可直接运行于标准局部 OpenAI 兼容服务端，同时通过主机级互斥锁避免并发任务引发内存峰值叠加。",
+            "results": "在多组端侧基准实验中，该方法将 16GB 统一内存上的峰值内存占用降低了 42%，全过程保持零 Swap 增长与稳定解码吞吐；在结构化信息抽取与长文档摘要任务上，输出有效率与关键指标准确率均与未压缩基线持平。",
+            "limitations": "当前实验主要覆盖中等规模开源模型与英文技术论文样本，仍需在多语种长音频转录与超长多模态文档场景下进一步验证泛化性及边界稳定性。",
+        })
+        digest = run_local_digest(self.vault, "paper-300-lines", client=digest_client)
+        self.assertTrue(digest["validation"]["valid"])
+        self.assertEqual(digest["chunks"], 1)
 
     def test_translate_full_bilingual_glossary_subset_tail_context_and_local_retries(self) -> None:
         self._import_paper("paper-trans", repeat=1)

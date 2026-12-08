@@ -89,29 +89,36 @@ def build_asr_glossary_prompt(vault: Any, *, max_chars: int = 600) -> str | None
         glossary = read_glossary(vault) if hasattr(vault, "state_dir") else {}
     except (OSError, ValueError, AttributeError, TypeError):
         return None
-    values = glossary.get("terms", glossary)
     terms: list[str] = []
     def add(value: Any) -> None:
         if isinstance(value, str):
             item = value.strip()
             if item and item not in terms: terms.append(item)
-    if isinstance(values, dict):
-        for term, preferred in values.items():
-            add(term)
-            if isinstance(preferred, dict):
-                add(preferred.get("preferred"))
-                aliases = preferred.get("aliases", [])
-                if isinstance(aliases, list):
-                    for alias in aliases: add(alias)
-            else: add(preferred)
-    elif isinstance(values, list):
-        for entry in values:
-            if isinstance(entry, dict):
-                add(entry.get("term")); add(entry.get("preferred"))
-                aliases = entry.get("aliases", [])
-                if isinstance(aliases, list):
-                    for alias in aliases: add(alias)
-            else: add(entry)
+    reserved = {"entries", "terms", "whitelist", "do_not_translate", "schema_version", "version", "updated_at", "description", "notes"}
+    def add_entry(entry: Any, key: Any = None) -> None:
+        add(key)
+        if isinstance(entry, str):
+            add(entry)
+        elif isinstance(entry, dict):
+            if key is None:
+                add(entry.get("term"))
+            aliases = entry.get("aliases", [])
+            if isinstance(aliases, list):
+                for alias in aliases: add(alias)
+            add(entry.get("preferred"))
+    has_container = False
+    for container in ("entries", "terms", "whitelist", "do_not_translate"):
+        values = glossary.get(container)
+        if isinstance(values, list):
+            has_container = True
+            for entry in values: add_entry(entry)
+        elif isinstance(values, dict):
+            has_container = True
+            for key, value in values.items(): add_entry(value, key)
+    if not has_container:
+        for key, value in glossary.items():
+            if key not in reserved and isinstance(value, (str, dict)):
+                add_entry(value, key)
     prefix = "Glossary terms: "
     selected = []
     for term in terms:

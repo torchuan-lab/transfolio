@@ -72,6 +72,23 @@ class LocalASRChunkingTests(unittest.TestCase):
         self.assertEqual(payload["task"], "asr")
         self.assertNotIn("title", payload); self.assertNotIn("url", payload); self.assertNotIn("prompt", payload)
 
+    def test_glossary_prompt_supports_entries_and_filters_metadata(self):
+        path = self.vault.state_dir / "glossary.json"
+        path.write_text(json.dumps({"entries": [{"term": "Linear", "preferred": "Linear", "aliases": ["Linear loop"]}, {"term": "Datadog", "preferred": "Datadog"}], "custom_meta": "ignore-me"}))
+        prompt = build_asr_glossary_prompt(self.vault)
+        self.assertIn("Linear", prompt)
+        self.assertIn("Linear loop", prompt)
+        self.assertIn("Datadog", prompt)
+        self.assertNotIn("entries", prompt)
+        self.assertNotIn("custom_meta", prompt)
+        self.assertNotIn("ignore-me", prompt)
+        path.write_text(json.dumps({"whitelist": ["Canonical"], "terms": {"KV cache": {"preferred": "KV cache", "aliases": ["KV-cache"]}}, "schema_version": 2, "updated_at": "today"}))
+        prompt = build_asr_glossary_prompt(self.vault)
+        self.assertIn("Canonical", prompt)
+        self.assertIn("KV cache", prompt)
+        self.assertNotIn("schema_version", prompt)
+        self.assertNotIn("updated_at", prompt)
+
     def test_chunked_transcription_offsets_clamps_prompts_and_records_metric(self):
         audio = self.root / "source.wav"; audio.write_bytes(b"audio")
         calls = []

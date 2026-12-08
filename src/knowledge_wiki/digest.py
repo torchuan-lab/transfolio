@@ -494,12 +494,27 @@ def _extract_chronological_blocks(
 
 def _glossary_terms(glossary: dict[str, Any]) -> set[str]:
     terms: set[str] = set()
-    for key in ("whitelist", "do_not_translate", "terms"):
+    for key in ("entries", "whitelist", "do_not_translate", "terms"):
         values = glossary.get(key)
         if isinstance(values, dict):
-            values = [*values, *values.values()]
+            for term, value in values.items():
+                if isinstance(term, str) and term.strip(): terms.add(term.strip())
+                if isinstance(value, str) and value.strip(): terms.add(value.strip())
+                elif isinstance(value, dict):
+                    preferred = value.get("preferred")
+                    if isinstance(preferred, str) and preferred.strip(): terms.add(preferred.strip())
+                    aliases = value.get("aliases", [])
+                    if isinstance(aliases, list): terms.update(a.strip() for a in aliases if isinstance(a, str) and a.strip())
+            continue
         if isinstance(values, list):
-            terms.update(value.strip() for value in values if isinstance(value, str) and value.strip())
+            for value in values:
+                if isinstance(value, str) and value.strip(): terms.add(value.strip())
+                elif isinstance(value, dict):
+                    for field in ("term", "preferred"):
+                        item = value.get(field)
+                        if isinstance(item, str) and item.strip(): terms.add(item.strip())
+                    aliases = value.get("aliases", [])
+                    if isinstance(aliases, list): terms.update(a.strip() for a in aliases if isinstance(a, str) and a.strip())
     return terms
 
 
@@ -1023,7 +1038,38 @@ def _bilingual_target_body(
     previous_target = False
     in_original = False
     has_original = False
+    fence_char: str | None = None
+    fence_len = 0
     for line in body.splitlines():
+        if fence_char is not None:
+            closing = re.match(rf"^ {{0,3}}{re.escape(fence_char)}{{{fence_len},}}[ \t]*$", line)
+            if closing:
+                fence_char = None
+                fence_len = 0
+                if pending and not previous_target:
+                    unpaired += 1
+                    lines.extend(pending)
+                    pending.clear()
+                lines.append(line)
+                continue
+            if line.strip():
+                previous_target = True
+                if pending:
+                    if any(text.strip(" >\t") for text in pending):
+                        paired += 1
+                    else:
+                        unpaired += 1
+                        lines.extend(pending)
+                    pending.clear()
+            lines.append(line)
+            continue
+        if not in_original and not _BLOCKQUOTE_RE.match(line) and not _ORIGINAL_LABEL_RE.fullmatch(line):
+            fence = re.match(r"^ {0,3}(`{3,})[^`]*$", line) or re.match(r"^ {0,3}(~{3,}).*$", line)
+            if fence:
+                fence_char = fence[1][0]
+                fence_len = len(fence[1])
+                lines.append(line)
+                continue
         translated = _TRANSLATED_LABEL_RE.fullmatch(line)
         boundary = (not translated and (_HEADING_RE.match(line) or _SEG_SUBBLOCK_START_RE.match(line)
                                         or _MEDIA_ANCHOR_RE.match(line)
