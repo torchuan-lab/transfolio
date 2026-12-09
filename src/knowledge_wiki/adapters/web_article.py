@@ -19,6 +19,11 @@ from .pdf import STDLIB_PDF_WARNING, extract_pdf_bytes, render_pdf_evidence_md
 
 _HTML_HINT_RE = re.compile(r"<(?:!doctype|html|head|body|article|main|div|p)\b", re.IGNORECASE)
 _PUBLICATION_CLASSES = {"article-date", "module_date-text", "publication-date", "publish-date", "published-date"}
+_X_HOSTS = {"x.com", "twitter.com", "mobile.twitter.com"}
+_X_STATUS_PATH = re.compile(r"/[A-Za-z0-9_]{1,15}/status/([0-9]+)/?")
+_X_CANONICAL_STATUS = re.compile(
+    r"https://(?:www\.)?(?:x\.com|(?:mobile\.)?twitter\.com)(/[A-Za-z0-9_]{1,15}/status/([0-9]+))/?"
+)
 
 
 def _slugify(value: str, *, max_len: int = 24) -> str:
@@ -54,7 +59,7 @@ class _WebArticleHtmlParser(HTMLParser):
     _HEADING_MAP = {"h1": "##", "h2": "##", "h3": "###", "h4": "####", "h5": "####", "h6": "####"}
     _BLOCK_TAGS = {"p", "li", "blockquote", "pre", "figcaption"}
 
-    def __init__(self) -> None:
+    def __init__(self, *, x_status: bool = False) -> None:
         super().__init__(convert_charrefs=True)
         self.meta: dict[str, str] = {}
         self.language = ""
@@ -72,6 +77,15 @@ class _WebArticleHtmlParser(HTMLParser):
         self.article_blocks: list[str] = []
         self.main_blocks: list[str] = []
         self.body_blocks: list[str] = []
+        self._x_status = x_status
+        self._x_body_depth = 0
+        self._x_body_seen = False
+        self._x_text_depth = 0
+        self._x_title = False
+        self.x_title = ""
+        self._x_title_article_depth: int | None = None
+        self.x_language = ""
+        self.x_body_blocks: list[str] = []
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         t = tag.lower()
@@ -113,6 +127,31 @@ class _WebArticleHtmlParser(HTMLParser):
             return
         if self._skip_depth > 0:
             return
+        if t == "div":
+            if self._x_body_depth:
+                self._x_body_depth += 1
+            elif (
+                self.x_title
+                and self._x_title_article_depth is not None
+                and (
+                    (self._x_title_article_depth > 0 and self._article_depth >= self._x_title_article_depth)
+                    or (self._x_title_article_depth == 0 and self._article_depth == 0)
+                )
+                and not self._x_body_seen
+                and amap.get("data-article-part") == "body"
+            ):
+                self._x_body_depth = 1
+                self._x_body_seen = True
+                self.x_language = amap.get("lang", "")
+            if self._x_text_depth:
+                self._x_text_depth += 1
+            elif self._x_body_depth and "data-article-body-html" in amap:
+                self._flush()
+                self._active_tag = None
+                self._x_text_depth = 1
+                self.x_language = self.x_language or amap.get("lang", "")
+        if t == "br" and self._x_text_depth and self._active_tag:
+            self._buf.append("\n")
         if t == "article":
             self._article_depth += 1
         elif t == "main":
@@ -120,6 +159,7 @@ class _WebArticleHtmlParser(HTMLParser):
         if t in self._HEADING_MAP or t in self._BLOCK_TAGS:
             self._flush()
             self._active_tag = t
+            self._x_title = self._x_status and t == "h1" and amap.get("data-article-part") == "title"
 
     def handle_endtag(self, tag: str) -> None:
         t = tag.lower()
@@ -143,8 +183,18 @@ class _WebArticleHtmlParser(HTMLParser):
         if t == self._active_tag:
             self._flush()
             self._active_tag = None
+            self._x_title = False
+        if t == "div" and self._x_body_depth:
+            self._x_body_depth -= 1
+            if self._x_text_depth:
+                self._x_text_depth -= 1
         if t == "article":
             self._article_depth = max(0, self._article_depth - 1)
+            if (
+                self._x_title_article_depth is not None
+                and self._article_depth < self._x_title_article_depth
+            ):
+                self._x_title_article_depth = None
         elif t == "main":
             self._main_depth = max(0, self._main_depth - 1)
 
@@ -162,7 +212,9 @@ class _WebArticleHtmlParser(HTMLParser):
         if not self._active_tag or not self._buf:
             self._buf.clear()
             return
-        raw = html.unescape("".join(self._buf))
+        raw = "".join(self._buf)
+        if not self._x_text_depth and not self._x_title:
+            raw = html.unescape(raw)
         self._buf.clear()
         if self._active_tag == "pre":
             code = raw.strip("\n")
@@ -173,6 +225,9 @@ class _WebArticleHtmlParser(HTMLParser):
             text = " ".join(raw.split()).strip()
             if not text:
                 return
+            if self._x_title and not self.x_title:
+                self.x_title = text
+                self._x_title_article_depth = self._article_depth
             if self._active_tag in self._HEADING_MAP:
                 rendered = f"{self._HEADING_MAP[self._active_tag]} {text}"
             elif self._active_tag == "li":
@@ -183,6 +238,8 @@ class _WebArticleHtmlParser(HTMLParser):
                 rendered = text
 
         self.body_blocks.append(rendered)
+        if self._x_text_depth:
+            self.x_body_blocks.append(rendered)
         if self._main_depth > 0:
             self.main_blocks.append(rendered)
         if self._article_depth > 0:
@@ -191,8 +248,12 @@ class _WebArticleHtmlParser(HTMLParser):
 
 def extract_web_article_html(raw_html: str, *, fallback_url: str, use_managed_libs: bool = True) -> dict[str, Any]:
     """Extract clean title, metadata, and Markdown body from HTML (trafilatura with stdlib fallback)."""
+    parsed = urlparse(fallback_url)
+    host = (parsed.hostname or "").removeprefix("www.")
+    x_status = _X_STATUS_PATH.fullmatch(parsed.path) if host in _X_HOSTS else None
+
     # Always parse lightweight HTML metadata via stdlib so canonical/og:title are reliable.
-    parser = _WebArticleHtmlParser()
+    parser = _WebArticleHtmlParser(x_status=x_status is not None)
     parser.feed(raw_html)
     parser._flush()
 
@@ -230,6 +291,28 @@ def extract_web_article_html(raw_html: str, *, fallback_url: str, use_managed_li
         }.items()
         if field in parser.meta
     }
+
+    if x_status:
+        og_url = parser.meta.get("og:url", "")
+        canonical_status = _X_CANONICAL_STATUS.fullmatch(og_url)
+        status_matches = not og_url or (canonical_status is not None and canonical_status[2] == x_status[1])
+        og_title = " ".join(parser.meta.get("og:title", "").split())
+        author_name, on_x, status_title = og_title.partition(" on X: ")
+        article_title = status_title.removesuffix(" / X") if on_x else og_title
+        article_matches = parser.x_title and article_title in ("", parser.x_title, f'"{parser.x_title}"')
+        return {
+            "title": parser.x_title or title,
+            "author": author_name if on_x else author,
+            "published": published,
+            "description": description,
+            "canonical_url": "https://x.com" + (
+                canonical_status[1] if canonical_status and status_matches else parsed.path.rstrip("/")
+            ),
+            "language": parser.x_language,
+            "body_md": "\n\n".join(parser.x_body_blocks) if article_matches and status_matches else "",
+            "extractor": "x-article-html",
+            **source_metadata,
+        }
 
     if use_managed_libs:
         try:
@@ -301,7 +384,7 @@ def _article_repair_hints(url: str, source_id: str, exc: BaseException | None = 
     if host == "mp.weixin.qq.com":
         category = "platform_anti_crawl"
         action = "Open the WeChat article in WeChat, then save the visible article as Markdown and import it."
-    elif host in {"x.com", "twitter.com", "mobile.twitter.com"}:
+    elif host in _X_HOSTS:
         category = "platform_anti_crawl"
         action = "Open the X/Twitter post or thread and save the visible text as Markdown, then import it."
     elif host == "b23.tv" or host == "bilibili.com" or host.endswith(".bilibili.com"):
@@ -434,7 +517,7 @@ class WebArticleAdapter:
         body_md = str(extracted.get("body_md") or "").strip()
         hints = _article_repair_hints(cleaned_url, source_id)
         # Generic browser shells from unsupported platforms can look like long text pages.
-        browser_shell = hints["failure_category"] == "platform_anti_crawl"
+        browser_shell = hints["failure_category"] == "platform_anti_crawl" and extracted["extractor"] != "x-article-html"
         if host == "mp.weixin.qq.com" and re.search(r'\bid=["\']js_content["\']', raw_text):
             browser_shell = False
         if len(body_md) < 40 or browser_shell:

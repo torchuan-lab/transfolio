@@ -9,6 +9,7 @@ import unittest
 from pathlib import Path
 
 from knowledge_wiki.adapters.pdf import extract_pdf_document
+from knowledge_wiki.adapters.web_article import web_article_source_id
 from knowledge_wiki.adapters.youtube import (
     _pick_ytdlp_subtitles,
     extract_youtube_video_id,
@@ -311,6 +312,102 @@ class TestExtendedAdapters(unittest.TestCase):
         with self.assertRaises(WikiError) as ctx:
             capture_url(self.vault, "https://paywall.example.org/secret", fetcher=lambda _u, _t: b"<html><body><p>Sign in</p></body></html>")
         self.assertEqual(ctx.exception.error_code, ErrorCode.FETCH_FAILED)
+
+    def test_x_status_captures_rendered_article(self) -> None:
+        canonical = "https://x.com/0xResearch/status/12345"
+        article_html = b"""<!doctype html><html lang="en"><head>
+<meta property="og:url" content="https://x.com/0xResearch/status/12345">
+<meta property="og:title" content="Research Team on X: &quot;Local AI at Work&quot; / X">
+<meta property="article:published_time" content="2026-12-06T15:39:46.000Z">
+</head><body>
+<article>
+  <h1 data-article-part="title">Local AI at Work</h1>
+  <div data-article-part="byline">7 min read</div>
+  <div data-article-part="body">
+    <div data-article-body-html="" lang="en-US">
+      <p>Measure the <em>actual outcome</em>, including each test case's cost and quality.</p>
+      <div><h3>Evaluation</h3><blockquote>Keep the benchmark independent.</blockquote></div>
+      <ul><li>Capture the relevant traces.</li><li>Rerun the same tests.</li></ul>
+    </div>
+    <figure><video></video><figcaption>Video interface text.</figcaption></figure>
+    <div data-article-body-html="">
+      <p>Verify the evidence<br>before publishing.</p>
+    </div>
+    <p>End of article controls.</p>
+  </div>
+</article>
+<article>
+  <h1 data-article-part="title">Unrelated reply headline</h1>
+  <div data-article-part="body">
+    <div data-article-body-html=""><p>Unrelated reply body.</p></div>
+  </div>
+</article>
+</body></html>"""
+        for url in (
+            f"{canonical}?s=46",
+            "https://x.com/i/status/12345",
+            "https://mobile.twitter.com/0xResearch/status/12345",
+        ):
+            with self.subTest(url=url):
+                urls_fetched = []
+
+                def fetch(raw_url, timeout, urls_fetched=urls_fetched, article_html=article_html):
+                    urls_fetched.append(raw_url)
+                    return article_html
+
+                result = capture_url(self.vault, url, fetcher=fetch)
+                metadata = json.loads((self.vault_dir / result["metadata_path"]).read_text())
+                evidence = (self.vault_dir / result["evidence_path"]).read_text()
+                self.assertEqual(urls_fetched, [url])
+                self.assertEqual(result["kind"], "article")
+                self.assertEqual(result["source_id"], web_article_source_id(url))
+                self.assertEqual(result["title"], "Local AI at Work")
+                self.assertEqual(result["source_language"], "en-US")
+                self.assertEqual(metadata["canonical_url"], canonical)
+                self.assertEqual(metadata["original_url"], url)
+                self.assertEqual(metadata["details"]["author"], "Research Team")
+                self.assertEqual(metadata["details"]["published"], "2026-12-06T15:39:46")
+                self.assertIn("Measure the actual outcome", evidence)
+                self.assertIn("### Evaluation", evidence)
+                self.assertIn("> Keep the benchmark independent.", evidence)
+                self.assertIn("- Capture the relevant traces.\n\n- Rerun the same tests.", evidence)
+                self.assertIn("Verify the evidence before publishing.", evidence)
+                self.assertNotIn("Video interface text.", evidence)
+                self.assertNotIn("End of article controls.", evidence)
+                self.assertNotIn("Unrelated reply", evidence)
+                self.assertNotIn("7 min read", evidence)
+
+    def test_x_status_does_not_capture_article_preview_or_wrong_post(self) -> None:
+        url = "https://x.com/Research/status/43210"
+        headline = b'<h1 data-article-part="title">Local AI at Work</h1>'
+        body = (
+            b'<div data-article-part="body"><div data-article-body-html="">'
+            b'<p>This complete article belongs to a different post.</p></div></div>'
+        )
+        matching_title = b'<meta property="og:title" content="Research on X: Local AI at Work / X">'
+        for candidate in (
+            matching_title + headline + b'<p>This long preview is only the introduction to a complete article.</p>'
+            + b'<script>const html = \'' + body + b'\';</script>',
+            matching_title + b'<meta property="og:url" content="https://x.com/Research/status/3210">'
+            + headline + body,
+            b'<meta property="og:title" content="Research (@Research) on X">' + headline + body,
+            b'<meta property="og:title" content="Local AI at Work (@Research) on X">' + headline + body,
+            matching_title + b'<article>' + headline
+            + b'<p>This long preview is only the introduction to a complete article.</p></article>'
+            + b'<article>' + body + b'</article>',
+        ):
+            with self.subTest(candidate=candidate):
+                article_html = b"<!doctype html><html>" + candidate + b"</html>"
+                with self.assertRaises(WikiError) as ctx:
+                    capture_url(
+                        self.vault,
+                        url,
+                        fetcher=lambda *_, article_html=article_html: article_html,
+                    )
+                self.assertEqual(ctx.exception.error_code, ErrorCode.FETCH_FAILED)
+                self.assertEqual(ctx.exception.stage, "extract_article")
+                self.assertEqual(ctx.exception.repair_hints["failure_category"], "platform_anti_crawl")
+                self.assertIn("--source-id", ctx.exception.repair_hints["fallback_command"])
 
     def test_local_pdf_capture_and_import_plus_stdlib_fallback(self) -> None:
         pdf_path = self.root / "local-distillation-paper.pdf"
