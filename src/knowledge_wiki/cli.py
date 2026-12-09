@@ -874,6 +874,10 @@ def build_parser() -> argparse.ArgumentParser:
         if name == "translate": op.add_argument("--mode", choices=["full", "bilingual"], default="full")
         if name == "digest": op.add_argument("--depth", choices=["deep", "skim"], default="deep"); op.add_argument("--command-template")
 
+    triage = sub.add_parser("triage", help="Score one or more sources for your interests.")
+    _add_human_option(triage); triage.add_argument("--vault", default=argparse.SUPPRESS)
+    triage.add_argument("source_ids", nargs="+"); triage.add_argument("--version"); triage.add_argument("--force", action="store_true")
+
     return parser
 
 
@@ -946,6 +950,14 @@ def main(argv: list[str] | None = None) -> int:
             elif cmd == "translate": data = run_translate(vault, args.source_id, version=args.version, mode=args.mode, local=args.local, backend=args.backend, force=args.force)
             else: data = run_digest(vault, args.source_id, version=args.version, depth=args.depth, local=args.local, backend=args.backend, force=args.force, command_template=args.command_template)
             _emit_result(cmd, data, human=human, vault_path=vault.root); return 0
+
+        if cmd == "triage":
+            from .triage import run_triage, run_triage_batch
+            if len(args.source_ids) > 1 and args.version:
+                raise WikiError(ErrorCode.INVALID_INPUT, "--version can only be used with one source.")
+            vault = load_vault(_resolve_vault_arg(getattr(args, "vault", None)))
+            data = run_triage(vault, args.source_ids[0], version=args.version, force=args.force) if len(args.source_ids) == 1 else run_triage_batch(vault, args.source_ids, force=args.force)
+            _emit_result("triage", data, human=human, vault_path=vault.root); return 0
 
         if cmd == "agent":
             extra = list(args.agent_args or [])

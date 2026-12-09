@@ -729,6 +729,17 @@ def render_human_response(
                 f"  privacy_scope: {privacy}\n  path: {data.get('path', '-')}\n"
                 f"  validation.valid: {'yes' if validation.get('valid') else 'no'}\n"
                 f"  chunks: {data.get('chunks', 0)}")
+    if command == "triage":
+        def render_item(item: dict[str, Any]) -> str:
+            scores = item.get("scores", {})
+            local = " [LOCAL-ONLY]" if item.get("privacy_scope") == "local_only" else ""
+            questions = ", ".join(item.get("matched_focus_questions", [])) or "-"
+            return (f"  {item.get('source_id', '-')}  score {item.get('overall_score', '-')}/5  "
+                    f"R/N/U {scores.get('relevance', '-')}/{scores.get('novelty', '-')}/{scores.get('rigor_utility', '-')}  "
+                    f"{item.get('decision', '-')}{local}\n    {item.get('one_liner', '')}\n    focus: {questions}\n    path: {item.get('path', '-')}")
+        if isinstance(data.get("results"), list):
+            return f"{_heading('Triage')}: {data.get('count', 0)} sources\n" + "\n".join(render_item(x) for x in data["results"]) + f"\n  rerank.applied: {bool((data.get('rerank') or {}).get('applied'))}"
+        return f"{_heading('Triage')}\n" + render_item(data)
     if command == "search":
         return _render_search(data)
     if command == "proposals":
