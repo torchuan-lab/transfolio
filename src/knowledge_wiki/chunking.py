@@ -177,14 +177,9 @@ def _transcript_window(result: list[TextWindow], batch: list[dict[str, Any]]) ->
 
 
 def match_glossary_subset(text: str, glossary: dict[str, Any], *, max_terms: int = 30) -> list[dict[str, Any]]:
-    entries: list[Any] = []
-    if isinstance(glossary, dict):
-        raw = glossary.get("terms", [])
-        if isinstance(raw, list):
-            entries.extend(raw)
-        mapped = glossary.get("entries", {})
-        if isinstance(mapped, dict):
-            entries.extend({"term": key, "target": value} for key, value in mapped.items())
+    from .vault import iter_glossary_entries
+
+    entries = iter_glossary_entries(glossary)
     matches: list[tuple[int, dict[str, Any]]] = []
     seen_keys: set[str] = set()
     for item in entries:

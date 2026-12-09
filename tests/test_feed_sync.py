@@ -701,6 +701,34 @@ class TestFeedSync(unittest.TestCase):
                 daily_hint,
             )
 
+    def test_launchctl_calls_are_bounded_and_timeout_safe(self):
+        scheduler = MacOSLaunchdScheduler()
+        spec = ScheduleSpec(self.vault.root, "timeout-test", 3600, None, 1, 1, "auto", "python", "src", self.root / "timeout.log")
+        with patch("knowledge_wiki.feed_scheduler.platform.system", return_value="Darwin"), patch(
+            "knowledge_wiki.feed_scheduler.subprocess.run", side_effect=subprocess.TimeoutExpired("launchctl", 15)
+        ) as run:
+            status = scheduler.install(self.vault, spec, load=True, artifact_dir=self.root / "timeout-artifacts")
+            self.assertIsNone(status["running"])
+            self.assertEqual(len(run.call_args_list), 3)
+            self.assertEqual(
+                [call.args[0][1] for call in run.call_args_list],
+                ["bootout", "bootstrap", "load"],
+            )
+            self.assertTrue(all(call.kwargs["timeout"] == 15 for call in run.call_args_list))
+        with patch("knowledge_wiki.feed_scheduler.platform.system", return_value="Darwin"), patch(
+            "knowledge_wiki.feed_scheduler.subprocess.run", side_effect=subprocess.TimeoutExpired("launchctl", 15)
+        ) as run:
+            self.assertIsNone(scheduler.status(self.vault)["running"])
+            self.assertEqual(run.call_args.kwargs["timeout"], 15)
+        artifact = Path(status["artifact_path"])
+        with patch("knowledge_wiki.feed_scheduler.platform.system", return_value="Darwin"), patch(
+            "knowledge_wiki.feed_scheduler.subprocess.run", side_effect=subprocess.TimeoutExpired("launchctl", 15)
+        ) as run:
+            scheduler.uninstall(self.vault, artifact_dir=self.root / "timeout-artifacts")
+            self.assertEqual(len(run.call_args_list), 2)
+            self.assertTrue(all(call.kwargs["timeout"] == 15 for call in run.call_args_list))
+        self.assertFalse(artifact.exists())
+
     def test_mcp_digest_config_and_schedule_tools(self):
         server = KnowledgeWikiMcpServer(default_vault=self.vault.root)
         read = server.call_tool("wiki_feed_digest_config", {})

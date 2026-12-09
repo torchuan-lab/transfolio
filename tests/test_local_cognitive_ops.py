@@ -38,7 +38,9 @@ from knowledge_wiki.local_ops import (
 from knowledge_wiki.sandbox import StagingSandbox
 from knowledge_wiki.vault import (
     Vault,
+    extract_glossary_terms,
     init_vault,
+    iter_glossary_entries,
     load_vault,
     read_vault_config,
     save_vault_config,
@@ -47,6 +49,35 @@ from knowledge_wiki.vault import (
 
 
 class ChunkingTests(unittest.TestCase):
+    def test_glossary_normalization_is_shared_across_consumers(self) -> None:
+        from knowledge_wiki.asr import build_asr_glossary_prompt
+
+        for glossary in (
+            {"entries": [" A ", {"term": "B", "source": "C", "from": "D", "aliases": ["E"], "preferred": "F", "target": "G"}],
+             "terms": {" H ": " I "}, "whitelist": ["J"], "do_not_translate": {"K": {"preferred": "L"}}},
+            {"Bare": "Target", "Object": {"preferred": "Chosen"}, "description": "metadata"},
+        ):
+            entries = iter_glossary_entries(glossary)
+            terms = extract_glossary_terms(glossary)
+            self.assertEqual(_glossary_terms(glossary), set(terms))
+            self.assertTrue(all(isinstance(entry, dict) for entry in entries))
+            self.assertTrue(terms)
+            class GlossaryVault:
+                state_dir = True
+
+            with patch("knowledge_wiki.vault.read_glossary", return_value=glossary):
+                self.assertEqual(
+                    build_asr_glossary_prompt(GlossaryVault()),
+                    "Glossary terms: " + ", ".join(terms),
+                )
+            candidates = [
+                value for entry in entries
+                for value in (entry.get("term"), entry.get("source"), entry.get("from"), *(entry.get("aliases") if isinstance(entry.get("aliases"), list) else []))
+                if isinstance(value, str) and value.strip()
+            ]
+            matched = match_glossary_subset(" ".join(candidates), glossary)
+            self.assertEqual(len(matched), len(entries))
+
     def test_document_line_budgets_and_entry_glossary(self) -> None:
         self.assertEqual(_document_max_lines(16000, operator="skim"), 320)
         self.assertEqual(_document_max_lines(2000, operator="digest"), 83)

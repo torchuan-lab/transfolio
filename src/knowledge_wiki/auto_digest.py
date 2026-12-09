@@ -22,6 +22,8 @@ from .vault import (
     read_glossary,
     read_link_style,
     read_preferred_language,
+    read_vault_config,
+    save_vault_config,
     sha256_file,
     utc_now_iso,
 )
@@ -74,8 +76,8 @@ def _validate_config(config: dict[str, Any]) -> dict[str, Any]:
 
 def read_auto_digest_config(vault: Vault) -> dict[str, Any]:
     try:
-        raw = json.loads(vault.config_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        raw = read_vault_config(vault)
+    except (WikiError, OSError, ValueError):
         raw = {}
     config = raw.get("auto_digest", {}) if isinstance(raw, dict) else {}
     return {
@@ -97,12 +99,18 @@ def configure_auto_digest(
 ) -> dict[str, Any]:
     with vault.write_lock():
         try:
-            raw = json.loads(vault.config_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+            raw = read_vault_config(vault)
+        except WikiError as exc:
+            if exc.error_code != ErrorCode.VAULT_NOT_INITIALIZED:
+                raise
             raw = {}
         if not isinstance(raw, dict):
             raw = {}
-        current = read_auto_digest_config(vault)
+        config = raw.get("auto_digest", {})
+        current = {
+            **DEFAULT_AUTO_DIGEST_CONFIG,
+            **(config if isinstance(config, dict) else {}),
+        }
         updates = {
             "enabled": enabled,
             "backend": backend,
@@ -117,7 +125,7 @@ def configure_auto_digest(
         )
         validated = _validate_config(current)
         raw["auto_digest"] = validated
-        atomic_write_json(vault.config_path, raw)
+        save_vault_config(vault, raw)
         return validated
 
 

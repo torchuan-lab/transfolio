@@ -20,6 +20,8 @@ from .errors import ErrorCode, WikiError
 from .feed_sync import parse_time_window, read_sync_status
 from .vault import Vault, atomic_write_json
 
+_LAUNCHCTL_TIMEOUT_SECONDS = 15
+
 
 @dataclass(frozen=True)
 class ScheduleSpec:
@@ -177,18 +179,25 @@ class MacOSLaunchdScheduler:
         os.replace(temp, path)
         if load and platform.system() == "Darwin":
             uid = str(os.getuid())
-            subprocess.run(
-                ["launchctl", "bootout", f"gui/{uid}", str(path)],
-                check=False,
-                capture_output=True,
-            )
-            result = subprocess.run(
-                ["launchctl", "bootstrap", f"gui/{uid}", str(path)],
-                capture_output=True,
-                text=True,
-            )
-            if result.returncode:
-                subprocess.run(["launchctl", "load", "-w", str(path)], check=False)
+            try:
+                subprocess.run(
+                    ["launchctl", "bootout", f"gui/{uid}", str(path)],
+                    check=False, capture_output=True, timeout=_LAUNCHCTL_TIMEOUT_SECONDS,
+                )
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+            try:
+                result = subprocess.run(
+                    ["launchctl", "bootstrap", f"gui/{uid}", str(path)],
+                    capture_output=True, text=True, timeout=_LAUNCHCTL_TIMEOUT_SECONDS,
+                )
+            except (OSError, subprocess.TimeoutExpired):
+                result = None
+            if result is None or result.returncode:
+                try:
+                    subprocess.run(["launchctl", "load", "-w", str(path)], check=False, timeout=_LAUNCHCTL_TIMEOUT_SECONDS)
+                except (OSError, subprocess.TimeoutExpired):
+                    pass
         atomic_write_json(
             _metadata_path(vault),
             {
@@ -222,10 +231,11 @@ class MacOSLaunchdScheduler:
                         ["launchctl", "list", self._label(vault)],
                         capture_output=True,
                         text=True,
+                        timeout=_LAUNCHCTL_TIMEOUT_SECONDS,
                     ).returncode
                     == 0
                 )
-            except OSError:
+            except (OSError, subprocess.TimeoutExpired):
                 pass
         return {
             "supported": True,
@@ -243,14 +253,20 @@ class MacOSLaunchdScheduler:
     ):
         path = self._path(vault, artifact_dir)
         if unload and platform.system() == "Darwin" and path.exists():
-            subprocess.run(
-                ["launchctl", "bootout", f"gui/{os.getuid()}", str(path)],
-                capture_output=True,
-                check=False,
-            )
-            subprocess.run(
-                ["launchctl", "unload", str(path)], capture_output=True, check=False
-            )
+            try:
+                subprocess.run(
+                    ["launchctl", "bootout", f"gui/{os.getuid()}", str(path)],
+                    capture_output=True, check=False, timeout=_LAUNCHCTL_TIMEOUT_SECONDS,
+                )
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+            try:
+                subprocess.run(
+                    ["launchctl", "unload", str(path)], capture_output=True, check=False,
+                    timeout=_LAUNCHCTL_TIMEOUT_SECONDS,
+                )
+            except (OSError, subprocess.TimeoutExpired):
+                pass
         if path.exists():
             path.unlink()
         _metadata_path(vault).unlink(missing_ok=True)

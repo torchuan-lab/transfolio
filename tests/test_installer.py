@@ -287,6 +287,41 @@ class TestInstaller(unittest.TestCase):
             self.assertEqual(proc_init.returncode, 0, proc_init.stderr)
             self.assertTrue((work_dir2 / "vault" / ".knowledge-wiki" / "config.json").is_file())
 
+    def test_obsidian_open_timeout_is_reported_as_not_opened(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home = root / "home"
+            vault = root / "vault"
+            env = self._git_env(home)
+            old_env = dict(os.environ)
+            try:
+                os.environ.update(env)
+                init_vault(vault)
+                real_run = subprocess.run
+                observed = []
+
+                def run(*args, **kwargs):
+                    if args[0][0] == "open":
+                        observed.append(kwargs)
+                        raise subprocess.TimeoutExpired(args[0], kwargs["timeout"])
+                    return real_run(*args, **kwargs)
+
+                with mock.patch("knowledge_wiki.installer._detect_obsidian", return_value=True), mock.patch(
+                    "knowledge_wiki.installer.is_vault_registered_in_obsidian", return_value=True
+                ), mock.patch("knowledge_wiki.installer.platform.system", return_value="Darwin"), mock.patch(
+                    "knowledge_wiki.installer.subprocess.run", side_effect=run
+                ):
+                    result = run_interactive_setup(
+                        home_dir=home, cwd=root, bin_dir=home / ".local" / "bin",
+                        vault_path=vault, assume_yes=True, open_obsidian=True, configure_mcp=False,
+                        print_fn=lambda _line: None,
+                    )
+            finally:
+                os.environ.clear()
+                os.environ.update(old_env)
+            self.assertEqual(observed[0]["timeout"], 10)
+            self.assertFalse(result["vault"]["opened_obsidian"])
+
     def test_folio_install_retires_managed_legacy_shims(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()

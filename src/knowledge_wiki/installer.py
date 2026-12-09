@@ -23,6 +23,7 @@ from .asr import DEFAULT_ASR_ENDPOINT, read_vault_asr_config
 from .errors import ErrorCode, WikiError
 from .hardware import probe_hardware, recommend_tier
 from .model_client import inspect_omlx_install, read_omlx_settings_hint
+from .privacy import is_loopback_url
 from .vault import (
     check_git_author,
     init_vault,
@@ -570,7 +571,7 @@ def _inspect_doctor_asr(
         endpoint = str(cfg["endpoint"]).strip()
         parsed = urlparse(endpoint)
         host = (parsed.hostname or "").lower()
-        is_loopback = host in {"127.0.0.1", "localhost", "::1"}
+        is_loopback = is_loopback_url(endpoint)
         port = parsed.port or (443 if parsed.scheme == "https" else 80)
         api_key_env_raw = cfg.get("api_key_env")
         api_key_env = str(api_key_env_raw).strip() if api_key_env_raw else None
@@ -1373,8 +1374,12 @@ def run_interactive_setup(
                 )
                 if want_open:
                     uri = f"obsidian://open?path={quote(str(chosen_vault))}"
-                    subprocess.run(["open", uri], check=False)
-                    opened_obsidian = True
+                    try:
+                        opened_obsidian = subprocess.run(
+                            ["open", uri], check=False, timeout=10
+                        ).returncode == 0
+                    except (OSError, subprocess.TimeoutExpired):
+                        pass
             else:
                 print_fn(f"  {_style('i', '36')} 首次在 Obsidian 打开新 Vault 需要登记一次（避免触发 Vault not found）：")
                 print_fn("    1. 打开 Obsidian → 左下角「切换仓库」→「打开文件夹作为仓库」")

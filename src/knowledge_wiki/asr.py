@@ -10,7 +10,6 @@ import shutil
 import subprocess
 import tempfile
 import time
-import urllib.parse
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Protocol
@@ -19,20 +18,17 @@ from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
 from .errors import ErrorCode, WikiError
+from .privacy import is_loopback_url
 
 TRANSCRIPT_SCHEMA_VERSION = "1.0"
 _DEFAULT_URLOPEN = urlopen
-
-
-def _is_loopback_endpoint(url: str) -> bool:
-    return (urllib.parse.urlsplit(url).hostname or "").lower() in {"127.0.0.1", "localhost", "::1"}
 
 
 def _open_asr_request(req: Request, *, timeout: int):
     from .adapters.base import build_safe_http_opener
 
     return build_safe_http_opener(
-        allow_private=True, bypass_proxy=_is_loopback_endpoint(req.full_url)
+        allow_private=True, bypass_proxy=is_loopback_url(req.full_url)
     ).open(req, timeout=timeout)
 
 
@@ -86,41 +82,12 @@ def plan_pause_chunks(silences: list[float], duration: float, *, target_min: flo
 def build_asr_glossary_prompt(vault: Any, *, max_chars: int = 600) -> str | None:
     if max_chars <= len("Glossary terms: "):
         return None
-    from .vault import read_glossary
+    from .vault import extract_glossary_terms, read_glossary
     try:
         glossary = read_glossary(vault) if hasattr(vault, "state_dir") else {}
     except (OSError, ValueError, AttributeError, TypeError):
         return None
-    terms: list[str] = []
-    def add(value: Any) -> None:
-        if isinstance(value, str):
-            item = value.strip()
-            if item and item not in terms: terms.append(item)
-    reserved = {"entries", "terms", "whitelist", "do_not_translate", "schema_version", "version", "updated_at", "description", "notes"}
-    def add_entry(entry: Any, key: Any = None) -> None:
-        add(key)
-        if isinstance(entry, str):
-            add(entry)
-        elif isinstance(entry, dict):
-            if key is None:
-                add(entry.get("term"))
-            aliases = entry.get("aliases", [])
-            if isinstance(aliases, list):
-                for alias in aliases: add(alias)
-            add(entry.get("preferred"))
-    has_container = False
-    for container in ("entries", "terms", "whitelist", "do_not_translate"):
-        values = glossary.get(container)
-        if isinstance(values, list):
-            has_container = True
-            for entry in values: add_entry(entry)
-        elif isinstance(values, dict):
-            has_container = True
-            for key, value in values.items(): add_entry(value, key)
-    if not has_container:
-        for key, value in glossary.items():
-            if key not in reserved and isinstance(value, (str, dict)):
-                add_entry(value, key)
+    terms = extract_glossary_terms(glossary)
     prefix = "Glossary terms: "
     selected = []
     for term in terms:
@@ -416,12 +383,17 @@ def _normalize_asr_endpoint(endpoint: str) -> str:
 
 def read_vault_asr_config(vault: Any) -> dict[str, Any] | None:
     """Read optional `asr` configuration from the Vault's `.knowledge-wiki/config.json` (read-only)."""
-    cfg_path = getattr(vault, "config_path", None)
-    if not isinstance(cfg_path, Path) or not cfg_path.is_file():
-        return None
+    from .vault import read_vault_config
+
     try:
-        data = json.loads(cfg_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        if hasattr(vault, "checked_path"):
+            data = read_vault_config(vault)
+        else:
+            cfg_path = getattr(vault, "config_path", None)
+            if not isinstance(cfg_path, Path) or not cfg_path.is_file():
+                return None
+            data = json.loads(cfg_path.read_text(encoding="utf-8"))
+    except (WikiError, OSError, ValueError):
         return None
     if not isinstance(data, dict):
         return None
@@ -441,10 +413,10 @@ def read_vault_asr_config(vault: Any) -> dict[str, Any] | None:
 
 def write_vault_asr_config(vault: Any, asr_cfg: dict[str, Any] | None) -> dict[str, Any] | None:
     """Persist or clear the Vault's `asr` configuration atomically under write_lock."""
-    from .vault import atomic_write_json
+    from .vault import read_vault_config, save_vault_config
 
     with vault.write_lock():
-        data = json.loads(vault.config_path.read_text(encoding="utf-8"))
+        data = read_vault_config(vault)
         if asr_cfg is None:
             data.pop("asr", None)
         else:
@@ -452,7 +424,7 @@ def write_vault_asr_config(vault: Any, asr_cfg: dict[str, Any] | None) -> dict[s
         models = data.get("models")
         if isinstance(models, dict) and "asr" in models:
             models.pop("asr", None)
-        atomic_write_json(vault.config_path, data)
+        save_vault_config(vault, data)
     return asr_cfg
 
 
@@ -619,7 +591,7 @@ class OpenAIHttpASRAdapter:
             if self.vault is not None:
                 try:
                     from .vault import record_local_metric
-                    record_local_metric(self.vault, {"task": "asr", "slot": "asr", "provider": self.name, "model": self.model, "duration_ms": round((time.monotonic()-started)*1000), "audio_seconds": effective, "chunks": count, "validation_passed": bool(doc and doc.segments), "retries": self._retries, "is_local": _is_loopback_endpoint(self.endpoint)})
+                    record_local_metric(self.vault, {"task": "asr", "slot": "asr", "provider": self.name, "model": self.model, "duration_ms": round((time.monotonic()-started)*1000), "audio_seconds": effective, "chunks": count, "validation_passed": bool(doc and doc.segments), "retries": self._retries, "is_local": is_loopback_url(self.endpoint)})
                 except Exception:
                     pass
         return doc
@@ -700,7 +672,7 @@ def resolve_asr_adapter(
             auto_start_hook=hook,
             prompt=build_asr_glossary_prompt(vault) if vault is not None else None,
             vault=vault,
-            use_compute_lock=_is_loopback_endpoint(resolved_endpoint) if vault is not None else False,
+            use_compute_lock=is_loopback_url(resolved_endpoint) if vault is not None else False,
         )
 
     if backend in ("qwen3-asr", "qwen-http", "whisper", "openai-compatible"):
@@ -712,7 +684,7 @@ def resolve_asr_adapter(
             api_key_env=resolved_key_env,
             prompt=build_asr_glossary_prompt(vault) if vault is not None else None,
             vault=vault,
-            use_compute_lock=_is_loopback_endpoint(resolved_endpoint) if vault is not None else False,
+            use_compute_lock=is_loopback_url(resolved_endpoint) if vault is not None else False,
         )
 
     raise WikiError(

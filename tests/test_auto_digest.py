@@ -89,6 +89,15 @@ class TestAutoDigest(unittest.TestCase):
             with self.assertRaises(WikiError):
                 configure_auto_digest(self.vault, **kwargs)
 
+    def test_config_rejects_plaintext_secrets_without_changing_file(self):
+        path = self.vault.config_path
+        before = path.read_bytes()
+        for value in ("run sk-1234567890abcdef", "Bearer abc123"):
+            with self.subTest(value=value), self.assertRaises(WikiError) as caught:
+                configure_auto_digest(self.vault, command_template=value)
+            self.assertEqual(caught.exception.error_code, ErrorCode.INVALID_INPUT)
+            self.assertEqual(path.read_bytes(), before)
+
 
     def test_command_backend_explicitly_forwards_only_configured_env_names(self):
         config = configure_auto_digest(

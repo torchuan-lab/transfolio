@@ -561,6 +561,65 @@ def read_glossary(vault: Vault) -> dict[str, Any]:
     return glossary if isinstance(glossary, dict) else {}
 
 
+def iter_glossary_entries(glossary: dict[str, Any]) -> list[dict[str, Any]]:
+    if not isinstance(glossary, dict):
+        return []
+    reserved = {"entries", "terms", "whitelist", "do_not_translate", "schema_version", "version", "updated_at", "description", "notes"}
+    entries: list[dict[str, Any]] = []
+
+    def add_mapping_entry(key: Any, value: Any) -> None:
+        term = key.strip() if isinstance(key, str) else ""
+        if isinstance(value, str):
+            entry = {"term": term}
+            if value.strip():
+                entry["target"] = value.strip()
+            if term:
+                entries.append(entry)
+        elif isinstance(value, dict):
+            entry = dict(value)
+            if term and (not isinstance(entry.get("term"), str) or not entry["term"].strip()):
+                entry["term"] = term
+            entries.append(entry)
+
+    has_container = False
+    for name in ("entries", "terms", "whitelist", "do_not_translate"):
+        values = glossary.get(name)
+        if isinstance(values, list):
+            has_container = True
+            for item in values:
+                if isinstance(item, str):
+                    if item.strip():
+                        entries.append({"term": item.strip()})
+                elif isinstance(item, dict):
+                    entries.append(dict(item))
+        elif isinstance(values, dict):
+            has_container = True
+            for key, value in values.items():
+                add_mapping_entry(key, value)
+    if not has_container:
+        for key, value in glossary.items():
+            if key not in reserved and isinstance(value, (str, dict)):
+                add_mapping_entry(key, value)
+    return entries
+
+
+def extract_glossary_terms(glossary: dict[str, Any]) -> list[str]:
+    terms: list[str] = []
+    seen: set[str] = set()
+    for entry in iter_glossary_entries(glossary):
+        values = [entry.get("term"), entry.get("source"), entry.get("from")]
+        aliases = entry.get("aliases")
+        if isinstance(aliases, list):
+            values.extend(aliases)
+        values.extend((entry.get("preferred"), entry.get("target")))
+        for value in values:
+            if isinstance(value, str) and value.strip() and value.strip() not in seen:
+                term = value.strip()
+                seen.add(term)
+                terms.append(term)
+    return terms
+
+
 def init_vault(
     vault_path: Path,
     *,

@@ -19,7 +19,7 @@ from .hardware import (
     probe_hardware,
     recommend_tier,
 )
-from .privacy import assert_endpoint_allowed
+from .privacy import assert_endpoint_allowed, is_loopback_url
 from .vault import Vault, read_vault_config, save_vault_config
 
 SLOT_ALIASES = {
@@ -32,11 +32,6 @@ SLOT_ALIASES = {
 }
 ENV_VAR_RE = re.compile(r"^[A-Z_][A-Z0-9_]*$")
 SIZE_RE = re.compile(r"^\s*([\d.]+)\s*(TB|T|GB|G|MB|M|KB|K|B)?\s*$", re.IGNORECASE)
-
-
-def is_loopback_url(url: str) -> bool:
-    """Return True when the URL resolves to a local loopback host."""
-    return (urllib.parse.urlsplit(url).hostname or "").lower() in {"127.0.0.1", "localhost", "::1"}
 
 
 def _opener(url: str) -> urllib.request.OpenerDirector:

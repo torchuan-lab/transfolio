@@ -107,6 +107,15 @@ class TestManagedAsr(unittest.TestCase):
                         request = open_request.open.call_args.args[0]
                         self.assertEqual(request.get_header("Authorization"), expected_header)
 
+    def test_asr_config_rejects_plaintext_secrets_without_changing_file(self) -> None:
+        path = self.vault.config_path
+        before = path.read_bytes()
+        for config in ({"api_key": "plain"}, {"endpoint": "http://localhost", "note": "sk-1234567890abcdef"}):
+            with self.subTest(config=config), self.assertRaises(WikiError) as caught:
+                write_vault_asr_config(self.vault, config)
+            self.assertEqual(caught.exception.error_code, ErrorCode.INVALID_INPUT)
+            self.assertEqual(path.read_bytes(), before)
+
     def test_mlx_whisper_bounds_timestamps_to_decoded_audio(self) -> None:
         audio_path = self.root / "clip.m4a"
         samples = range(16010)

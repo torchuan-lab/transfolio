@@ -19,6 +19,7 @@ from .feeds import is_short_clip_duration
 from .vault import (
     Vault,
     atomic_write_json,
+    extract_glossary_terms,
     normalize_language_tag,
     read_glossary,
     read_link_style,
@@ -499,29 +500,7 @@ def _extract_chronological_blocks(
 
 
 def _glossary_terms(glossary: dict[str, Any]) -> set[str]:
-    terms: set[str] = set()
-    for key in ("entries", "whitelist", "do_not_translate", "terms"):
-        values = glossary.get(key)
-        if isinstance(values, dict):
-            for term, value in values.items():
-                if isinstance(term, str) and term.strip(): terms.add(term.strip())
-                if isinstance(value, str) and value.strip(): terms.add(value.strip())
-                elif isinstance(value, dict):
-                    preferred = value.get("preferred")
-                    if isinstance(preferred, str) and preferred.strip(): terms.add(preferred.strip())
-                    aliases = value.get("aliases", [])
-                    if isinstance(aliases, list): terms.update(a.strip() for a in aliases if isinstance(a, str) and a.strip())
-            continue
-        if isinstance(values, list):
-            for value in values:
-                if isinstance(value, str) and value.strip(): terms.add(value.strip())
-                elif isinstance(value, dict):
-                    for field in ("term", "preferred"):
-                        item = value.get(field)
-                        if isinstance(item, str) and item.strip(): terms.add(item.strip())
-                    aliases = value.get("aliases", [])
-                    if isinstance(aliases, list): terms.update(a.strip() for a in aliases if isinstance(a, str) and a.strip())
-    return terms
+    return set(extract_glossary_terms(glossary))
 
 
 def _language_prose(text: str, glossary: dict[str, Any]) -> str:
