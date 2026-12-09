@@ -5,19 +5,35 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  workflow_dispatch:
+    inputs:
+      run_linux:
+        description: Run the Ubuntu matrix
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  group: >-
+    ci-${{ github.workflow }}-${{ github.ref }}-${{
+      github.event_name != 'workflow_dispatch' && 'automatic'
+      || inputs.run_linux && 'manual-linux'
+      || 'manual-macos' }}
   cancel-in-progress: true
 
 jobs:
   pr-policy:
     name: Pull request policy
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
+    if: >-
+      ${{ github.event_name == 'pull_request' && (
+        (github.event.repository.private && github.event.pull_request.head.repo.full_name == github.repository)
+        || (!github.event.repository.private && vars.TRANSFOLIO_CI_PUBLIC_LINUX == 'true')
+      ) }}
+    runs-on: >-
+      ${{ fromJSON(github.event.repository.private
+        && '["self-hosted","macOS","ARM64","transfolio-macos"]' || '["ubuntu-latest"]') }}
     outputs:
       docs-only: ${{ steps.scope.outputs.docs-only }}
     steps:
@@ -28,10 +44,18 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Set up Python
+      - name: Set up Python 3.11 on Linux
+        if: runner.os == 'Linux'
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+
+      - name: Select preinstalled Python 3.11 on macOS
+        if: runner.os == 'macOS'
+        run: |
+          python_dir=$(cd "$RUNNER_TOOL_CACHE/transfolio-python/3.11" && pwd -P)
+          test -x "$python_dir/python3"
+          printf '%s\n' "$python_dir" >> "$GITHUB_PATH"
 
       - name: Check Git metadata and summarize comment changes
         env:
@@ -61,22 +85,31 @@ jobs:
 
   test-and-benchmark:
     needs: pr-policy
-    if: ${{ !cancelled() && (github.event_name == 'push' || needs.pr-policy.outputs.docs-only != 'true') }}
+    if: >-
+      ${{ !cancelled() && (
+        (github.event_name == 'pull_request' && needs.pr-policy.result != 'skipped'
+          && needs.pr-policy.outputs.docs-only != 'true')
+        || (github.event_name == 'push'
+          && (github.event.repository.private || vars.TRANSFOLIO_CI_PUBLIC_LINUX == 'true'))
+        || (github.event_name == 'workflow_dispatch' && (github.event.repository.private || inputs.run_linux))
+      ) }}
     name: ${{ matrix.runner }} · Python ${{ matrix.python-version }}
     runs-on: ${{ matrix.runner == 'ubuntu-latest' && matrix.runner || fromJSON('["self-hosted","macOS","ARM64","transfolio-macos"]') }}
     strategy:
       fail-fast: false
       matrix:
-        runner: [ubuntu-latest, macOS ARM64]
-        python-version: ["3.11", "3.12", "3.13"]
-        exclude: >-
-          ${{ fromJSON(github.event_name == 'push'
-            && '[{"runner":"ubuntu-latest","python-version":"3.11"},{"runner":"ubuntu-latest","python-version":"3.13"}]'
-            || '[]') }}
+        runner: >-
+          ${{ fromJSON((!github.event.repository.private || (github.event_name == 'workflow_dispatch' && inputs.run_linux))
+            && '["ubuntu-latest"]' || '["macOS ARM64"]') }}
+        python-version: >-
+          ${{ fromJSON(github.event_name == 'push' && !github.event.repository.private
+            && '["3.12"]' || '["3.11","3.12","3.13"]') }}
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Set up Python ${{ matrix.python-version }}
         if: runner.os == 'Linux'

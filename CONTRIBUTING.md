@@ -52,12 +52,18 @@ PYTHONPATH=src python3 benchmarks/v1/evaluate.py --mode reference
 
 ### GitHub Actions CI
 
-Pull requests into `main` run **Pull request policy** to check branch and commit metadata and summarize changes to Python comments. The test matrix is skipped when the PR diff is available and all changes are confined to `docs/**`, `README.zh-CN.md`, `CHANGELOG.md`, `CONTRIBUTING.md`, or `SECURITY.md`. Changes to the English `README.md` trigger the full matrix because the release metadata check reads its MCP Registry ownership marker. If CI cannot compare the PR base and head, it also runs the full matrix.
+When CI runs for a pull request into `main`, **Pull request policy** checks branch and commit metadata and summarizes changes to Python comments. The test matrix is skipped when the PR diff is available and all changes are confined to `docs/**`, `README.zh-CN.md`, `CHANGELOG.md`, `CONTRIBUTING.md`, or `SECURITY.md`. Changes to the English `README.md` trigger the full matrix because the release metadata check reads its MCP Registry ownership marker. If CI cannot compare the PR base and head, it also runs the full matrix.
 
-| Event | Ubuntu | Self-hosted macOS ARM64 |
-| --- | --- | --- |
-| Pull request into `main` with the test matrix enabled | Python 3.11, 3.12, 3.13 | Python 3.11, 3.12, 3.13 |
-| Push to `main` | Python 3.12 | Python 3.11, 3.12, 3.13 |
+| Event | Runner and Python versions |
+| --- | --- |
+| Private repository, push to `main` or pull request into `main` from a branch in this repository | Self-hosted macOS ARM64, Python 3.11, 3.12, 3.13 |
+| Manual run with **Run the Ubuntu matrix** selected | GitHub-hosted Ubuntu, Python 3.11, 3.12, 3.13 |
+| Public repository with automatic CI enabled, pull request into `main` | GitHub-hosted Ubuntu, Python 3.11, 3.12, 3.13 |
+| Public repository with automatic CI enabled, push to `main` | GitHub-hosted Ubuntu, Python 3.12 |
+
+Private fork pull requests skip CI. A manual run with **Run the Ubuntu matrix** unchecked runs the macOS test matrix only in a private repository. To request Linux from the command line, run `gh workflow run ci.yml --ref main -f run_linux=true`.
+
+Automatic CI in a public repository requires the repository Actions variable `TRANSFOLIO_CI_PUBLIC_LINUX=true`. Before making the repository public, remove the personal Mac runners from the repository. Workflow conditions alone cannot protect those runners from modified workflow definitions in fork pull requests.
 
 Each test job runs the Benchmark v1 reference gate once through `TestBenchmarkV1` in the unit test suite. Run both local verification commands above before opening a PR. See the [CI workflow](.github/workflows/ci.yml).
 
