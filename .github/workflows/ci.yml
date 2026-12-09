@@ -44,67 +44,76 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Set up Python 3.11 on Linux
-        if: runner.os == 'Linux'
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-
-      - name: Select preinstalled Python 3.11 on macOS
-        if: runner.os == 'macOS'
+      - name: Prepare Docker CI image
         run: |
-          python_dir=$(cd "$RUNNER_TOOL_CACHE/transfolio-python/3.11" && pwd -P)
-          test -x "$python_dir/python3"
-          printf '%s\n' "$python_dir" >> "$GITHUB_PATH"
+          if ! command -v docker >/dev/null 2>&1; then
+            for docker_dir in \
+              /Applications/OrbStack.app/Contents/MacOS/xbin \
+              "$HOME/Applications/OrbStack.app/Contents/MacOS/xbin"; do
+              if [[ -x "$docker_dir/docker" ]]; then
+                printf '%s\n' "$docker_dir" >> "$GITHUB_PATH"
+                export PATH="$docker_dir:$PATH"
+                break
+              fi
+            done
+          fi
+          docker_path=$(command -v docker)
+          docker_dir=$(dirname "$docker_path")
+          docker_config=$(mktemp -d "$RUNNER_TEMP/transfolio-docker-config.XXXXXX")
+          if [[ -x "$docker_dir/docker-buildx" ]]; then
+            printf '{"cliPluginsExtraDirs":["%s"]}\n' "$docker_dir" > "$docker_config/config.json"
+          else
+            printf '{}\n' > "$docker_config/config.json"
+          fi
+          export DOCKER_CONFIG="$docker_config"
+          printf 'DOCKER_CONFIG=%s\n' "$DOCKER_CONFIG" >> "$GITHUB_ENV"
+          if [[ -z "${DOCKER_HOST:-}" && -S "$HOME/.orbstack/run/docker.sock" ]]; then
+            export DOCKER_HOST="unix://$HOME/.orbstack/run/docker.sock"
+          fi
+          if ! docker info >/dev/null 2>&1; then
+            orbctl=""
+            for candidate in \
+              /Applications/OrbStack.app/Contents/MacOS/bin/orbctl \
+              "$HOME/Applications/OrbStack.app/Contents/MacOS/bin/orbctl"; do
+              if [[ -x "$candidate" ]]; then
+                orbctl="$candidate"
+                break
+              fi
+            done
+            if [[ -n "$orbctl" ]]; then
+              "$orbctl" start
+              if [[ -z "${DOCKER_HOST:-}" && -S "$HOME/.orbstack/run/docker.sock" ]]; then
+                export DOCKER_HOST="unix://$HOME/.orbstack/run/docker.sock"
+              fi
+            fi
+          fi
+          if [[ -n "${DOCKER_HOST:-}" ]]; then
+            printf 'DOCKER_HOST=%s\n' "$DOCKER_HOST" >> "$GITHUB_ENV"
+          fi
+          docker info >/dev/null
+          lint_hash=$(cat docker/ci.Dockerfile scripts/requirements-lint.txt | git hash-object --stdin | cut -c1-12)
+          image="transfolio-ci:lint-${lint_hash}"
+          if ! docker image inspect "$image" >/dev/null 2>&1; then
+            docker pull "python:3.11-slim"
+            build_ctx=$(mktemp -d "$RUNNER_TEMP/transfolio-lint-build.XXXXXX")
+            trap 'rm -rf "$build_ctx"' EXIT
+            cp docker/ci.Dockerfile "$build_ctx/ci.Dockerfile"
+            cp scripts/requirements-lint.txt "$build_ctx/requirements-lint.txt"
+            docker build --file "$build_ctx/ci.Dockerfile" --target lint --build-arg PYTHON_VERSION=3.11 --tag "$image" "$build_ctx"
+          fi
+          printf 'CI_DOCKER_IMAGE=%s\n' "$image" >> "$GITHUB_ENV"
 
-      - name: Install lint tools
+      - name: Run lint checks
         run: |
-          lint_dir=$(mktemp -d "$RUNNER_TEMP/transfolio-lint.XXXXXX")
-          python_bin=$(python3 -c '
-          import sys
-          from pathlib import Path
-
-          print(Path(sys.executable).resolve())
-          ')
-          "$python_bin" -m venv "$lint_dir"
-          "$lint_dir/bin/python" -m pip install --disable-pip-version-check --no-cache-dir --timeout 15 --retries 2 \
-            --only-binary=:all: -r scripts/requirements-lint.txt
-
-          # Official actionlint v1.7.12 release assets and their SHA-256 digests.
-          case "$RUNNER_OS/$RUNNER_ARCH" in
-            Linux/X64)
-              asset=384924896
-              digest=8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
-              ;;
-            macOS/ARM64)
-              asset=384924893
-              digest=aba9ced2dee8d27fecca3dc7feb1a7f9a52caefa1eb46f3271ea66b6e0e6953f
-              ;;
-            *)
-              printf 'Unsupported lint runner %s/%s\n' "$RUNNER_OS" "$RUNNER_ARCH" >&2
-              exit 1
-              ;;
-          esac
-          archive="$lint_dir/actionlint.tar.gz"
-          curl --proto '=https' --fail --silent --show-error --location \
-            --connect-timeout 10 --max-time 30 --retry 2 --retry-max-time 90 \
-            --header 'Accept: application/octet-stream' \
-            "https://api.github.com/repos/rhysd/actionlint/releases/assets/$asset?download=1" \
-            --output "$archive"
-          printf '%s  %s\n' "$digest" "$archive" | shasum -a 256 --check
-          tar -xzf "$archive" -C "$lint_dir/bin" actionlint
-          printf '%s\n' "$lint_dir/bin" >> "$GITHUB_PATH"
-
-      - name: Lint Python
-        run: ruff check --no-cache --output-format github .
-
-      - name: Lint Bash installer
-        run: |
+          docker run --rm -i --network=none \
+            --volume "$GITHUB_WORKSPACE:/workspace:ro" \
+            --workdir /workspace \
+            "$CI_DOCKER_IMAGE" bash -euo pipefail <<'EOF'
+          ruff check --no-cache --output-format github .
           bash -n install.sh
           shellcheck install.sh
-
-      - name: Lint GitHub Actions workflows
-        run: actionlint
+          actionlint
+          EOF
 
   pr-policy:
     name: Pull request policy
@@ -126,25 +135,82 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Set up Python 3.11 on Linux
-        if: runner.os == 'Linux'
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-
-      - name: Select preinstalled Python 3.11 on macOS
-        if: runner.os == 'macOS'
+      - name: Prepare Docker CI image
+        env:
+          PYTHON_VERSION: "3.11"
         run: |
-          python_dir=$(cd "$RUNNER_TOOL_CACHE/transfolio-python/3.11" && pwd -P)
-          test -x "$python_dir/python3"
-          printf '%s\n' "$python_dir" >> "$GITHUB_PATH"
+          if ! command -v docker >/dev/null 2>&1; then
+            for docker_dir in \
+              /Applications/OrbStack.app/Contents/MacOS/xbin \
+              "$HOME/Applications/OrbStack.app/Contents/MacOS/xbin"; do
+              if [[ -x "$docker_dir/docker" ]]; then
+                printf '%s\n' "$docker_dir" >> "$GITHUB_PATH"
+                export PATH="$docker_dir:$PATH"
+                break
+              fi
+            done
+          fi
+          docker_path=$(command -v docker)
+          docker_dir=$(dirname "$docker_path")
+          docker_config=$(mktemp -d "$RUNNER_TEMP/transfolio-docker-config.XXXXXX")
+          if [[ -x "$docker_dir/docker-buildx" ]]; then
+            printf '{"cliPluginsExtraDirs":["%s"]}\n' "$docker_dir" > "$docker_config/config.json"
+          else
+            printf '{}\n' > "$docker_config/config.json"
+          fi
+          export DOCKER_CONFIG="$docker_config"
+          printf 'DOCKER_CONFIG=%s\n' "$DOCKER_CONFIG" >> "$GITHUB_ENV"
+          if [[ -z "${DOCKER_HOST:-}" && -S "$HOME/.orbstack/run/docker.sock" ]]; then
+            export DOCKER_HOST="unix://$HOME/.orbstack/run/docker.sock"
+          fi
+          if ! docker info >/dev/null 2>&1; then
+            orbctl=""
+            for candidate in \
+              /Applications/OrbStack.app/Contents/MacOS/bin/orbctl \
+              "$HOME/Applications/OrbStack.app/Contents/MacOS/bin/orbctl"; do
+              if [[ -x "$candidate" ]]; then
+                orbctl="$candidate"
+                break
+              fi
+            done
+            if [[ -n "$orbctl" ]]; then
+              "$orbctl" start
+              if [[ -z "${DOCKER_HOST:-}" && -S "$HOME/.orbstack/run/docker.sock" ]]; then
+                export DOCKER_HOST="unix://$HOME/.orbstack/run/docker.sock"
+              fi
+            fi
+          fi
+          if [[ -n "${DOCKER_HOST:-}" ]]; then
+            printf 'DOCKER_HOST=%s\n' "$DOCKER_HOST" >> "$GITHUB_ENV"
+          fi
+          docker info >/dev/null
+          dockerfile_hash=$(git hash-object docker/ci.Dockerfile | cut -c1-12)
+          image="transfolio-ci:py${PYTHON_VERSION}-${dockerfile_hash}"
+          if ! docker image inspect "$image" >/dev/null 2>&1; then
+            docker pull "python:${PYTHON_VERSION}-slim"
+            docker build --file docker/ci.Dockerfile --target test --build-arg "PYTHON_VERSION=${PYTHON_VERSION}" --tag "$image" docker
+          fi
+          printf 'CI_DOCKER_IMAGE=%s\n' "$image" >> "$GITHUB_ENV"
 
       - name: Check Git metadata and summarize comment changes
         env:
           PR_BASE: ${{ github.event.pull_request.base.sha }}
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
           PR_BRANCH: ${{ github.head_ref }}
-        run: python3 scripts/check_pr_policy.py --base "$PR_BASE" --head "$PR_HEAD" --branch "$PR_BRANCH"
+        run: |
+          summary_dir=$(mktemp -d "$RUNNER_TEMP/transfolio-ci-out.XXXXXX")
+          trap 'rm -rf "$summary_dir"' EXIT
+          chmod 0777 "$summary_dir"
+          docker run --rm --network=none \
+            --volume "$GITHUB_WORKSPACE:/workspace:ro" \
+            --volume "$summary_dir:/tmp/ci-out" \
+            --workdir /workspace \
+            -e GITHUB_STEP_SUMMARY=/tmp/ci-out/step_summary.md \
+            "$CI_DOCKER_IMAGE" \
+            python3 scripts/check_pr_policy.py --base "$PR_BASE" --head "$PR_HEAD" --branch "$PR_BRANCH"
+          if [[ -s "$summary_dir/step_summary.md" ]]; then
+            cat "$summary_dir/step_summary.md" >> "$GITHUB_STEP_SUMMARY"
+          fi
 
       - name: Detect changes that affect the test matrix
         id: scope
@@ -185,7 +251,7 @@ jobs:
             && '["ubuntu-latest"]' || '["macOS ARM64"]') }}
         python-version: >-
           ${{ fromJSON(github.event_name == 'push' && !github.event.repository.private
-            && '["3.12"]' || '["3.11","3.12","3.13"]') }}
+            && '["3.13"]' || '["3.11","3.13"]') }}
 
     steps:
       - name: Checkout repository
@@ -193,41 +259,89 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Set up Python ${{ matrix.python-version }}
-        if: runner.os == 'Linux'
-        uses: actions/setup-python@v5
-        with:
-          python-version: ${{ matrix.python-version }}
-
-      - name: Select preinstalled Python ${{ matrix.python-version }} on macOS
-        if: runner.os == 'macOS'
+      - name: Prepare Docker CI image
         env:
           PYTHON_VERSION: ${{ matrix.python-version }}
         run: |
-          python_dir=$(cd "$RUNNER_TOOL_CACHE/transfolio-python/$PYTHON_VERSION" && pwd -P)
-          "$python_dir/python3" -c '
-          import sys
-          actual = f"{sys.version_info.major}.{sys.version_info.minor}"
-          if actual != sys.argv[1]:
-              sys.exit(f"Expected Python {sys.argv[1]}, found {actual}")
-          print(f"Python {sys.version.split()[0]}")
-          ' "$PYTHON_VERSION"
-          printf '%s\n' "$python_dir" >> "$GITHUB_PATH"
-
-      - name: Validate shell scripts and release metadata
-        run: |
-          bash -n install.sh
-          python3 scripts/check_release_metadata.py
-
-      - name: Configure CI Git author identity
-        run: |
-          git_config=$(mktemp "$RUNNER_TEMP/transfolio-git-config.XXXXXX")
-          git config --file "$git_config" user.name "TransFolio CI"
-          git config --file "$git_config" user.email "ci@transfolio.local"
-          printf 'GIT_CONFIG_GLOBAL=%s\n' "$git_config" >> "$GITHUB_ENV"
+          if ! command -v docker >/dev/null 2>&1; then
+            for docker_dir in \
+              /Applications/OrbStack.app/Contents/MacOS/xbin \
+              "$HOME/Applications/OrbStack.app/Contents/MacOS/xbin"; do
+              if [[ -x "$docker_dir/docker" ]]; then
+                printf '%s\n' "$docker_dir" >> "$GITHUB_PATH"
+                export PATH="$docker_dir:$PATH"
+                break
+              fi
+            done
+          fi
+          docker_path=$(command -v docker)
+          docker_dir=$(dirname "$docker_path")
+          docker_config=$(mktemp -d "$RUNNER_TEMP/transfolio-docker-config.XXXXXX")
+          if [[ -x "$docker_dir/docker-buildx" ]]; then
+            printf '{"cliPluginsExtraDirs":["%s"]}\n' "$docker_dir" > "$docker_config/config.json"
+          else
+            printf '{}\n' > "$docker_config/config.json"
+          fi
+          export DOCKER_CONFIG="$docker_config"
+          printf 'DOCKER_CONFIG=%s\n' "$DOCKER_CONFIG" >> "$GITHUB_ENV"
+          if [[ -z "${DOCKER_HOST:-}" && -S "$HOME/.orbstack/run/docker.sock" ]]; then
+            export DOCKER_HOST="unix://$HOME/.orbstack/run/docker.sock"
+          fi
+          if ! docker info >/dev/null 2>&1; then
+            orbctl=""
+            for candidate in \
+              /Applications/OrbStack.app/Contents/MacOS/bin/orbctl \
+              "$HOME/Applications/OrbStack.app/Contents/MacOS/bin/orbctl"; do
+              if [[ -x "$candidate" ]]; then
+                orbctl="$candidate"
+                break
+              fi
+            done
+            if [[ -n "$orbctl" ]]; then
+              "$orbctl" start
+              if [[ -z "${DOCKER_HOST:-}" && -S "$HOME/.orbstack/run/docker.sock" ]]; then
+                export DOCKER_HOST="unix://$HOME/.orbstack/run/docker.sock"
+              fi
+            fi
+          fi
+          if [[ -n "${DOCKER_HOST:-}" ]]; then
+            printf 'DOCKER_HOST=%s\n' "$DOCKER_HOST" >> "$GITHUB_ENV"
+          fi
+          docker info >/dev/null
+          dockerfile_hash=$(git hash-object docker/ci.Dockerfile | cut -c1-12)
+          image="transfolio-ci:py${PYTHON_VERSION}-${dockerfile_hash}"
+          if ! docker image inspect "$image" >/dev/null 2>&1; then
+            docker pull "python:${PYTHON_VERSION}-slim"
+            docker build --file docker/ci.Dockerfile --target test --build-arg "PYTHON_VERSION=${PYTHON_VERSION}" --tag "$image" docker
+          fi
+          printf 'CI_DOCKER_IMAGE=%s\n' "$image" >> "$GITHUB_ENV"
 
       # TestBenchmarkV1 runs the full reference gate during discovery.
       - name: Run unit tests and Benchmark v1
         env:
-          PYTHONPATH: src
-        run: python3 -m unittest discover -s tests -q
+          PYTHON_VERSION: ${{ matrix.python-version }}
+        run: |
+          docker run --rm -i --network=none \
+            --volume "$GITHUB_WORKSPACE:/workspace:ro" \
+            --workdir /workspace \
+            -e PYTHON_VERSION \
+            "$CI_DOCKER_IMAGE" bash -euo pipefail <<'EOF'
+          python3 -c '
+          import os
+          import platform
+          import sys
+
+          expected = tuple(map(int, os.environ["PYTHON_VERSION"].split(".")))
+          actual = sys.version_info[:2]
+          if actual != expected:
+              raise SystemExit(f"Expected Python {expected}, got {actual}")
+          print(sys.version.split()[0], platform.system(), platform.machine())
+          '
+          bash -n install.sh
+          python3 scripts/check_release_metadata.py
+          git_config=$(mktemp /tmp/transfolio-git-config.XXXXXX)
+          git config --file "$git_config" user.name "TransFolio CI"
+          git config --file "$git_config" user.email "ci@transfolio.local"
+          export GIT_CONFIG_GLOBAL="$git_config"
+          PYTHONPATH=src python3 -m unittest discover -s tests -q
+          EOF

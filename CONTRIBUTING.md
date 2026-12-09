@@ -94,6 +94,15 @@ PYTHONPATH=src python3 benchmarks/v1/evaluate.py --mode reference
 
 ### GitHub Actions CI
 
+All CI jobs (**Lint**, **Pull request policy**, and `test-and-benchmark`) run
+inside the unified multi-stage Docker image defined by
+[`docker/ci.Dockerfile`](docker/ci.Dockerfile), using its `lint` and `test`
+targets. Checks run with `--network=none` and a read-only workspace mount on
+both self-hosted macOS ARM64 hosts and GitHub-hosted Ubuntu runners. CI tests the
+lower (`3.11`) and upper (`3.13`) Python bounds, while
+[`.github/workflows/release.yml`](.github/workflows/release.yml) validates
+Python `3.12`.
+
 The **Lint** job checks Python, `install.sh`, and GitHub Actions workflows. It
 follows the runner and event policy below and runs independently of the test
 matrix, including for eligible documentation-only pull requests.
@@ -102,10 +111,10 @@ When CI runs for a pull request into `main`, **Pull request policy** checks bran
 
 | Event | Runner and Python test matrix |
 | --- | --- |
-| Private repository, push to `main` or pull request into `main` from a branch in this repository | Self-hosted macOS ARM64, Python 3.11, 3.12, 3.13 |
-| Manual run with **Run the Ubuntu matrix** selected | GitHub-hosted Ubuntu, Python 3.11, 3.12, 3.13 |
-| Public repository with automatic CI enabled, pull request into `main` | GitHub-hosted Ubuntu, Python 3.11, 3.12, 3.13 |
-| Public repository with automatic CI enabled, push to `main` | GitHub-hosted Ubuntu, Python 3.12 |
+| Private repository, push to `main` or pull request into `main` from a branch in this repository | Self-hosted macOS ARM64, Python 3.11, 3.13 |
+| Manual run with **Run the Ubuntu matrix** selected | GitHub-hosted Ubuntu, Python 3.11, 3.13 |
+| Public repository with automatic CI enabled, pull request into `main` | GitHub-hosted Ubuntu, Python 3.11, 3.13 |
+| Public repository with automatic CI enabled, push to `main` | GitHub-hosted Ubuntu, Python 3.13 |
 
 Private fork pull requests skip CI. With **Run the Ubuntu matrix** unchecked,
 manual CI runs only in private repositories and uses self-hosted macOS. To
