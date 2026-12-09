@@ -148,6 +148,9 @@ def _discover_rss_link(raw_html: str, base_url: str) -> str | None:
 
 def _parse_xiaoyuzhou_episode(raw_html: str, eid: str) -> dict[str, Any]:
     """Parse Xiaoyuzhou episode metadata and audio URL from __NEXT_DATA__ or OG meta tags."""
+    parser = _PodcastPageMetaParser()
+    parser.feed(raw_html)
+    cover_url = parser.og.get("og:image")
     next_match = _NEXT_DATA_RE.search(raw_html)
     if next_match:
         try:
@@ -168,12 +171,11 @@ def _parse_xiaoyuzhou_episode(raw_html: str, eid: str) -> dict[str, Any]:
                     "description": _strip_html(str(ep.get("shownotes") or ep.get("description") or "")),
                     "shownotes": str(ep.get("shownotes") or ep.get("description") or ""),
                     "audio_url": audio_url,
+                    "cover_url": cover_url,
                 }
         except ValueError:
             pass
 
-    parser = _PodcastPageMetaParser()
-    parser.feed(raw_html)
     audio_url = parser.og.get("og:audio") or (parser.audio_urls[0] if parser.audio_urls else "")
     title = parser.og.get("og:title") or f"Xiaoyuzhou Episode {eid}"
     return {
@@ -185,6 +187,7 @@ def _parse_xiaoyuzhou_episode(raw_html: str, eid: str) -> dict[str, Any]:
         "description": parser.og.get("og:description") or parser.og.get("description") or "",
         "shownotes": parser.og.get("og:description") or parser.og.get("description") or "",
         "audio_url": audio_url,
+        "cover_url": cover_url,
     }
 
 
@@ -251,7 +254,20 @@ def _rss_url(base: str, reference: str) -> str:
     return resolved
 
 
-def _parse_rss_episodes(xml_bytes: bytes, *, base_url: str = "") -> tuple[str, list[dict[str, Any]]]:
+def _rss_cover_url(element: ET.Element, base_url: str) -> str:
+    for child in element:
+        name = _local_tag(child.tag)
+        if name in {"image", "logo", "icon"}:
+            reference = child.get("href") or _child_text(child, "url") or child.text or ""
+            child_base = _rss_url(base_url, child.get(_XML_BASE, "")) or base_url
+            if reference.strip() and (url := _rss_url(child_base, reference.strip())):
+                return url
+    return ""
+
+
+def _parse_rss_episodes(
+    xml_bytes: bytes, *, base_url: str = "", include_cover: bool = False,
+) -> tuple[str, list[dict[str, Any]]]:
     """Parse RSS 2.0 or Atom feed into (show_title, episodes[])."""
     root = ET.fromstring(xml_bytes)
     if _local_tag(root.tag) not in {"rss", "rdf", "feed"}:
@@ -267,6 +283,7 @@ def _parse_rss_episodes(xml_bytes: bytes, *, base_url: str = "") -> tuple[str, l
         feed_base = _rss_url(feed_base, channel.get(_XML_BASE, "")) or feed_base
     show_title = _child_text(container, "title") or "Untitled Podcast"
     feed_language = _child_text(container, "language") or container.attrib.get("{http://www.w3.org/XML/1998/namespace}lang", "")
+    show_cover = _rss_cover_url(container, feed_base) if include_cover else ""
 
     episodes: list[dict[str, Any]] = []
     for elem in container:
@@ -337,6 +354,8 @@ def _parse_rss_episodes(xml_bytes: bytes, *, base_url: str = "") -> tuple[str, l
                 "transcript_urls": transcript_urls,
             }
         )
+        if include_cover:
+            episodes[-1].update(episode_cover=_rss_cover_url(elem, entry_base), show_cover=show_cover)
     return show_title, episodes
 
 
@@ -544,6 +563,7 @@ class RssPodcastAdapter:
                 ) from exc
             ep_info = _parse_xiaoyuzhou_episode(xyz_html, xyz_eid)
             show_title = ep_info["show_title"]
+            cover = ep_info.get("cover_url")
             episode = {
                 "title": ep_info["title"],
                 "guid": ep_info["guid"],
@@ -555,6 +575,7 @@ class RssPodcastAdapter:
                 "audio_url": ep_info["audio_url"],
                 "audio_type": "audio/mp4",
                 "transcript_urls": [],
+                "cover_url": _rss_url(url, cover) if cover else "",
             }
             feed_url = url
             source_id = f"xyz-{xyz_eid}"
@@ -580,6 +601,8 @@ class RssPodcastAdapter:
         apple_guid: str | None = None
         apple_title: str | None = None
         apple_episode_audio: str | None = None
+        apple_episode_cover: str | None = None
+        apple_show_cover: str | None = None
         apple_show_id: str | None = None
         apple_episode_id: str | None = None
 
@@ -605,12 +628,14 @@ class RssPodcastAdapter:
                     stage="apple_lookup",
                 )
             feed_url = str(results[0].get("feedUrl") or "")
+            apple_show_cover = results[0].get("artworkUrl600") or results[0].get("artworkUrl100")
             if apple_episode_id:
                 for item in results[1:]:
                     if str(item.get("trackId")) == apple_episode_id:
                         apple_guid = item.get("episodeGuid")
                         apple_title = item.get("trackName")
                         apple_episode_audio = item.get("episodeUrl")
+                        apple_episode_cover = item.get("artworkUrl600") or item.get("artworkUrl160") or item.get("artworkUrl100")
                         break
             if not feed_url:
                 raise WikiError(
@@ -623,7 +648,7 @@ class RssPodcastAdapter:
         try:
             feed_bytes = http_get(feed_url, 30)
             try:
-                show_title, episodes = _parse_rss_episodes(feed_bytes, base_url=feed_url)
+                show_title, episodes = _parse_rss_episodes(feed_bytes, base_url=feed_url, include_cover=True)
             except ET.ParseError:
                 show_title, episodes = "", []
             if not episodes:
@@ -632,7 +657,7 @@ class RssPodcastAdapter:
                 if discovered and discovered != feed_url:
                     feed_url = discovered
                     feed_bytes = http_get(feed_url, 30)
-                    show_title, episodes = _parse_rss_episodes(feed_bytes, base_url=feed_url)
+                    show_title, episodes = _parse_rss_episodes(feed_bytes, base_url=feed_url, include_cover=True)
                 elif not show_title:
                     raise ET.ParseError("Response is not a valid RSS/Atom feed and has no discoverable RSS link.")
         except WikiError:
@@ -651,6 +676,9 @@ class RssPodcastAdapter:
             episode_guid=episode_guid,
             apple_guid=apple_guid,
             apple_title=apple_title,
+        )
+        episode["cover_url"] = (
+            episode.get("episode_cover") or apple_episode_cover or episode.get("show_cover") or apple_show_cover
         )
         audio_url = episode["audio_url"] or apple_episode_audio or ""
         canonical_url = episode["link"] or audio_url or url
@@ -809,6 +837,7 @@ class RssPodcastAdapter:
                 "audio_url": audio_url,
                 "asr_backend": transcript.backend,
                 "asr_model": transcript.model,
+                "_cover_url": episode.get("cover_url"),
             },
             warnings=warnings,
         )

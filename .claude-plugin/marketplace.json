@@ -13,7 +13,7 @@
       "displayName": "TransFolio",
       "source": "./",
       "version": "0.1.0",
-      "description": "Turn arXiv papers, podcasts, earnings calls, YouTube videos, and PDFs into a local-first, OKF v0.3 research wiki with deterministic verbatim citation sealing and Dreaming drift checks.",
+      "description": "Turn papers, podcasts, earnings calls, videos, and PDFs into daily and weekly briefings and a local-first research wiki with verbatim citation sealing.",
       "author": {
         "name": "tonylt",
         "url": "https://github.com/tonylt"

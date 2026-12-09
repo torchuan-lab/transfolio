@@ -80,9 +80,10 @@ class TestInstaller(unittest.TestCase):
             shim = bin_dir / "folio"
             self.assertTrue(result["shim"]["installed"])
             self.assertTrue(shim.is_file())
-            self.assertEqual(len(result["skills"]["linked"]), 6)  # 3 skills x 2 agents
+            self.assertEqual(len(result["skills"]["linked"]), 8)  # 4 skills x 2 agents
             self.assertTrue((fake_home / ".codex" / "skills" / "knowledge-wiki-llm-wiki").is_symlink())
             self.assertTrue((fake_home / ".claude" / "skills" / "knowledge-wiki-capture").is_symlink())
+            self.assertTrue((fake_home / ".claude" / "skills" / "knowledge-wiki-briefing").is_symlink())
             self.assertTrue((vault_dir / ".knowledge-wiki" / "config.json").is_file())
 
             # Execute the folio launcher directly using KW_VAULT.
@@ -118,7 +119,9 @@ class TestInstaller(unittest.TestCase):
             uninst = json.loads(proc.stdout)["data"]
             self.assertEqual(uninst["removed_shim"], str(shim.resolve()))
             self.assertEqual(uninst["removed_shims"], [str(shim.resolve())])
-            self.assertEqual(len(uninst["removed_skills"]), 6)
+            self.assertEqual(len(uninst["removed_skills"]), 8)
+            removed_briefing = fake_home / ".claude" / "skills" / "knowledge-wiki-briefing"
+            self.assertIn(str(removed_briefing.resolve()), uninst["removed_skills"])
             self.assertFalse(shim.exists())
             self.assertTrue((vault_dir / "wiki" / "_index.md").is_file())
 
@@ -136,8 +139,8 @@ class TestInstaller(unittest.TestCase):
             self.assertEqual(foreign_folio.read_text(encoding="utf-8"), "#!/bin/sh\necho foreign\n")
 
             # Pre-existing user skill directory must be skipped, never deleted or overwritten.
-            skills_dir = root / "agent-skills"
-            existing_dir = skills_dir / "knowledge-wiki-llm-wiki"
+            skills_dir = root / ".claude" / "skills"
+            existing_dir = skills_dir / "knowledge-wiki-briefing"
             existing_dir.mkdir(parents=True)
             (existing_dir / "SKILL.md").write_text("user custom skill", encoding="utf-8")
 
@@ -152,6 +155,8 @@ class TestInstaller(unittest.TestCase):
             self.assertEqual(uninst["preserved_shim"], str(foreign_folio.resolve()))
             self.assertEqual(uninst["preserved_shims"], [str(foreign_folio.resolve())])
             self.assertTrue(foreign_folio.is_file())
+            self.assertIn(str(existing_dir.resolve()), uninst["preserved_skills"])
+            self.assertEqual((existing_dir / "SKILL.md").read_text(encoding="utf-8"), "user custom skill")
 
     def test_install_sh_non_interactive_and_uninstall_roundtrip(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

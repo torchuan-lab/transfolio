@@ -30,6 +30,10 @@ TransFolio keeps your Vault in plain Markdown + Git and uses **Open Knowledge Fo
 
 Run `folio skim <source_id> [--local] [--force] [--refresh] [--stale-model]` for a concise card, `folio translate <source_id> [--mode full|bilingual] [--local] [--force]` for a translation, `folio digest <source_id> [--depth deep|skim] [--local] [--backend auto|local|codex|claude|command] [--force]` for a full digest, or `folio triage <source_id> [source_id ...] [--version <ver>] [--force] [--human]` for bounded relevance scoring. `triage.json` records scores and a recommendation alongside `skim.md`, `digest.md`, and `translation.md` as an independent artifact.
 
+Use `folio briefing [show]` to read an issue without changing the Vault. A missing issue returns a build hint. Add `--period daily|weekly`, `--date YYYY-MM-DD`, or `--week YYYY-Www` to select an issue, `--show-skipped` to see skipped items, and `--human` for terminal output.
+
+Run `folio briefing build` to generate the selected issue at `briefings/daily/YYYY-MM-DD.md` or `briefings/weekly/YYYY-Www.md`. Open `briefings/_index.md` to browse previous issues. On a build, `--force` recomputes the issue and `--rerender-only` renders the pinned local snapshot without model calls.
+
 - **Zero Lock-In & OKF v0.3 Compatible** — Your Vault holds captured evidence, digests, review cards, and published pages. Digests and published pages use OKF v0.3-compatible frontmatter and standard relative links by default, with optional Obsidian `[[wikilinks]]`.
 - **Deterministic Verbatim Citation Gate (`seal`)** — Before any wiki page can be published, a pure Python standard-library verifier checks every quoted excerpt verbatim against exact source line numbers or audio timestamps. Even a one-digit hallucination (`98.4%` → `99.4%`) is blocked (`QUOTE_NOT_FOUND`) with `closest_lines` repair hints.
 - **Evidence Drift & Wiki Health (`Dreaming` + `folio lint`)** — `Dreaming` flags shifted or broken citations for review. When new evidence changes a conclusion, you can review a draft that dates and preserves the superseded claim. Read-only `folio lint` flags orphan pages, broken links, expired `stale_after` dates, and oversized indexes.
@@ -45,7 +49,7 @@ Run `folio skim <source_id> [--local] [--force] [--refresh] [--stale-model]` for
 | Deterministic Verbatim Citation Gate (`seal`) | Exact line/timestamp excerpt gate before review | Source-grounded answers, no local publish gate | Retrieval similarity only | Plugin-dependent |
 | Evidence Drift & Wiki Health (`Dreaming` + `lint`) | Auditable drift diffs, `stale_after`, read-only `lint` | Manual source refresh | Re-indexing only | Plugin-dependent |
 | Human-Gated Git Publish & Revert | Isolated review inbox, `1/2/3` approval, atomic Git history | Platform workflow | Application-dependent | Plugin-dependent |
-| Agent Ergonomics (`CLI + Skills` + Profiled MCP) | Unified `folio` CLI, 3 Skills, 3-profile stdio MCP | Web workspace | Custom integration | App-bound UI |
+| Agent Ergonomics (`CLI + Skills` + Profiled MCP) | Unified `folio` CLI, 4 Skills, 3-profile stdio MCP | Web workspace | Custom integration | App-bound UI |
 
 </details>
 
@@ -111,7 +115,7 @@ After updating an older source checkout, rerun `./install.sh` if `folio` is miss
 <details>
 <summary><strong>Install the Codex or Claude Code plugin (optional)</strong></summary>
 
-The plugin installs the `capture`, `digest`, and `llm-wiki` skills. The skills use your existing `folio` installation and Vault, and can reuse your MCP configuration when needed. Follow the setup above if you still need to install `folio` or initialize a Vault.
+The plugin installs the `capture`, `briefing`, `digest`, and `llm-wiki` skills. The skills use your existing `folio` installation and Vault, and can reuse your MCP configuration when needed. Follow the setup above if you still need to install `folio` or initialize a Vault.
 
 From the root of the cloned repository, run the commands for your client.
 
@@ -131,7 +135,7 @@ claude plugin install transfolio@transfolio
 
 ## How to Use TransFolio in Your AI Agent
 
-Talk naturally to **Claude Code, Codex, OpenCode, or Pi** (or launch directly via `folio agent`). Behind the scenes, the bundled Skills ([capture](skills/capture/SKILL.md), [digest](skills/digest/SKILL.md), [llm-wiki](skills/llm-wiki/SKILL.md)), local stdio MCP server, and `folio` CLI coordinate fetching, validation, sealing, and Vault updates automatically.
+Talk naturally to **Claude Code, Codex, OpenCode, or Pi** (or launch directly via `folio agent`). Behind the scenes, the bundled Skills ([capture](skills/capture/SKILL.md), [briefing](skills/briefing/SKILL.md), [digest](skills/digest/SKILL.md), [llm-wiki](skills/llm-wiki/SKILL.md)), local stdio MCP server, and `folio` CLI coordinate fetching, validation, sealing, and Vault updates automatically.
 
 ### Everyday Prompts You Can Copy & Paste
 

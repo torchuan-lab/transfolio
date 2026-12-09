@@ -5,6 +5,9 @@ from __future__ import annotations
 import json
 import math
 import re
+import shutil
+import subprocess
+from http.client import HTTPException
 from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlsplit
@@ -24,6 +27,7 @@ from .adapters import (
     extract_web_article_html,
     render_pdf_evidence_md,
 )
+from .adapters.base import build_safe_http_opener, validate_http_url
 from .adapters.pdf import STDLIB_PDF_WARNING
 from .asr import (
     ASRAdapter,
@@ -41,9 +45,10 @@ from .feeds import (
     format_duration_display,
     is_short_clip_duration,
 )
-from .privacy import infer_source_privacy_scope
+from .privacy import effective_source_privacy, infer_source_privacy_scope
 from .vault import (
     Vault,
+    atomic_write_bytes,
     atomic_write_json,
     atomic_write_text,
     normalize_language_tag,
@@ -60,6 +65,55 @@ DEFAULT_ADAPTERS: tuple[SourceAdapter, ...] = (
     BilibiliAdapter(),
     WebArticleAdapter(),
 )
+
+_COVER_MAX_BYTES = 5 * 1024 * 1024
+
+
+def _capture_cover(
+    vault: Vault, source_id: str, version: str, url: Any, fetcher: HttpFetcher | None,
+) -> None:
+    if not isinstance(url, str) or not url:
+        return
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        return
+    target = vault.sources_dir / source_id / version / "visuals" / "cover.jpg"
+    try:
+        parsed = urlsplit(url)
+        if parsed.scheme not in {"http", "https"} or parsed.username is not None or not parsed.hostname:
+            return
+        if vault.checked_path(target).exists():
+            return
+        if fetcher is None:
+            with build_safe_http_opener().open(validate_http_url(url), timeout=8) as response:
+                source = response.read(_COVER_MAX_BYTES + 1)
+        else:
+            source = fetcher(url, 8)
+        if len(source) > _COVER_MAX_BYTES:
+            return
+        if source.startswith(b"\xff\xd8\xff"):
+            image_format = "mjpeg"
+        elif source.startswith(b"\x89PNG\r\n\x1a\n"):
+            image_format = "png_pipe"
+        elif source[:4] == b"RIFF" and source[8:12] == b"WEBP":
+            image_format = "webp_pipe"
+        else:
+            return
+        result = subprocess.run(
+            [ffmpeg, "-nostdin", "-loglevel", "error", "-max_alloc", "67108864",
+             "-protocol_whitelist", "pipe", "-f", image_format, "-max_pixels", "16777216",
+             "-threads", "1", "-i", "pipe:0", "-map_metadata", "-1", "-frames:v", "1",
+             "-vf", r"scale=w=min(800\,iw):h=min(800\,ih):force_original_aspect_ratio=decrease",
+             "-threads", "1", "-c:v", "mjpeg", "-f", "image2pipe", "pipe:1"],
+            input=source, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=10, check=True,
+        )
+        if result.stdout.startswith(b"\xff\xd8\xff") and result.stdout.endswith(b"\xff\xd9"):
+            with vault.write_lock():
+                if not vault.checked_path(target).exists():
+                    atomic_write_bytes(target, result.stdout)
+    except (OSError, ValueError, KeyError, HTTPException, WikiError, subprocess.SubprocessError):
+        # Artwork is optional. Capture and evidence remain usable without it.
+        return
 
 
 def _slugify(value: str) -> str:
@@ -371,7 +425,10 @@ def capture_url(
         _record_partial_failure(vault, url, exc)
         raise
 
+    cover_url = payload.metadata.pop("_cover_url", None)
     result = _persist_capture_payload(vault, payload, language=language, local_only=local_only)
+    if cover_url and effective_source_privacy(vault, result) == "public":
+        _capture_cover(vault, result["source_id"], result["version"], cover_url, fetcher)
     result["adapter"] = selected.name
     if progress_fn is not None:
         status_label = "reused" if result.get("reused") else "new"

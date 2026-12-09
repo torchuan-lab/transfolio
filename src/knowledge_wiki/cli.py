@@ -128,6 +128,14 @@ def _add_human_option(parser: argparse.ArgumentParser) -> None:
     )
 
 
+def _add_briefing_options(parser: argparse.ArgumentParser) -> None:
+    _add_human_option(parser)
+    parser.add_argument("--vault", default=argparse.SUPPRESS)
+    parser.add_argument("--period", choices=("daily", "weekly"), default=argparse.SUPPRESS)
+    parser.add_argument("--date", metavar="YYYY-MM-DD", default=argparse.SUPPRESS)
+    parser.add_argument("--week", metavar="YYYY-Www", default=argparse.SUPPRESS)
+
+
 def _resolve_vault_arg(vault_opt: str | None) -> Path:
     return resolve_vault_path(vault_opt)
 
@@ -878,6 +886,18 @@ def build_parser() -> argparse.ArgumentParser:
     _add_human_option(triage); triage.add_argument("--vault", default=argparse.SUPPRESS)
     triage.add_argument("source_ids", nargs="+"); triage.add_argument("--version"); triage.add_argument("--force", action="store_true")
 
+    briefing = sub.add_parser("briefing", help="Read or explicitly build daily and weekly briefings.")
+    _add_briefing_options(briefing)
+    briefing.add_argument("--show-skipped", action="store_true", default=argparse.SUPPRESS)
+    briefing_sub = briefing.add_subparsers(dest="briefing_action")
+    briefing_show = briefing_sub.add_parser("show", help="Read an existing issue.")
+    _add_briefing_options(briefing_show)
+    briefing_show.add_argument("--show-skipped", action="store_true", default=argparse.SUPPRESS)
+    briefing_build = briefing_sub.add_parser("build", help="Generate and publish an issue.")
+    _add_briefing_options(briefing_build)
+    briefing_build.add_argument("--force", action="store_true")
+    briefing_build.add_argument("--rerender-only", action="store_true")
+
     return parser
 
 
@@ -958,6 +978,30 @@ def main(argv: list[str] | None = None) -> int:
             vault = load_vault(_resolve_vault_arg(getattr(args, "vault", None)))
             data = run_triage(vault, args.source_ids[0], version=args.version, force=args.force) if len(args.source_ids) == 1 else run_triage_batch(vault, args.source_ids, force=args.force)
             _emit_result("triage", data, human=human, vault_path=vault.root); return 0
+
+        if cmd == "briefing":
+            from .briefing import build_briefing, show_briefing
+
+            action = args.briefing_action or "show"
+            cmd = f"briefing-{action}"
+            period = getattr(args, "period", None)
+            date_value = getattr(args, "date", None)
+            week_value = getattr(args, "week", None)
+            show_skipped = getattr(args, "show_skipped", False)
+            if action == "build" and show_skipped:
+                raise WikiError(ErrorCode.INVALID_INPUT, "--show-skipped is only available when reading an issue.")
+            vault = load_vault(_resolve_vault_arg(args.vault))
+            if action == "show":
+                data = show_briefing(
+                    vault, period=period, date_value=date_value, week_value=week_value, show_skipped=show_skipped,
+                )
+            else:
+                data = build_briefing(
+                    vault, period=period, date_value=date_value, week_value=week_value,
+                    force=args.force, rerender_only=args.rerender_only,
+                )
+            _emit_result(cmd, data, human=human, vault_path=vault.root)
+            return 0
 
         if cmd == "agent":
             extra = list(args.agent_args or [])

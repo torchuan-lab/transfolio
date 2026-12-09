@@ -67,7 +67,7 @@ def _validate_agent_plugins(repo_root: Path, version: str) -> None:
     skills = _resolve_plugin_directory(repo_root, codex.get("skills"), skills_field)
     if skills != repo_root / "skills":
         raise ValueError(f"{skills_field} must point to the shared skills directory")
-    for name in ("capture", "digest", "llm-wiki"):
+    for name in ("capture", "briefing", "digest", "llm-wiki"):
         relative_skill = f"{name}/SKILL.md"
         skill = (skills / relative_skill).resolve()
         if not skill.is_relative_to(skills) or not skill.is_file():

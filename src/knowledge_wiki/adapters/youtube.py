@@ -374,6 +374,18 @@ def _player_duration(player: dict[str, Any]) -> float | None:
     return value if math.isfinite(value) and value > 0 else None
 
 
+def _player_cover_url(player: dict[str, Any]) -> str | None:
+    thumbnail = (player.get("videoDetails") or {}).get("thumbnail")
+    images = thumbnail.get("thumbnails") if isinstance(thumbnail, dict) else None
+    if not isinstance(images, list):
+        return None
+    return next(
+        (image["url"] for image in reversed(images)
+         if isinstance(image, dict) and isinstance(image.get("url"), str) and image["url"]),
+        None,
+    )
+
+
 def _watch_chapters(watch_html: str) -> list[dict[str, Any]]:
     data = _extract_json_object_after(watch_html, "ytInitialData =") or {}
     path = ("playerOverlays", "playerOverlayRenderer", "decoratedPlayerBarRenderer",
@@ -626,10 +638,12 @@ class YoutubeAdapter:
                     repair_hints={**failure_hints, "failure_category": "platform_anti_crawl"},
                 )
 
+        cover_url = _player_cover_url(player)
         # Path 3 (Managed in-project `yt_dlp` Python library fallback for captions/metadata in live runs).
         if transcript is None and fetcher is None:
             info = _ytdlp_py_extract_info(canonical_url)
             if info is not None:
+                cover_url = cover_url or info.get("thumbnail")
                 description = description or str(info.get("description") or "")
                 chapters = info.get("chapters") or []
                 title = title or str(info.get("title") or "").strip()
@@ -749,6 +763,7 @@ class YoutubeAdapter:
                 "language": transcript.language,
                 "description": description,
                 "chapters": chapters,
+                "_cover_url": cover_url,
             },
             warnings=warnings,
         )

@@ -441,6 +441,7 @@ class BilibiliAdapter:
             warnings.append("Bilibili capture saves transcript evidence and metadata. ASR audio is temporary.")
         if source_language:
             details["language"] = source_language
+        details["_cover_url"] = _media_url(video.get("pic"))
         evidence = render_transcript_evidence_md(
             title=title, source_id=source_id, canonical_url=canonical_url, transcript=transcript,
             extra_meta={"video_id": bvid, "page": page, "author": details["author"], "published": details["published"]},

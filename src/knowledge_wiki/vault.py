@@ -57,7 +57,10 @@ reviews/
 .DS_Store
 """
 
-START_HERE_MD = """---
+BRIEFING_NAV_START = "<!-- transfolio:briefing-nav:start -->"
+BRIEFING_NAV_END = "<!-- transfolio:briefing-nav:end -->"
+
+START_HERE_MD = f"""---
 title: Start Here — TransFolio Vault Guide
 type: vault-guide
 ---
@@ -65,6 +68,9 @@ type: vault-guide
 # Welcome to Your TransFolio Vault
 
 Start browsing published knowledge from [[wiki/_index|Published Wiki Index]].
+
+{BRIEFING_NAV_START}
+{BRIEFING_NAV_END}
 
 ## Folder Map / 目录说明
 
@@ -102,6 +108,7 @@ folio topics       # List published topics from Git HEAD
 
 _This guide (`START_HERE.md`) is Git-ignored — feel free to customize or delete it anytime._
 """
+LEGACY_START_HERE_MD = START_HERE_MD.replace(f"{BRIEFING_NAV_START}\n{BRIEFING_NAV_END}\n\n", "", 1)
 
 INITIAL_INDEX_MD = """---
 title: Knowledge Wiki Index

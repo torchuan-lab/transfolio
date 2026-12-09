@@ -41,6 +41,7 @@ FOLIO_LAUNCH_FAILED = "Unable to run `folio --help`. Existing launchers were pre
 
 SKILL_MAP: tuple[tuple[str, str], ...] = (
     ("knowledge-wiki-capture", "capture"),
+    ("knowledge-wiki-briefing", "briefing"),
     ("knowledge-wiki-digest", "digest"),
     ("knowledge-wiki-llm-wiki", "llm-wiki"),
 )
@@ -1294,7 +1295,7 @@ def run_interactive_setup(
     if selected_indices:
         chosen_paths = [Path(agent_dirs[i]["path"]) for i in selected_indices]
         skill_result = install_skills_to_dirs(chosen_paths)
-        print_fn(f"  {_style('✓', '32')} 已软链 {len(skill_result['linked'])} 个 Skill 入口（knowledge-wiki-capture / digest / llm-wiki）")
+        print_fn(f"  {_style('✓', '32')} 已软链 {len(skill_result['linked'])} 个 Skill 入口（capture / briefing / digest / llm-wiki）")
         for skipped in skill_result["skipped"]:
             print_fn(f"  {_style('!', '33')} 已跳过冲突项: {skipped['path']} ({skipped['reason']})")
     else:

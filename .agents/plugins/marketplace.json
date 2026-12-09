@@ -13,7 +13,7 @@
       },
       "interface": {
         "displayName": "TransFolio",
-        "shortDescription": "Local-first, citation-verified LLM Wiki (OKF v0.3 + Git)"
+        "shortDescription": "Local-first research wiki with daily and weekly briefings"
       }
     }
   ]

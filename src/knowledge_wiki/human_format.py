@@ -698,6 +698,50 @@ def _render_generic(command: str, data: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def _render_briefing(command: str, data: dict[str, Any]) -> str:
+    title = _heading(f"{str(data['period']).title()} briefing · {data['key']}")
+    if not data.get("exists", True):
+        return f"{title}\n  This issue is not available yet.\n  Build: {data['command_hint']}"
+
+    lines = [title, f"  {data['index_path']}"]
+    if command == "briefing-build":
+        if data.get("reused"):
+            lines.append("  Existing issue is up to date.")
+        elif data.get("rerender_only"):
+            lines.append("  Rendered from the saved issue.")
+        else:
+            lines.append("  Issue saved.")
+        return "\n".join(lines)
+
+    collection = data.get("collection_summary") or {}
+    if "sources_curated" in collection:
+        lines.append(f"  {collection['sources_curated']} sources included")
+    for key, heading in (("featured_items", "Highlights"), ("skipped_items", "Skipped")):
+        if key not in data:
+            continue
+        items = data[key]
+        lines.append(_section(heading))
+        if not items:
+            lines.append("  None")
+        for item in items:
+            local = " [LOCAL-ONLY]" if item.get("privacy_scope") == "local_only" else ""
+            lines.append(f"  • {item.get('title') or item['source_id']}{local}")
+            detail = item.get("one_liner")
+            if key == "skipped_items":
+                detail = item.get("archive_reason") or item.get("reason")
+            if detail:
+                lines.append(f"    {detail}")
+    memory = data.get("memory_health") or {}
+    for key, label in (
+        ("dream_candidates", "topics to revisit"),
+        ("stale_topics", "topics past their review date"),
+        ("pending_proposals", "pending proposals"),
+    ):
+        if entries := memory.get(key):
+            lines.append(f"  {len(entries)} {label}")
+    return "\n".join(lines)
+
+
 def render_human_response(
     command: str,
     data: dict[str, Any],
@@ -740,6 +784,8 @@ def render_human_response(
         if isinstance(data.get("results"), list):
             return f"{_heading('Triage')}: {data.get('count', 0)} sources\n" + "\n".join(render_item(x) for x in data["results"]) + f"\n  rerank.applied: {bool((data.get('rerank') or {}).get('applied'))}"
         return f"{_heading('Triage')}\n" + render_item(data)
+    if command in {"briefing-show", "briefing-build"}:
+        return _render_briefing(command, data)
     if command == "search":
         return _render_search(data)
     if command == "proposals":

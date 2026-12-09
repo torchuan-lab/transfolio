@@ -171,6 +171,11 @@ class PackagingMetadataTests(unittest.TestCase):
             (codex_plugin, {"version": "0.0.0"}, f"{codex_plugin}.version"),
             (codex_plugin, {"skills": "./missing/"}, f"{codex_plugin}.skills"),
             (
+                "skills/briefing/SKILL.md",
+                None,
+                f"{codex_plugin}.skills is missing a bundled briefing/SKILL.md",
+            ),
+            (
                 "skills/digest/SKILL.md",
                 None,
                 f"{codex_plugin}.skills is missing a bundled digest/SKILL.md",

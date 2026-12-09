@@ -1,7 +1,7 @@
 {
   "name": "transfolio",
   "version": "0.1.0",
-  "description": "Local-first, citation-verified LLM Wiki engine (OKF v0.3 + Git) with capture, Unslop cross-language digest, verbatim seal gate, Dreaming drift checks, and read-only Q&A.",
+  "description": "Local-first, citation-verified research wiki with capture, daily and weekly briefings, digest, Dreaming, and read-only Q&A.",
   "skills": "./skills/",
   "author": {
     "name": "tonylt",

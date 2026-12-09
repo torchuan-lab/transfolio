@@ -28,6 +28,10 @@ TransFolio 用标准 Markdown + Git 保存本地 Vault，整理稿和正式知�
 
 使用 `folio skim <source_id> [--local] [--force] [--refresh] [--stale-model]` 生成速览卡片；使用 `folio translate <source_id> [--mode full|bilingual] [--local] [--force]` 生成译文；使用 `folio digest <source_id> [--depth deep|skim] [--local] [--backend auto|local|codex|claude|command] [--force]` 生成深读稿；使用 `folio triage <source_id> [source_id ...] [--version <ver>] [--force] [--human]` 对来源进行有界兴趣评分。`triage.json` 保存评分与建议，可与 `skim.md`、`digest.md`、`translation.md` 并存。
 
+使用 `folio briefing [show]` 只读查看简报，缺刊时会提示生成命令。用 `--period daily|weekly`、`--date YYYY-MM-DD` 或 `--week YYYY-Www` 选择期数，`--show-skipped` 查看跳过条目，`--human` 适合在终端阅读。
+
+运行 `folio briefing build` 生成指定期数，日报写入 `briefings/daily/YYYY-MM-DD.md`，周报写入 `briefings/weekly/YYYY-Www.md`。从 `briefings/_index.md` 可以浏览往期。生成时可用 `--force` 重算，或用 `--rerender-only` 从本地固定快照直接重排，零模型调用。
+
 - **零锁定，兼容 OKF v0.3**。Vault 保存原始证据、整理稿、审阅卡片和正式知识页。整理稿和正式知识页采用 OKF v0.3 兼容的 frontmatter，默认使用标准 Markdown 相对链接，也可选用 Obsidian `[[双链]]`。
 - **确定性逐字引文门禁（`seal`）**：发布前由纯 Python 标准库引擎逐字核验每条引文与行号/音频时间戳锚点——哪怕 AI 把 `98.4%` 改错成 `99.4%`，也会在审阅前当场拦截（`QUOTE_NOT_FOUND`）并给出 `closest_lines` 修复定位。
 - **证据漂移与知识库体检（`Dreaming` + `folio lint`）**。`Dreaming` 标出引文移位或失效的位置，供你审阅。新证据改变结论时，可以审阅标明日期并保留旧结论的修订稿。只读的 `folio lint` 会标出孤立页、失效链接、超过 `stale_after` 的页面和超限索引。
@@ -43,7 +47,7 @@ TransFolio 用标准 Markdown + Git 保存本地 Vault，整理稿和正式知�
 | 确定性逐字引文门禁（`seal`） | 审阅前逐字核验行号/时间戳摘录 | 基于来源回答，无本地发布门禁 | 仅相似度检索 | 取决于插件 |
 | 证据漂移与全库体检（`Dreaming` + `lint`） | 可审计漂移 Diff、`stale_after`、只读 `lint` | 依赖手动刷新来源 | 仅重新索引 | 取决于插件 |
 | 人工门控 Git 发布与撤回 | 隔离审阅箱、`1/2/3` 审批、原子 Git 历史 | 平台工作流 | 取决于应用 | 取决于插件 |
-| Agent 工程体验（`CLI + Skills` + 分层 MCP） | 统一 `folio` CLI、3 大 Skills、三档 stdio MCP | Web 工作区 | 需自行集成 | 受限于应用内 UI |
+| Agent 工程体验（`CLI + Skills` + 分层 MCP） | 统一 `folio` CLI、4 个 Skills、三档 stdio MCP | Web 工作区 | 需自行集成 | 受限于应用内 UI |
 
 </details>
 
@@ -109,7 +113,7 @@ pipx install 'git+ssh://git@github.com/tonylt/transfolio.git'
 <details>
 <summary><strong>安装 Codex 或 Claude Code 插件（可选）</strong></summary>
 
-插件提供 `capture`、`digest` 和 `llm-wiki` 三个技能。技能使用已有的 `folio` 和 Vault，需要 MCP 时可复用现有配置。如果还没安装 `folio` 或初始化 Vault，请先按上面的安装步骤操作。
+插件提供 `capture`、`briefing`、`digest` 和 `llm-wiki` 四个技能。技能使用已有的 `folio` 和 Vault，需要 MCP 时可复用现有配置。如果还没安装 `folio` 或初始化 Vault，请先按上面的安装步骤操作。
 
 在已克隆的仓库根目录运行对应客户端的命令。
 
@@ -129,7 +133,7 @@ claude plugin install transfolio@transfolio
 
 ## 日常使用：直接与 AI 助手对话
 
-在 **Claude Code、Codex、OpenCode 或 Pi** 中用自然语言对话即可（也可以用 `folio agent` 一键启动并自动挂载本地 MCP）。内置的 3 个技能（[capture](skills/capture/SKILL.md) / [digest](skills/digest/SKILL.md) / [llm-wiki](skills/llm-wiki/SKILL.md)）、本地 MCP 与 `folio` CLI 会在后台自动配合完成抓取、校验、封存与入库。
+在 **Claude Code、Codex、OpenCode 或 Pi** 中用自然语言对话即可（也可以用 `folio agent` 一键启动并自动挂载本地 MCP）。内置的 4 个技能（[capture](skills/capture/SKILL.md) / [briefing](skills/briefing/SKILL.md) / [digest](skills/digest/SKILL.md) / [llm-wiki](skills/llm-wiki/SKILL.md)）、本地 MCP 与 `folio` CLI 会在后台自动配合完成抓取、校验、封存与入库。
 
 ### 可直接复制使用的对话示例
 
