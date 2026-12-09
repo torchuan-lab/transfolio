@@ -29,6 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Read-only `folio feed schedule print-config <systemd|cron>` command rendering copy-ready Linux/WSL systemd user units (with `PYTHONPATH` and `PYTHONUTF8=1`) and crontab entries.
 
 ### Changed
+- The English and Chinese READMEs now show the TransFolio logo in light and dark themes. SVG logos and PNG icons are available in `assets/brand/`.
 - Pull requests confined to designated documentation paths run the PR policy check and skip the test matrix. Other pull requests into `main` test Python 3.11–3.13 on Ubuntu and self-hosted macOS ARM64. Pushes to `main` test Python 3.12 on Ubuntu and all three versions on macOS ARM64.
 - CI and Release run the full Benchmark v1 reference gate once per test job through the unit test suite.
 - Unified the CLI as `folio`. Once `folio` is ready, source setup and updates remove `wiki` and `transfolio` launchers managed by that checkout.

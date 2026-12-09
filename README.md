@@ -1,4 +1,9 @@
-# TransFolio
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./assets/brand/logo-horizontal-dark.svg">
+    <img src="./assets/brand/logo-horizontal-light.svg" alt="TransFolio" width="360">
+  </picture>
+</h1>
 
 <!-- mcp-name: io.github.tonylt/transfolio -->
 
