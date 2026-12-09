@@ -44,6 +44,18 @@ from knowledge_wiki.vault import init_vault, load_vault
 
 
 class TestManagedAsr(unittest.TestCase):
+    def test_file_asr_endpoints_are_rejected_without_io(self) -> None:
+        for create in (
+            lambda: OpenAIHttpASRAdapter(endpoint="file:///etc/hosts"),
+            lambda: resolve_asr_adapter("openai-compatible", endpoint="file:///etc/hosts"),
+        ):
+            with self.subTest(create=create), self.assertRaises(WikiError) as caught:
+                create()
+            self.assertEqual(caught.exception.error_code, ErrorCode.INVALID_INPUT)
+        with mock.patch("knowledge_wiki.asr_manager.build_safe_http_opener") as opener:
+            self.assertIsNone(asr_manager._probe_health("file://localhost/etc/hosts"))
+            opener.assert_not_called()
+
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
         self.root = Path(self._tmp.name)
@@ -83,15 +95,16 @@ class TestManagedAsr(unittest.TestCase):
         with mock.patch.dict(os.environ, {
             "TEST_CONFIGURED_ASR_KEY": "configured-test-key",
             "TEST_OVERRIDE_ASR_KEY": "override-test-key",
-        }), mock.patch("knowledge_wiki.asr.urlopen") as open_request:
-            open_request.return_value.__enter__.return_value.read.return_value = b'{"text":"Sample"}'
+        }), mock.patch("knowledge_wiki.adapters.base.build_safe_http_opener") as opener_factory:
+            open_request = opener_factory.return_value
+            open_request.open.return_value.__enter__.return_value.read.return_value = b'{"text":"Sample"}'
             for backend in ("auto", "whisper"):
                 for endpoint, key_env, expected_header in cases:
                     with self.subTest(backend=backend, endpoint=endpoint, key_env=key_env):
                         adapter = resolve_asr_adapter(backend, endpoint=endpoint, api_key_env=key_env, vault=self.vault)
                         assert adapter is not None
                         adapter.transcribe(audio)
-                        request = open_request.call_args.args[0]
+                        request = open_request.open.call_args.args[0]
                         self.assertEqual(request.get_header("Authorization"), expected_header)
 
     def test_mlx_whisper_bounds_timestamps_to_decoded_audio(self) -> None:

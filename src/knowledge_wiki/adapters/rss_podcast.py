@@ -9,8 +9,7 @@ import xml.etree.ElementTree as ET
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs, urljoin, urlparse
-from urllib.request import Request, urlopen
+from urllib.parse import parse_qs, urljoin, urlparse, urlsplit
 
 from ..asr import (
     ASRAdapter,
@@ -26,6 +25,7 @@ from .base import (
     CapturePayload,
     HttpFetcher,
     enrich_network_repair_hints,
+    safe_http_get,
     transcript_repair_hints,
 )
 
@@ -138,7 +138,11 @@ def _discover_rss_link(raw_html: str, base_url: str) -> str | None:
     parser = _PodcastPageMetaParser()
     parser.feed(raw_html)
     if parser.rss_links:
-        return urljoin(base_url, parser.rss_links[0])
+        try:
+            resolved = urljoin(base_url, parser.rss_links[0])
+            return resolved if urlsplit(resolved).scheme.lower() in {"http", "https"} else None
+        except ValueError:
+            return None
     return None
 
 
@@ -186,9 +190,9 @@ def _parse_xiaoyuzhou_episode(raw_html: str, eid: str) -> dict[str, Any]:
 
 def default_http_get(url: str, timeout: int = 30) -> bytes:
     """HTTP GET with explicit timeout and user-agent."""
-    req = Request(url, headers={"User-Agent": "knowledge-wiki/0.1 (+local-research)"})
-    with urlopen(req, timeout=timeout) as resp:
-        return resp.read()
+
+    return safe_http_get(url, timeout, headers={"User-Agent": "knowledge-wiki/0.1 (+local-research)"})
+
 
 
 def parse_apple_podcast_url(url: str) -> tuple[str, str | None] | None:
@@ -240,7 +244,8 @@ def _child_text(elem: ET.Element, *names: str) -> str:
 def _rss_url(base: str, reference: str) -> str:
     try:
         resolved = urljoin(base, reference)
-        urlparse(resolved)
+        if urlsplit(resolved).scheme.lower() not in {"http", "https"}:
+            return ""
     except ValueError:
         return ""
     return resolved

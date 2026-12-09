@@ -11,7 +11,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlencode, urlparse, urlunparse
-from urllib.request import Request, urlopen
+from urllib.request import Request
 
 from ..asr import (
     ASRAdapter,
@@ -26,7 +26,9 @@ from ..vault import sha256_bytes
 from .base import (
     CapturePayload,
     HttpFetcher,
+    build_safe_http_opener,
     enrich_network_repair_hints,
+    safe_http_get,
     transcript_repair_hints,
 )
 
@@ -62,15 +64,12 @@ def default_http_get(url: str, timeout: int = 30, *, user_agent: str | None = No
         "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
         "(KHTML, like Gecko) Chrome/125.0 Safari/537.36"
     )
-    req = Request(
-        url,
-        headers={
+    return safe_http_get(url, timeout, headers={
             "User-Agent": ua,
             "Accept-Language": "en-US,en;q=0.9,zh-CN;q=0.8",
-        },
-    )
-    with urlopen(req, timeout=timeout) as resp:
-        return resp.read()
+
+        })
+
 
 
 def _fetch_innertube_player(video_id: str, *, timeout: int = 20) -> dict[str, Any]:
@@ -94,7 +93,9 @@ def _fetch_innertube_player(video_id: str, *, timeout: int = 20) -> dict[str, An
             "User-Agent": _ANDROID_USER_AGENT,
         },
     )
-    with urlopen(req, timeout=timeout) as resp:
+
+    with build_safe_http_opener(allow_private=False).open(req, timeout=timeout) as resp:
+
         data = json.loads(resp.read().decode("utf-8", errors="replace"))
     if not isinstance(data, dict):
         raise ValueError("InnerTube returned non-object JSON")

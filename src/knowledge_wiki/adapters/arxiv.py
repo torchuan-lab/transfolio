@@ -12,7 +12,6 @@ from pathlib import Path
 from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
-from urllib.request import Request, urlopen
 
 from ..asr import ASRAdapter
 from ..errors import ErrorCode, WikiError
@@ -22,6 +21,7 @@ from .base import (
     HttpFetcher,
     enrich_network_repair_hints,
     is_network_restricted_error,
+    safe_http_get,
 )
 
 ARXIV_API = "https://export.arxiv.org/api/query"
@@ -51,15 +51,20 @@ def extract_arxiv_id(url: str) -> tuple[str, str] | None:
 
 def default_http_get(url: str, timeout: int = 30, *, max_attempts: int = 3) -> bytes:
     """HTTP GET with bounded retry/backoff for transient arXiv errors."""
-    req = Request(url, headers={"User-Agent": "knowledge-wiki/0.1 (+local-research)"})
     last_err: Exception | None = None
     attempts = max(1, max_attempts)
     for attempt in range(attempts):
         try:
-            with urlopen(req, timeout=timeout) as resp:
-                return resp.read()
+
+            return safe_http_get(url, timeout, headers={"User-Agent": "knowledge-wiki/0.1 (+local-research)"})
+
         except (HTTPError, URLError, TimeoutError, OSError) as exc:
             last_err = exc
+            if isinstance(exc, URLError) and any(
+                marker in str(exc)
+                for marker in ("Blocked non-public", "Unsupported HTTP URL", "Invalid HTTP URL")
+            ):
+                raise
             if isinstance(exc, HTTPError) and exc.code in (403, 404, 410):
                 raise
             if is_network_restricted_error(exc):

@@ -8,9 +8,11 @@ from unittest.mock import patch
 
 from test_m2_evidence import WikiFixture
 
+from knowledge_wiki.capture import read_source_evidence
 from knowledge_wiki.errors import ErrorCode, WikiError
 from knowledge_wiki.proposals import (
     amend_proposal,
+    list_proposals,
     prepare_ingest,
     review_proposal,
     seal_proposal,
@@ -41,6 +43,30 @@ class TestM2Safety(WikiFixture):
 
     def proposal_file(self, proposal: dict, name: str) -> Path:
         return (self.root / proposal["review_md_path"]).with_name(name)
+
+    def test_proposal_artifact_symlinks_are_rejected_or_skipped(self) -> None:
+        external = self.root.parent / "proposal-secret.md"
+        external.write_text("EXTERNAL SECRET", encoding="utf-8")
+        for name in ("candidate.md", "summary.md"):
+            proposal = self.seal("symlink-" + name.split(".")[0])
+            artifact = self.proposal_file(proposal, name)
+            artifact.unlink()
+            artifact.symlink_to(external)
+            with self.subTest(name=name), self.assertRaises(WikiError) as caught:
+                review_proposal(self.vault, proposal["proposal_id"])
+            self.assertEqual(caught.exception.error_code, ErrorCode.SCOPE_VIOLATION)
+            listed = list_proposals(self.vault, status="all")
+            self.assertNotIn(proposal["proposal_id"], {item["proposal_id"] for item in listed})
+            self.assertNotIn("EXTERNAL SECRET", json.dumps(listed))
+
+    def test_source_evidence_version_must_be_single_component(self) -> None:
+        self.vault.source_registry_dir.mkdir(parents=True, exist_ok=True)
+        (self.vault.source_registry_dir / "source-a.json").write_text(
+            json.dumps({"source_id": "source-a", "current_version": "v1"}), encoding="utf-8"
+        )
+        with self.assertRaises(WikiError) as caught:
+            read_source_evidence(self.vault, "source-a", version="../source-b/v1")
+        self.assertEqual(caught.exception.error_code, ErrorCode.SCOPE_VIOLATION)
 
     def test_query_and_review_do_not_take_write_lock_or_change_any_file(self) -> None:
         self.publish(self.seal("published"))

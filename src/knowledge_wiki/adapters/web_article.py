@@ -9,12 +9,16 @@ from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
-from urllib.request import Request, urlopen
 
 from ..asr import ASRAdapter
 from ..errors import ErrorCode, WikiError
 from ..vault import sha256_bytes
-from .base import CapturePayload, HttpFetcher, enrich_network_repair_hints
+from .base import (
+    CapturePayload,
+    HttpFetcher,
+    enrich_network_repair_hints,
+    safe_http_get,
+)
 from .pdf import STDLIB_PDF_WARNING, extract_pdf_bytes, render_pdf_evidence_md
 
 _HTML_HINT_RE = re.compile(r"<(?:!doctype|html|head|body|article|main|div|p)\b", re.IGNORECASE)
@@ -41,15 +45,11 @@ def web_article_source_id(url: str) -> str:
 
 def default_http_get(url: str, timeout: int = 30) -> bytes:
     """HTTP GET with explicit User-Agent and timeout."""
-    req = Request(
-        url,
-        headers={
+    return safe_http_get(url, timeout, headers={
             "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0 Safari/537.36",
             "Accept": "text/html,application/xhtml+xml,text/markdown,text/plain,application/pdf;q=0.9,*/*;q=0.8",
-        },
-    )
-    with urlopen(req, timeout=timeout) as resp:
-        return resp.read()
+        })
+
 
 
 class _WebArticleHtmlParser(HTMLParser):

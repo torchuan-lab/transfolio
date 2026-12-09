@@ -35,6 +35,7 @@ from .asr import (
 )
 from .earnings import extract_earnings_context
 from .errors import ErrorCode, WikiError
+from .evidence import source_evidence_path
 from .feeds import (
     episode_display_fields,
     format_duration_display,
@@ -584,11 +585,7 @@ def read_source_evidence(
             repair_hints={"status": reg.get("status"), "last_error": reg.get("last_error")},
         )
 
-    evidence_path = (vault.sources_dir / source_id / str(resolved_version) / "evidence.md").resolve()
-    try:
-        evidence_path.relative_to(vault.sources_dir.resolve())
-    except ValueError as exc:
-        raise WikiError(ErrorCode.INVALID_INPUT, "Invalid source_id or version path.") from exc
+    evidence_path = source_evidence_path(vault, source_id, str(resolved_version))
 
     if not evidence_path.is_file():
         raise WikiError(

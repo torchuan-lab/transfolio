@@ -219,6 +219,8 @@ TransFolio's zero-dependency local MCP stdio server (`io.github.tonylt/transfoli
 
 Local-only sources and topics are redacted from MCP by default; set `privacy.mcp_expose_local_only = true` in the Vault config only when the MCP client is trusted.
 
+In the `bridge` profile, `wiki_feed_sync` rejects `with_digest`, `digest_backend`, and `max_digests`. MCP also blocks configuring or invoking the custom `command` auto-digest backend; configure and run it with the local `folio` CLI instead.
+
 | Profile | Default For | Tools | Included Capabilities |
 | --- | --- | --- | --- |
 | `bridge` | `codex`, `claude-code`, `folio agent` | 6 | Host-network tools (`wiki_capture`, `wiki_list_episodes`, `wiki_feed_*`, `wiki_asr_status`) while Skills + CLI handle local Vault work |

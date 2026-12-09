@@ -3,12 +3,18 @@
 from __future__ import annotations
 
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from knowledge_wiki.auto_digest import (
+    ClaudeDigestRunner,
+    CodexDigestRunner,
+    CustomCommandDigestRunner,
+    _validate_config,
     configure_auto_digest,
     read_auto_digest_config,
     resolve_digest_runner,
@@ -48,6 +54,32 @@ class TestAutoDigest(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
+    def test_cli_runners_filter_environment_and_claude_tools(self):
+        for runner, own_key, own_value, excluded in (
+            (ClaudeDigestRunner(), "ANTHROPIC_API_KEY", "claude-secret", "OPENAI_API_KEY"),
+            (CodexDigestRunner(), "OPENAI_API_KEY", "codex-secret", "ANTHROPIC_API_KEY"),
+        ):
+            env = {own_key: own_value, excluded: "cross-provider", "AWS_SECRET_ACCESS_KEY": "aws-secret",
+                   "GITHUB_TOKEN": "github-secret", "STRIPE_API_KEY": "stripe-secret", "PATH": "/bin"}
+            observed = {}
+            with patch.dict(os.environ, env, clear=True), patch(
+                "knowledge_wiki.auto_digest.subprocess.run",
+                side_effect=lambda *args, _observed=observed, **kwargs: _observed.update(kwargs)
+                or SimpleNamespace(returncode=0, stdout="", stderr=""),
+            ):
+                runner._invoke(self.vault, ["cli"], 10)
+            child_env = observed["env"]
+            self.assertEqual(child_env[own_key], own_value)
+            self.assertEqual(child_env["TRANSFOLIO_VAULT"], str(self.vault.root))
+            for secret in (excluded, "AWS_SECRET_ACCESS_KEY", "GITHUB_TOKEN", "STRIPE_API_KEY"):
+                self.assertNotIn(secret, child_env)
+
+        with patch("knowledge_wiki.auto_digest.shutil.which", return_value="/usr/bin/claude"), patch.object(
+            ClaudeDigestRunner, "_invoke", return_value={}
+        ) as invoke:
+            ClaudeDigestRunner().run(self.vault, "prompt", timeout_seconds=2)
+        self.assertEqual(invoke.call_args.args[1][-1], "Read,Write,Edit")
+
     def test_config_defaults_persists_and_validates(self):
         self.assertFalse(read_auto_digest_config(self.vault)["enabled"])
         cfg = configure_auto_digest(self.vault, enabled=True, max_digests_per_day=4)
@@ -56,6 +88,38 @@ class TestAutoDigest(unittest.TestCase):
         for kwargs in ({"max_digests_per_day": -1}, {"backend": "wat"}):
             with self.assertRaises(WikiError):
                 configure_auto_digest(self.vault, **kwargs)
+
+
+    def test_command_backend_explicitly_forwards_only_configured_env_names(self):
+        config = configure_auto_digest(
+            self.vault,
+            backend="command",
+            command_template="echo {{prompt_file}}",
+            command_env_vars=["OPENAI_API_KEY", "OPENAI_API_KEY"],
+        )
+        self.assertEqual(config["command_env_vars"], ["OPENAI_API_KEY"])
+        runner = resolve_digest_runner(
+            "command",
+            command_template=config["command_template"],
+            allowed_env_vars=tuple(config["command_env_vars"]),
+        )
+        self.assertIsInstance(runner, CustomCommandDigestRunner)
+        observed = {}
+        with patch.dict(
+            os.environ,
+            {"OPENAI_API_KEY": "selected", "UNSELECTED_SECRET": "stripped", "PATH": "/bin"},
+            clear=True,
+        ), patch(
+            "knowledge_wiki.auto_digest.subprocess.run",
+            side_effect=lambda *args, **kwargs: observed.update(kwargs)
+            or SimpleNamespace(returncode=0, stdout="", stderr=""),
+        ):
+            runner._invoke(self.vault, ["cmd"], 10)
+        self.assertEqual(observed["env"]["OPENAI_API_KEY"], "selected")
+        self.assertNotIn("UNSELECTED_SECRET", observed["env"])
+        for names in (["BAD-NAME"], ["OPENAI_API_KEY=secret"], "OPENAI_API_KEY"):
+            with self.subTest(names=names), self.assertRaises(WikiError):
+                _validate_config({"command_env_vars": names})
 
     def test_validates_success_and_repairs_once(self):
         report = {

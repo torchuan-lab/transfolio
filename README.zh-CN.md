@@ -217,6 +217,8 @@ TransFolio 内置零依赖本地 stdio MCP 服务（`io.github.tonylt/transfolio
 
 MCP 默认隐藏本地专属来源和主题；仅在信任 MCP 客户端时，才在 Vault 配置中设置 `privacy.mcp_expose_local_only = true`。
 
+在 `bridge` Profile 中，`wiki_feed_sync` 会拒绝 `with_digest`、`digest_backend` 和 `max_digests`。MCP 也会阻止配置或调用自定义 `command` 自动整理稿后端；请改用本地 `folio` CLI 配置和运行。
+
 | Profile | 默认适用客户端 | 工具数 | 包含能力 |
 | --- | --- | --- | --- |
 | `bridge` | `codex`、`claude-code`、`folio agent` | 6 | 宿主机联网桥接工具（`wiki_capture`、`wiki_list_episodes`、`wiki_feed_*`、`wiki_asr_status`），本地 Vault 工作流交由 Skills + CLI 执行 |

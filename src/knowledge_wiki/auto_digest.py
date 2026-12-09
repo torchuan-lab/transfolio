@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -36,6 +37,7 @@ DEFAULT_AUTO_DIGEST_CONFIG = {
     "max_digests_per_day": 3,
     "max_source_chars": 120000,
     "command_template": None,
+    "command_env_vars": [],
 }
 VALID_DIGEST_BACKENDS = ("auto", "local", "codex", "claude", "command")
 
@@ -56,6 +58,14 @@ def _validate_config(config: dict[str, Any]) -> dict[str, Any]:
         raise WikiError(
             ErrorCode.INVALID_INPUT, "command_template is required for command backend"
         )
+    env_vars = merged.get("command_env_vars", [])
+    if not isinstance(env_vars, list) or any(
+        not isinstance(name, str)
+        or re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name) is None
+        for name in env_vars
+    ):
+        raise WikiError(ErrorCode.INVALID_INPUT, "command_env_vars must be a list of POSIX environment variable names")
+    merged["command_env_vars"] = list(dict.fromkeys(env_vars))
     template = merged.get("command_template")
     if template is not None and not isinstance(template, str):
         raise WikiError(ErrorCode.INVALID_INPUT, "command_template must be a string")
@@ -83,6 +93,7 @@ def configure_auto_digest(
     max_digests_per_day: int | None = None,
     max_source_chars: int | None = None,
     command_template: str | None = None,
+    command_env_vars: list[str] | None = None,
 ) -> dict[str, Any]:
     with vault.write_lock():
         try:
@@ -99,6 +110,7 @@ def configure_auto_digest(
             "max_digests_per_day": max_digests_per_day,
             "max_source_chars": max_source_chars,
             "command_template": command_template,
+            "command_env_vars": command_env_vars,
         }
         current.update(
             {key: value for key, value in updates.items() if value is not None}
@@ -119,6 +131,22 @@ class DigestRunner(Protocol):
 
 class _CliRunner:
     executable: str
+    allowed_env_prefixes: tuple[str, ...] = ()
+    allowed_env_vars: tuple[str, ...] = ()
+
+    def _build_subprocess_env(self, vault: Vault) -> dict[str, str]:
+        baseline = {
+            "PATH", "HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "TEMP", "TMP", "LANG", "TERM",
+            "COLORTERM", "TZ", "NO_COLOR", "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE",
+            "NODE_EXTRA_CA_CERTS", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy",
+            "https_proxy", "all_proxy", "no_proxy", "PYTHONPATH", "PYTHONUTF8",
+        }
+        env = {
+            key: value for key, value in os.environ.items()
+            if key in baseline or key in self.allowed_env_vars or key.startswith(("LC_", "XDG_", *self.allowed_env_prefixes))
+        }
+        env["TRANSFOLIO_VAULT"] = str(vault.root)
+        return env
 
     def _invoke(
         self, vault: Vault, argv: list[str], timeout_seconds: int
@@ -126,7 +154,7 @@ class _CliRunner:
         proc = subprocess.run(
             argv,
             cwd=vault.root,
-            env={**os.environ, "TRANSFOLIO_VAULT": str(vault.root)},
+            env=self._build_subprocess_env(vault),
             capture_output=True,
             text=True,
             timeout=timeout_seconds,
@@ -140,6 +168,7 @@ class _CliRunner:
 
 class CodexDigestRunner(_CliRunner):
     backend_name = "codex"
+    allowed_env_prefixes = ("OPENAI_", "CODEX_")
 
     def run(self, vault: Vault, prompt: str, *, timeout_seconds: int) -> dict[str, Any]:
         if not shutil.which("codex"):
@@ -156,6 +185,7 @@ class CodexDigestRunner(_CliRunner):
 
 class ClaudeDigestRunner(_CliRunner):
     backend_name = "claude"
+    allowed_env_prefixes = ("ANTHROPIC_", "CLAUDE_")
 
     def run(self, vault: Vault, prompt: str, *, timeout_seconds: int) -> dict[str, Any]:
         if not shutil.which("claude"):
@@ -166,7 +196,7 @@ class ClaudeDigestRunner(_CliRunner):
             )
         return self._invoke(
             vault,
-            ["claude", "-p", prompt, "--allowedTools", "Read,Write,Edit,Bash"],
+            ["claude", "-p", prompt, "--allowedTools", "Read,Write,Edit"],
             timeout_seconds,
         )
 
@@ -174,9 +204,16 @@ class ClaudeDigestRunner(_CliRunner):
 class CustomCommandDigestRunner(_CliRunner):
     backend_name = "command"
 
-    def __init__(self, command_template: str, values: dict[str, str] | None = None):
+    def __init__(
+        self,
+        command_template: str,
+        values: dict[str, str] | None = None,
+        *,
+        allowed_env_vars: tuple[str, ...] = (),
+    ):
         self.command_template = command_template
         self.values = values or {}
+        self.allowed_env_vars = allowed_env_vars
 
     def run(self, vault: Vault, prompt: str, *, timeout_seconds: int) -> dict[str, Any]:
         with tempfile.NamedTemporaryFile(
@@ -199,7 +236,8 @@ class CustomCommandDigestRunner(_CliRunner):
 
 
 def resolve_digest_runner(
-    backend: str = "auto", *, command_template: str | None = None
+    backend: str = "auto", *, command_template: str | None = None,
+    allowed_env_vars: tuple[str, ...] = (),
 ) -> DigestRunner:
     if backend not in VALID_DIGEST_BACKENDS:
         raise WikiError(
@@ -217,7 +255,9 @@ def resolve_digest_runner(
     elif backend == "claude" and shutil.which("claude"):
         return ClaudeDigestRunner()
     elif backend == "command" and command_template:
-        return CustomCommandDigestRunner(command_template)
+        return CustomCommandDigestRunner(
+            command_template, allowed_env_vars=allowed_env_vars
+        )
     raise WikiError(
         ErrorCode.ADAPTER_UNSUPPORTED,
         f"Digest backend '{backend}' is unavailable",
@@ -386,7 +426,11 @@ def run_auto_digest(
     if privacy_scope == "local_only" and runner is None and backend in {"auto", "codex", "claude", "command"}:
         assert_cli_backend_allowed(backend, privacy_scope=privacy_scope, target=source_id, stage="auto_digest")
     resolved_runner = runner or resolve_digest_runner(
-        backend, command_template=command_template
+        backend,
+        command_template=command_template,
+        allowed_env_vars=tuple(
+            read_auto_digest_config(vault).get("command_env_vars", ())
+        ),
     )
     if privacy_scope == "local_only" and getattr(resolved_runner, "is_local_only_safe", False) is not True:
         selected_backend = getattr(resolved_runner, "backend_name", backend)

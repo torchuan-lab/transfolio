@@ -614,8 +614,8 @@ def review_proposal(vault: Vault, proposal_id: str, *, revision: int | None = No
     sources = [] if proposal.get("operation") == "revert" else proposal["target_sources"]
     reasons = stale_reasons(vault, proposal, sources)
     review_rel = vault.relpath(vault.checked_path(path.parent / "review.md"))
-    cand_path = path.parent / "candidate.md"
-    sum_path = path.parent / "summary.md"
+    cand_path = vault.checked_path(path.parent / "candidate.md")
+    sum_path = vault.checked_path(path.parent / "summary.md")
     candidate = cand_path.read_text(encoding="utf-8", errors="replace") if cand_path.is_file() else ""
     summary = sum_path.read_text(encoding="utf-8", errors="replace") if sum_path.is_file() else ""
     card = build_review_card(
@@ -656,6 +656,10 @@ def list_proposals(
 
     entries: list[dict[str, Any]] = []
     for directory in sorted(reviews_root.glob("prop-*"), reverse=True):
+        try:
+            directory = vault.checked_path(directory)
+        except WikiError:
+            continue
         if not directory.is_dir():
             continue
         revs = _revisions(vault, directory)
@@ -666,17 +670,18 @@ def list_proposals(
         for rev in target_revs:
             try:
                 proposal, path = load_proposal(vault, directory.name, rev)
+                if topic_id is not None and proposal.get("topic_id") != topic_id:
+                    continue
+                prop_status = str(proposal.get("status") or "")
+                if status != "all" and prop_status != status:
+                    continue
+                sources = [] if proposal.get("operation") == "revert" else proposal.get("target_sources", [])
+                reasons = stale_reasons(vault, proposal, sources)
+                cand_path = vault.checked_path(path.parent / "candidate.md")
+                sum_path = vault.checked_path(path.parent / "summary.md")
+                review_md_path = vault.relpath(vault.checked_path(path.parent / "review.md"))
             except WikiError:
                 continue
-            if topic_id is not None and proposal.get("topic_id") != topic_id:
-                continue
-            prop_status = str(proposal.get("status") or "")
-            if status != "all" and prop_status != status:
-                continue
-            sources = [] if proposal.get("operation") == "revert" else proposal.get("target_sources", [])
-            reasons = stale_reasons(vault, proposal, sources)
-            cand_path = path.parent / "candidate.md"
-            sum_path = path.parent / "summary.md"
             candidate = cand_path.read_text(encoding="utf-8", errors="replace") if cand_path.is_file() else ""
             summary = sum_path.read_text(encoding="utf-8", errors="replace") if sum_path.is_file() else ""
             first_line = next((line.strip() for line in summary.splitlines() if line.strip()), "")
@@ -694,7 +699,7 @@ def list_proposals(
                     "source_count": len(proposal.get("target_sources") or []),
                     "citation_count": len(proposal.get("verified_citations") or []),
                     "sealed_at": proposal.get("sealed_at"),
-                    "review_md_path": vault.relpath(path.parent / "review.md"),
+                    "review_md_path": review_md_path,
                     "seal_sha256": proposal.get("seal_sha256"),
                     "summary_first_line": first_line[:200],
                     **({"privacy_scope": proposal["privacy_scope"]} if proposal.get("privacy_scope") else {}),

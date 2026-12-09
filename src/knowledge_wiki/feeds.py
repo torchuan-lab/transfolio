@@ -12,9 +12,12 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlencode, urlparse
-from urllib.request import Request, urlopen
 
-from .adapters.base import HttpFetcher, enrich_network_repair_hints
+from .adapters.base import (
+    HttpFetcher,
+    enrich_network_repair_hints,
+    safe_http_get,
+)
 from .adapters.rss_podcast import (
     _discover_rss_link,
     _parse_rss_episodes,
@@ -123,15 +126,12 @@ def _strip_tags(raw: str) -> str:
 
 def default_http_get(url: str, timeout: int = 25) -> bytes:
     """HTTP GET with explicit User-Agent and timeout."""
-    req = Request(
-        url,
-        headers={
+    return safe_http_get(url, timeout, headers={
             "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0 Safari/537.36",
             "Accept-Language": "en-US,en;q=0.9,zh-CN;q=0.8",
-        },
-    )
-    with urlopen(req, timeout=timeout) as resp:
-        return resp.read()
+
+        })
+
 
 
 def parse_youtube_container_url(url: str) -> dict[str, str] | None:

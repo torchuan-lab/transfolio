@@ -9,6 +9,11 @@ import unittest
 from pathlib import Path
 
 from knowledge_wiki.adapters.pdf import extract_pdf_document
+from knowledge_wiki.adapters.rss_podcast import (
+    _discover_rss_link,
+    _parse_rss_episodes,
+    _rss_url,
+)
 from knowledge_wiki.adapters.web_article import web_article_source_id
 from knowledge_wiki.adapters.youtube import (
     _pick_ytdlp_subtitles,
@@ -98,6 +103,20 @@ class TestExtendedAdapters(unittest.TestCase):
         os.environ.clear()
         os.environ.update(self._old_env)
         self._tmp.cleanup()
+
+    def test_rss_and_discovery_reject_file_urls_before_fetch(self) -> None:
+        self.assertEqual(_rss_url("https://pod.example/feed.xml", "file:///etc/hosts"), "")
+        self.assertIsNone(_discover_rss_link(
+            '<link rel="alternate" type="application/rss+xml" href="file:///etc/hosts">',
+            "https://pod.example/",
+        ))
+        feed = b'''<rss xmlns:podcast="https://podcastindex.org/namespace/1.0"><channel><title>Safe</title><item>
+          <title>Episode</title><guid>safe-1</guid><enclosure url="file:///etc/hosts" type="audio/mpeg"/>
+          <podcast:transcript url="file:///etc/hosts" type="text/vtt"/>
+        </item></channel></rss>'''
+        _, episodes = _parse_rss_episodes(feed, base_url="https://pod.example/feed.xml")
+        self.assertEqual(episodes[0]["transcript_urls"], [])
+        self.assertEqual(episodes[0]["audio_url"], "")
 
     def test_youtube_url_parsing_and_watch_page_json3_capture(self) -> None:
         self.assertEqual(extract_youtube_video_id("https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=42s"), "dQw4w9WgXcQ")

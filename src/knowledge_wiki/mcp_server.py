@@ -998,6 +998,22 @@ class KnowledgeWikiMcpServer:
                     backfill_limit=args.get("backfill_limit"),
                 )
             elif name == "wiki_feed_sync":
+                requested_backend = str(args.get("digest_backend") or "").strip().lower()
+                with_digest = bool(args.get("with_digest", False))
+                if self.profile == "bridge" and (
+                    with_digest or args.get("digest_backend") is not None or args.get("max_digests") is not None
+                ):
+                    raise WikiError(
+                        ErrorCode.SCOPE_VIOLATION,
+                        "Automatic digesting is disabled in the MCP bridge profile.",
+                        stage="mcp",
+                        repair_hints={"action": "Run `folio feed sync --with-digest` directly from a host terminal or configure auto-digest locally."},
+                    )
+                if requested_backend == "command":
+                    raise WikiError(ErrorCode.SCOPE_VIOLATION, "Custom command digest backend cannot be invoked via MCP.", stage="mcp")
+                if with_digest and self.profile != "bridge" and requested_backend == "":
+                    if read_auto_digest_config(vault).get("backend") == "command":
+                        raise WikiError(ErrorCode.SCOPE_VIOLATION, "Custom command digest backend cannot be invoked via MCP.", stage="mcp")
                 data = sync_subscriptions(
                     vault,
                     sub_id=args.get("sub_id"),
@@ -1021,6 +1037,10 @@ class KnowledgeWikiMcpServer:
                     vault, log_lines=int(args.get("log_lines", 10))
                 )
             elif name == "wiki_feed_digest_config":
+                if str(args.get("backend") or "").strip().lower() == "command" or (
+                    args.get("command_template") not in (None, "")
+                ) or ("command_env_vars" in args and args.get("command_env_vars") is not None):
+                    raise WikiError(ErrorCode.SCOPE_VIOLATION, "Custom command digest backend cannot be configured via MCP.", stage="mcp")
                 keys = (
                     "enabled",
                     "backend",
@@ -1047,8 +1067,14 @@ class KnowledgeWikiMcpServer:
                         state = {}
                     data["today_used"] = int(state.get("daily_digest_counts", {}).get(date.today().isoformat(), 0))
             elif name == "wiki_feed_schedule":
+                requested_backend = str(args.get("digest_backend") or "").strip().lower()
+                if requested_backend == "command":
+                    raise WikiError(ErrorCode.SCOPE_VIOLATION, "Custom command digest backend cannot be invoked via MCP.", stage="mcp")
                 action = args.get("action")
                 if action == "install":
+                    if bool(args.get("with_digest", False)) and requested_backend == "":
+                        if read_auto_digest_config(vault).get("backend") == "command":
+                            raise WikiError(ErrorCode.SCOPE_VIOLATION, "Custom command digest backend cannot be invoked via MCP.", stage="mcp")
                     window = args.get("window")
                     every = args.get("every")
                     at = args.get("at")

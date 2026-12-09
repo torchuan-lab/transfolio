@@ -17,7 +17,11 @@ from unittest import mock
 from urllib.error import URLError
 
 from knowledge_wiki.adapters.arxiv import ArxivAdapter
-from knowledge_wiki.adapters.base import is_network_restricted_error
+from knowledge_wiki.adapters.base import (
+    _ValidatingRedirectHandler,
+    is_network_restricted_error,
+    validate_http_url,
+)
 from knowledge_wiki.adapters.rss_podcast import RssPodcastAdapter
 from knowledge_wiki.errors import ErrorCode, WikiError
 from knowledge_wiki.installer import (
@@ -53,6 +57,66 @@ PKG_ROOT = Path(__file__).resolve().parents[1]
 
 
 class TestMcpProfilesAndExtensions(unittest.TestCase):
+    def test_safe_http_url_rejects_local_and_non_http_targets(self):
+        for url in (
+            "file:///etc/hosts", "ftp://example.test/file", "http://127.0.0.1:8000/",
+            "http://localhost/", "http://169.254.169.254/latest/meta-data/", "http://224.0.0.1/",
+        ):
+            with self.subTest(url=url), self.assertRaises(URLError):
+                validate_http_url(url)
+        self.assertEqual(validate_http_url("http://127.0.0.1/", allow_private=True), "http://127.0.0.1/")
+
+    def test_redirect_handler_blocks_file_and_private_redirects(self):
+        from urllib.request import Request
+
+        handler = _ValidatingRedirectHandler()
+        request = Request("https://example.test/start")
+        for target in ("file:///etc/hosts", "http://127.0.0.1/private"):
+            with self.subTest(target=target), self.assertRaises(URLError):
+                handler.redirect_request(request, None, 302, "Found", {}, target)
+
+    def test_mcp_profiles_refuse_digest_command_backend(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / "vault"
+            init_vault(root)
+            config = load_vault(root).config_path
+            raw = json.loads(config.read_text(encoding="utf-8"))
+            raw["auto_digest"] = {"enabled": True, "backend": "command", "command_template": "echo ok"}
+            config.write_text(json.dumps(raw), encoding="utf-8")
+            bridge = KnowledgeWikiMcpServer(default_vault=root, profile="bridge")
+            result = bridge.call_tool("wiki_feed_sync", {"with_digest": True})
+            self.assertTrue(result["isError"])
+            self.assertEqual(json.loads(result["content"][0]["text"])["error_code"], ErrorCode.SCOPE_VIOLATION)
+            full = KnowledgeWikiMcpServer(default_vault=root, profile="full")
+            for tool, args in (
+                ("wiki_feed_sync", {"digest_backend": "command"}),
+                ("wiki_feed_sync", {"with_digest": True}),
+                ("wiki_feed_digest_config", {"backend": "command", "command_env_vars": ["OPENAI_API_KEY"]}),
+                ("wiki_feed_digest_config", {"command_env_vars": []}),
+                ("wiki_feed_digest_config", {"backend": "command"}),
+                ("wiki_feed_digest_config", {"command_template": "echo secret"}),
+                ("wiki_feed_schedule", {"digest_backend": "command"}),
+                ("wiki_feed_schedule", {"action": "install", "every": "6h", "with_digest": True}),
+            ):
+                with self.subTest(tool=tool, args=args):
+                    result = full.call_tool(tool, args)
+                    self.assertTrue(result["isError"])
+                    self.assertEqual(json.loads(result["content"][0]["text"])["error_code"], ErrorCode.SCOPE_VIOLATION)
+            for tool, args in (
+                ("wiki_feed_sync", {"with_digest": True, "digest_backend": "auto"}),
+                ("wiki_feed_schedule", {"action": "install", "every": "6h", "with_digest": True, "digest_backend": "auto", "load": False}),
+            ):
+                with self.subTest(tool=tool, args=args):
+                    if tool == "wiki_feed_schedule":
+                        with mock.patch(
+                            "knowledge_wiki.mcp_server.install_feed_schedule",
+                            return_value={"installed": True},
+                        ):
+                            result = full.call_tool(tool, args)
+                    else:
+                        result = full.call_tool(tool, args)
+                    self.assertFalse(result["isError"])
+
     def test_vault_env_precedence_and_client_config_hints(self):
         old_transfolio = os.environ.pop("TRANSFOLIO_VAULT", None)
         old_kw = os.environ.pop("KW_VAULT", None)

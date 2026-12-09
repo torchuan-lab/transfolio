@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any, Callable, Protocol
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
-from urllib.request import ProxyHandler, Request, build_opener, urlopen
+from urllib.request import Request, urlopen
 
 from .errors import ErrorCode, WikiError
 
@@ -29,9 +29,11 @@ def _is_loopback_endpoint(url: str) -> bool:
 
 
 def _open_asr_request(req: Request, *, timeout: int):
-    if _is_loopback_endpoint(req.full_url) and urlopen is _DEFAULT_URLOPEN:
-        return build_opener(ProxyHandler({})).open(req, timeout=timeout)
-    return urlopen(req, timeout=timeout)
+    from .adapters.base import build_safe_http_opener
+
+    return build_safe_http_opener(
+        allow_private=True, bypass_proxy=_is_loopback_endpoint(req.full_url)
+    ).open(req, timeout=timeout)
 
 
 def probe_audio_duration(audio_path: Path, *, timeout_seconds: float = 15.0) -> float | None:
@@ -455,18 +457,40 @@ def write_vault_asr_config(vault: Any, asr_cfg: dict[str, Any] | None) -> dict[s
 
 
 class OpenAIHttpASRAdapter:
-    """HTTP client adapter for OpenAI-compatible transcription endpoints."""
+    """HTTP client adapter for OpenAI-compatible transcription endpoints.
 
-    def __init__(self, *, name: str = "openai-compatible", endpoint: str = DEFAULT_ASR_ENDPOINT, model: str = DEFAULT_QWEN_ASR_MODEL, api_key_env: str | None = None, timeout_seconds: int = 1800, auto_start_hook: Callable[[], None] | None = None, prompt: str | None = None, vault: Any = None, chunk_threshold_seconds: float = 60.0, use_compute_lock: bool = False, compute_lock_timeout: float = 300.0, compute_lock_path: Path | None = None) -> None:
+    Works with Knowledge Wiki's managed local ASR server (`folio asr start` running
+    Qwen3-ASR via mlx-audio or Whisper via mlx-whisper / faster-whisper), any self-hosted
+    local server (vLLM, whisper.cpp, SenseVoice), or any cloud OpenAI-compatible endpoint.
+    """
+
+    def __init__(
+        self, *, name: str = "openai-compatible", endpoint: str = DEFAULT_ASR_ENDPOINT,
+        model: str = DEFAULT_QWEN_ASR_MODEL, api_key_env: str | None = None,
+        timeout_seconds: int = 1800, auto_start_hook: Callable[[], None] | None = None,
+        prompt: str | None = None, vault: Any = None, chunk_threshold_seconds: float = 60.0,
+        use_compute_lock: bool = False, compute_lock_timeout: float = 300.0,
+        compute_lock_path: Path | None = None,
+    ) -> None:
+        endpoint = endpoint.strip()
+        try:
+            parsed_endpoint = urlsplit(endpoint)
+            endpoint_hostname = parsed_endpoint.hostname
+        except ValueError as exc:
+            raise WikiError(ErrorCode.INVALID_INPUT, "ASR endpoint must be an HTTP or HTTPS URL with a hostname.") from exc
+        if parsed_endpoint.scheme.lower() not in {"http", "https"} or not endpoint_hostname:
+            raise WikiError(ErrorCode.INVALID_INPUT, "ASR endpoint must be an HTTP or HTTPS URL with a hostname.")
         self.name, self.endpoint, self.model = name, endpoint, model
-        self.api_key_env, self.timeout_seconds, self._auto_start_hook = api_key_env, timeout_seconds, auto_start_hook
+        self.api_key_env = api_key_env
+        self.timeout_seconds = timeout_seconds
+        self._auto_start_hook = auto_start_hook
         self.prompt, self.vault = prompt, vault
         self.chunk_threshold_seconds, self.use_compute_lock = chunk_threshold_seconds, use_compute_lock
         self.compute_lock_timeout, self.compute_lock_path = compute_lock_timeout, compute_lock_path
         self._retries = 0
 
     def _post_audio(self, body: bytes, boundary: str) -> str:
-        headers = {"Content-Type": f"multipart/form-data; boundary={boundary}"}
+        headers: dict[str, str] = {"Content-Type": f"multipart/form-data; boundary={boundary}"}
         if self.api_key_env:
             token = os.environ.get(self.api_key_env, "").strip()
             if not token:

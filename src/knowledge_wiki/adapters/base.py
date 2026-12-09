@@ -3,11 +3,19 @@
 from __future__ import annotations
 
 import errno
+import ipaddress
 import socket
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Protocol
 from urllib.error import HTTPError, URLError
+from urllib.parse import urljoin, urlsplit
+from urllib.request import (
+    HTTPRedirectHandler,
+    ProxyHandler,
+    Request,
+    build_opener,
+)
 
 from ..asr import ASRAdapter, TranscriptDocument
 
@@ -28,6 +36,64 @@ _NETWORK_BLOCK_PATTERNS = (
     "no route to host",
     "operation not permitted",
 )
+
+
+def validate_http_url(url: str, *, allow_private: bool = False) -> str:
+    """Validate an HTTP(S) URL and, by default, reject non-public destinations."""
+    try:
+        parsed = urlsplit(url.strip())
+        hostname = parsed.hostname
+        port = parsed.port
+    except ValueError as exc:
+        raise URLError(f"Invalid HTTP URL: {url}") from exc
+    if parsed.scheme.lower() not in {"http", "https"} or not hostname:
+        raise URLError(f"Unsupported HTTP URL: {url}")
+    if allow_private:
+        return url.strip()
+    if hostname.lower() == "localhost" or hostname.lower().endswith(".localhost"):
+        raise URLError(f"Blocked non-public host {hostname!r}")
+    try:
+        addresses = [ipaddress.ip_address(hostname)]
+    except ValueError:
+        try:
+            addresses = [ipaddress.ip_address(item[4][0]) for item in socket.getaddrinfo(
+                hostname, port or (443 if parsed.scheme.lower() == "https" else 80),
+                type=socket.SOCK_STREAM,
+            )]
+        except (socket.gaierror, OSError):
+            addresses = []
+    if any(not address.is_global or address.is_multicast for address in addresses):
+        raise URLError(f"Blocked non-public IP address {hostname!r}")
+    return url.strip()
+
+
+class _ValidatingRedirectHandler(HTTPRedirectHandler):
+    def __init__(self, *, allow_private: bool = False) -> None:
+        super().__init__()
+        self.allow_private = allow_private
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        destination = urljoin(req.full_url, newurl)
+        validate_http_url(destination, allow_private=self.allow_private)
+        return super().redirect_request(req, fp, code, msg, headers, destination)
+
+
+def build_safe_http_opener(*, allow_private: bool = False, bypass_proxy: bool = False):
+    handlers = [_ValidatingRedirectHandler(allow_private=allow_private)]
+    if bypass_proxy:
+        handlers.append(ProxyHandler({}))
+    return build_opener(*handlers)
+
+
+def safe_http_get(
+    url: str, timeout: int = 30, *, headers: dict[str, str] | None = None,
+    allow_private: bool = False,
+) -> bytes:
+    validate_http_url(url, allow_private=allow_private)
+    with build_safe_http_opener(allow_private=allow_private).open(
+        Request(url.strip(), headers=headers or {}), timeout=timeout
+    ) as resp:
+        return resp.read()
 
 
 def is_network_restricted_error(exc: BaseException | None) -> bool:

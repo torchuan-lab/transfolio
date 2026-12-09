@@ -14,8 +14,8 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.error import URLError
 from urllib.parse import urlparse
-from urllib.request import urlopen
 
+from .adapters.base import build_safe_http_opener
 from .asr import (
     DEFAULT_ASR_ENDPOINT,
     DEFAULT_QWEN_ASR_MODEL,
@@ -196,12 +196,18 @@ def _is_managed_asr_process(pid: int, endpoint: str | None = None) -> bool:
 
 
 def _probe_health(endpoint: str, *, timeout: float = 1.5) -> dict[str, Any] | None:
-    parsed = urlparse(endpoint)
-    if not parsed.scheme or not parsed.netloc:
+    try:
+        parsed = urlparse(endpoint)
+        if parsed.scheme not in ("http", "https") or not parsed.hostname:
+            return None
+    except ValueError:
         return None
     health_url = f"{parsed.scheme}://{parsed.netloc}/health"
     try:
-        with urlopen(health_url, timeout=timeout) as resp:
+        with build_safe_http_opener(
+            allow_private=True,
+            bypass_proxy=parsed.hostname in {"127.0.0.1", "localhost", "::1"},
+        ).open(health_url, timeout=timeout) as resp:
             if resp.status == 200:
                 data = json.loads(resp.read().decode("utf-8", errors="replace"))
                 return data if isinstance(data, dict) else {"ok": True}
