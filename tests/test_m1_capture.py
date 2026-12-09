@@ -10,7 +10,12 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from knowledge_wiki.asr import TranscriptDocument, TranscriptSegment, parse_json3, parse_vtt_or_srt
+from knowledge_wiki.asr import (
+    TranscriptDocument,
+    TranscriptSegment,
+    parse_json3,
+    parse_vtt_or_srt,
+)
 from knowledge_wiki.capture import capture_url, import_local_file
 from knowledge_wiki.errors import ErrorCode, WikiError
 from knowledge_wiki.vault import init_vault, load_vault

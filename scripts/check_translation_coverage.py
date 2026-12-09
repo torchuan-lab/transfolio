@@ -6,17 +6,23 @@ from __future__ import annotations
 import argparse
 import json
 import os
-from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import tokenize
 import trace
+from pathlib import Path
 from unittest.mock import patch
 
 from check_digest_coverage import (
-    PACKAGE, ROOT, changed_lines, cli_subprocess_runner, executable_lines,
-    has_git_identity, report, run_tests,
+    PACKAGE,
+    ROOT,
+    changed_lines,
+    cli_subprocess_runner,
+    executable_lines,
+    has_git_identity,
+    report,
+    run_tests,
 )
 
 BASELINE = "47ca0de"

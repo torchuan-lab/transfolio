@@ -15,13 +15,12 @@ from typing import Any, Callable
 from .errors import ErrorCode, WikiError
 from .hardware import (
     HardwareProfile,
-    enforce_free_disk_guard,
     load_model_presets,
     probe_hardware,
     recommend_tier,
 )
-from .vault import Vault, read_vault_config, save_vault_config
 from .privacy import assert_endpoint_allowed
+from .vault import Vault, read_vault_config, save_vault_config
 
 SLOT_ALIASES = {
     "chat": "llm_local",

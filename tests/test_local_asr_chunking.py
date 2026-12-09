@@ -2,16 +2,25 @@ from __future__ import annotations
 
 import json
 import sys
-import threading
 import tempfile
+import threading
 import types
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from itertools import pairwise
 from pathlib import Path
 from unittest.mock import patch
 
-from knowledge_wiki.asr import OpenAIHttpASRAdapter, build_asr_glossary_prompt, plan_pause_chunks
-from knowledge_wiki.asr_server import _LazyEngineRunner, _invoke_transcriber, create_asr_http_server
+from knowledge_wiki.asr import (
+    OpenAIHttpASRAdapter,
+    build_asr_glossary_prompt,
+    plan_pause_chunks,
+)
+from knowledge_wiki.asr_server import (
+    _invoke_transcriber,
+    _LazyEngineRunner,
+    create_asr_http_server,
+)
 from knowledge_wiki.errors import ErrorCode, WikiError
 from knowledge_wiki.hardware import HardwareProfile
 from knowledge_wiki.router import resolve_task_route
@@ -59,7 +68,7 @@ class LocalASRChunkingTests(unittest.TestCase):
         self.assertEqual(chunks, [(0.0, 42.0), (42.0, 92.0), (92.0, 135)])
         chunks = plan_pause_chunks([], 135)
         self.assertEqual(chunks, [(0.0, 45.0), (45.0, 90.0), (90.0, 135.0)])
-        self.assertTrue(all(a[1] == b[0] and a[1] > a[0] for a, b in zip(chunks, chunks[1:])))
+        self.assertTrue(all(a[1] == b[0] and a[1] > a[0] for a, b in pairwise(chunks)))
         self.assertEqual(chunks[-1][1], 135)
 
     def test_glossary_prompt_and_metric_allowlist(self):

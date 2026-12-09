@@ -24,6 +24,88 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  lint:
+    name: Lint
+    if: >-
+      ${{ (github.event_name == 'pull_request' && (
+        (github.event.repository.private && github.event.pull_request.head.repo.full_name == github.repository)
+        || (!github.event.repository.private && vars.TRANSFOLIO_CI_PUBLIC_LINUX == 'true')
+      ))
+      || (github.event_name == 'push'
+        && (github.event.repository.private || vars.TRANSFOLIO_CI_PUBLIC_LINUX == 'true'))
+      || (github.event_name == 'workflow_dispatch' && (github.event.repository.private || inputs.run_linux)) }}
+    runs-on: >-
+      ${{ fromJSON((!github.event.repository.private || (github.event_name == 'workflow_dispatch' && inputs.run_linux))
+        && '["ubuntu-latest"]' || '["self-hosted","macOS","ARM64","transfolio-macos"]') }}
+    timeout-minutes: 5
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Python 3.11 on Linux
+        if: runner.os == 'Linux'
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Select preinstalled Python 3.11 on macOS
+        if: runner.os == 'macOS'
+        run: |
+          python_dir=$(cd "$RUNNER_TOOL_CACHE/transfolio-python/3.11" && pwd -P)
+          test -x "$python_dir/python3"
+          printf '%s\n' "$python_dir" >> "$GITHUB_PATH"
+
+      - name: Install lint tools
+        run: |
+          lint_dir=$(mktemp -d "$RUNNER_TEMP/transfolio-lint.XXXXXX")
+          python_bin=$(python3 -c '
+          import sys
+          from pathlib import Path
+
+          print(Path(sys.executable).resolve())
+          ')
+          "$python_bin" -m venv "$lint_dir"
+          "$lint_dir/bin/python" -m pip install --disable-pip-version-check --no-cache-dir --timeout 15 --retries 2 \
+            --only-binary=:all: -r scripts/requirements-lint.txt
+
+          # Official actionlint v1.7.12 release assets and their SHA-256 digests.
+          case "$RUNNER_OS/$RUNNER_ARCH" in
+            Linux/X64)
+              asset=384924896
+              digest=8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+              ;;
+            macOS/ARM64)
+              asset=384924893
+              digest=aba9ced2dee8d27fecca3dc7feb1a7f9a52caefa1eb46f3271ea66b6e0e6953f
+              ;;
+            *)
+              printf 'Unsupported lint runner %s/%s\n' "$RUNNER_OS" "$RUNNER_ARCH" >&2
+              exit 1
+              ;;
+          esac
+          archive="$lint_dir/actionlint.tar.gz"
+          curl --proto '=https' --fail --silent --show-error --location \
+            --connect-timeout 10 --max-time 30 --retry 2 --retry-max-time 90 \
+            --header 'Accept: application/octet-stream' \
+            "https://api.github.com/repos/rhysd/actionlint/releases/assets/$asset?download=1" \
+            --output "$archive"
+          printf '%s  %s\n' "$digest" "$archive" | shasum -a 256 --check
+          tar -xzf "$archive" -C "$lint_dir/bin" actionlint
+          printf '%s\n' "$lint_dir/bin" >> "$GITHUB_PATH"
+
+      - name: Lint Python
+        run: ruff check --no-cache --output-format github .
+
+      - name: Lint Bash installer
+        run: |
+          bash -n install.sh
+          shellcheck install.sh
+
+      - name: Lint GitHub Actions workflows
+        run: actionlint
+
   pr-policy:
     name: Pull request policy
     if: >-

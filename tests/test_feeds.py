@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 
 from knowledge_wiki.capture import capture_url
-from knowledge_wiki.errors import ErrorCode, WikiError
+from knowledge_wiki.errors import WikiError
 from knowledge_wiki.feeds import (
     add_subscription,
     check_subscriptions,

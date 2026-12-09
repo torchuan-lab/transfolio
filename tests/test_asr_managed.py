@@ -9,16 +9,34 @@ import sys
 import tempfile
 import threading
 import time
+import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 from urllib.request import Request, urlopen
-import unittest
-from pathlib import Path
 
-from knowledge_wiki.asr import OpenAIHttpASRAdapter, read_vault_asr_config, resolve_asr_adapter, write_vault_asr_config
 from knowledge_wiki import asr_manager
-from knowledge_wiki.asr_manager import asr_status, configure_asr, disable_asr, preset_spec, setup_local_asr, format_asr_status_panel, read_asr_log_tail
-from knowledge_wiki.asr_server import _LazyEngineRunner, cleanup_own_state_file, create_asr_http_server, start_idle_watchdog
+from knowledge_wiki.asr import (
+    OpenAIHttpASRAdapter,
+    read_vault_asr_config,
+    resolve_asr_adapter,
+    write_vault_asr_config,
+)
+from knowledge_wiki.asr_manager import (
+    asr_status,
+    configure_asr,
+    disable_asr,
+    format_asr_status_panel,
+    preset_spec,
+    read_asr_log_tail,
+    setup_local_asr,
+)
+from knowledge_wiki.asr_server import (
+    _LazyEngineRunner,
+    cleanup_own_state_file,
+    create_asr_http_server,
+    start_idle_watchdog,
+)
 from knowledge_wiki.capture import capture_url
 from knowledge_wiki.errors import ErrorCode, WikiError
 from knowledge_wiki.mcp_server import KnowledgeWikiMcpServer

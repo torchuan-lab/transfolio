@@ -11,7 +11,13 @@ import unittest
 from pathlib import Path
 
 from knowledge_wiki.errors import ErrorCode, WikiError
-from knowledge_wiki.vault import check_formal_tree_clean, init_vault, load_vault, resolve_vault_path, run_git
+from knowledge_wiki.vault import (
+    check_formal_tree_clean,
+    init_vault,
+    load_vault,
+    resolve_vault_path,
+    run_git,
+)
 
 SRC_DIR = Path(__file__).resolve().parents[1] / "src"
 

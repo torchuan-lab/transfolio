@@ -3,16 +3,15 @@
 from __future__ import annotations
 
 import contextlib
+import ctypes
+import glob
 import json
 import os
 import platform
 import re
 import shutil
 import subprocess
-import tempfile
-import ctypes
-import glob
-from datetime import datetime, date, timezone
+from datetime import date, datetime, timezone
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Any, Iterator
@@ -88,7 +87,7 @@ def is_on_ac_power(system: str | None = None) -> bool:
             )
         if selected == "Windows":
 
-            class SYSTEM_POWER_STATUS(ctypes.Structure):
+            class SystemPowerStatus(ctypes.Structure):
                 _fields_ = [
                     ("ACLineStatus", ctypes.c_byte),
                     ("BatteryFlag", ctypes.c_byte),
@@ -98,7 +97,7 @@ def is_on_ac_power(system: str | None = None) -> bool:
                     ("BatteryFullLifeTime", ctypes.c_ulong),
                 ]
 
-            status = SYSTEM_POWER_STATUS()
+            status = SystemPowerStatus()
             return (
                 ctypes.windll.kernel32.GetSystemPowerStatus(ctypes.byref(status)) == 0
                 or status.ACLineStatus != 0

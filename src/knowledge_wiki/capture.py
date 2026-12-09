@@ -35,12 +35,21 @@ from .asr import (
 )
 from .earnings import extract_earnings_context
 from .errors import ErrorCode, WikiError
-from .feeds import episode_display_fields, format_duration_display, is_short_clip_duration
-from .vault import (
-    Vault, atomic_write_json, atomic_write_text, normalize_language_tag,
-    read_preferred_language, sha256_bytes, utc_now_iso,
+from .feeds import (
+    episode_display_fields,
+    format_duration_display,
+    is_short_clip_duration,
 )
 from .privacy import infer_source_privacy_scope
+from .vault import (
+    Vault,
+    atomic_write_json,
+    atomic_write_text,
+    normalize_language_tag,
+    read_preferred_language,
+    sha256_bytes,
+    utc_now_iso,
+)
 
 DEFAULT_ADAPTERS: tuple[SourceAdapter, ...] = (
     ArxivAdapter(),
@@ -332,7 +341,10 @@ def capture_url(
         )
     except WikiError as exc:
         if exc.stage == "select_episode" and exc.repair_hints.get("container_kind"):
-            from .feeds import _source_capture_statuses, find_matching_subscription
+            from .feeds import (
+                _source_capture_statuses,
+                find_matching_subscription,
+            )
 
             statuses = _source_capture_statuses(vault)
             target_url = str(exc.repair_hints.get("target") or url)

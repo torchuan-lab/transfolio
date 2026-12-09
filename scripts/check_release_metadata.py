@@ -10,7 +10,6 @@ import sys
 import tomllib
 from pathlib import Path
 
-
 CANONICAL_VERSION_RE = re.compile(
     r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:(?P<pre>a|b|rc)[1-9][0-9]*)?$"
 )

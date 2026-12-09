@@ -6,6 +6,7 @@ import re
 from collections.abc import Mapping
 from datetime import date
 from email.utils import parsedate_to_datetime
+from itertools import pairwise
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlsplit
 
@@ -147,7 +148,7 @@ def _title_company(title: str, marker: re.Match[str] | None) -> str:
 def _issuer_from_header(lines: list[str]) -> str:
     if name := _from_header(lines, _ISSUER_LABEL):
         return name
-    for previous, line in zip(lines, lines[1:]):
+    for previous, line in pairwise(lines):
         if _REGISTRANT.match(line):
             return previous
     return ""

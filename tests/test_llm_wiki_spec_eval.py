@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
-from contextlib import redirect_stdout
 import io
 import json
+from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
+
+from test_m2_evidence import PAPER_QUOTE, WikiFixture
 
 from knowledge_wiki.cli import main
 from knowledge_wiki.errors import ErrorCode
@@ -16,8 +18,6 @@ from knowledge_wiki.publish import index_budget_exceeded, rebuild_index_md
 from knowledge_wiki.query import search_wiki
 from knowledge_wiki.transactions import commit_publication
 from knowledge_wiki.vault import atomic_write_json, run_git
-
-from test_m2_evidence import PAPER_QUOTE, WikiFixture
 
 ROOT = Path(__file__).resolve().parents[1]
 TOPIC = "quantization"

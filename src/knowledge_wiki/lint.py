@@ -7,8 +7,13 @@ from typing import Any
 
 from .errors import WikiError
 from .evidence import (
-    _CITATION_ENTRY, WIKI_NAVIGATION_PATHS, linked_topic_id, local_markdown_links, markdown_prose_lines,
-    parse_frontmatter, source_evidence_path,
+    _CITATION_ENTRY,
+    WIKI_NAVIGATION_PATHS,
+    linked_topic_id,
+    local_markdown_links,
+    markdown_prose_lines,
+    parse_frontmatter,
+    source_evidence_path,
 )
 from .publish import index_budget_exceeded, index_size
 from .query import _direct_topics, _relation, _trust_metadata

@@ -823,8 +823,10 @@ class TestPackageInstallUpdater(unittest.TestCase):
     def test_package_update_reports_installed_version_instead_of_pypi_version(self) -> None:
         for installed_version in (__version__, "8.0.0"):
             with self.subTest(installed_version=installed_version):
-                def runner(cmd: list[str], **_kw: object) -> subprocess.CompletedProcess[str]:
-                    version_output = f"{installed_version}\n" if "-c" in cmd else ""
+                def runner(
+                    cmd: list[str], *, version: str = installed_version, **_kw: object
+                ) -> subprocess.CompletedProcess[str]:
+                    version_output = f"{version}\n" if "-c" in cmd else ""
                     return subprocess.CompletedProcess(cmd, 0, version_output, "")
 
                 result = run_update(

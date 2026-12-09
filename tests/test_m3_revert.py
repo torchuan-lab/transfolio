@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import json
 
+from test_m3_dream import TOPIC, M3Fixture
+
 from knowledge_wiki.errors import ErrorCode
 from knowledge_wiki.proposals import create_revert_proposal
 from knowledge_wiki.publish import rebuild_index_md
 from knowledge_wiki.vault import atomic_write_json, run_git
-
-from test_m3_dream import TOPIC, M3Fixture
 
 
 class TestM3Revert(M3Fixture):

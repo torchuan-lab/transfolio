@@ -1,13 +1,13 @@
 """Offline acceptance for standalone translation across all captured source kinds."""
 
-from hashlib import sha256
 import json
-from pathlib import Path
 import re
 import subprocess
 import sys
 import tempfile
 import unittest
+from hashlib import sha256
+from pathlib import Path
 from unittest.mock import patch
 
 from knowledge_wiki.capture import import_local_file
@@ -15,7 +15,6 @@ from knowledge_wiki.digest import validate_digest, validate_translation
 from knowledge_wiki.errors import ErrorCode, WikiError
 from knowledge_wiki.mcp_server import MCP_PROFILES, KnowledgeWikiMcpServer
 from knowledge_wiki.vault import init_vault, load_vault
-
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "digest_real"
 MANIFEST = json.loads((FIXTURES / "manifest.json").read_text(encoding="utf-8"))["files"]

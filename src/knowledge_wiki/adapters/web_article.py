@@ -43,7 +43,7 @@ def default_http_get(url: str, timeout: int = 30) -> bytes:
             "Accept": "text/html,application/xhtml+xml,text/markdown,text/plain,application/pdf;q=0.9,*/*;q=0.8",
         },
     )
-    with urlopen(req, timeout=timeout) as resp:  # noqa: S310 - user-provided public URL
+    with urlopen(req, timeout=timeout) as resp:
         return resp.read()
 
 

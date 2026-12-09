@@ -8,13 +8,18 @@ import sys
 from pathlib import Path
 from unittest.mock import patch
 
+from test_m2_evidence import (
+    PAPER_QUOTE,
+    TRANSCRIPT,
+    TRANSCRIPT_QUOTE,
+    WikiFixture,
+)
+
 from knowledge_wiki.dream import prepare_dream
 from knowledge_wiki.errors import ErrorCode
 from knowledge_wiki.proposals import prepare_ingest, seal_proposal
 from knowledge_wiki.publish import publish_proposal
 from knowledge_wiki.vault import atomic_write_json, sha256_bytes
-
-from test_m2_evidence import PAPER_QUOTE, TRANSCRIPT, TRANSCRIPT_QUOTE, WikiFixture
 
 TOPIC = "quantization"
 

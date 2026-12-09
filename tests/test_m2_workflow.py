@@ -6,11 +6,11 @@ import json
 import subprocess
 import sys
 
+from test_m2_evidence import PAPER_QUOTE, WikiFixture
+
 from knowledge_wiki.proposals import prepare_ingest
 from knowledge_wiki.publish import rebuild_index_md
 from knowledge_wiki.vault import run_git
-
-from test_m2_evidence import PAPER_QUOTE, WikiFixture
 
 
 class TestM2Workflow(WikiFixture):

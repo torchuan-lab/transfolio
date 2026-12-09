@@ -21,9 +21,15 @@ from urllib.parse import quote, urlparse
 
 from .asr import DEFAULT_ASR_ENDPOINT, read_vault_asr_config
 from .errors import ErrorCode, WikiError
-from .vault import check_git_author, init_vault, inspect_vault_format, load_vault, run_git
 from .hardware import probe_hardware, recommend_tier
 from .model_client import inspect_omlx_install, read_omlx_settings_hint
+from .vault import (
+    check_git_author,
+    init_vault,
+    inspect_vault_format,
+    load_vault,
+    run_git,
+)
 
 MANAGED_SHIM_MARKER = "# managed-by: knowledge-wiki"
 MCP_SERVER_NAME = "knowledge-wiki"

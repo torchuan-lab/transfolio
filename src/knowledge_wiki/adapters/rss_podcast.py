@@ -22,7 +22,12 @@ from ..asr import (
 )
 from ..errors import ErrorCode, WikiError
 from ..vault import sha256_bytes
-from .base import CapturePayload, HttpFetcher, enrich_network_repair_hints, transcript_repair_hints
+from .base import (
+    CapturePayload,
+    HttpFetcher,
+    enrich_network_repair_hints,
+    transcript_repair_hints,
+)
 
 _APPLE_PODCAST_RE = re.compile(r"podcasts\.apple\.com/.+/id(?P<show_id>\d+)", re.IGNORECASE)
 _XIAOYUZHOU_RE = re.compile(r"xiaoyuzhoufm\.com/episode/(?P<eid>[a-zA-Z0-9]+)", re.IGNORECASE)
@@ -182,7 +187,7 @@ def _parse_xiaoyuzhou_episode(raw_html: str, eid: str) -> dict[str, Any]:
 def default_http_get(url: str, timeout: int = 30) -> bytes:
     """HTTP GET with explicit timeout and user-agent."""
     req = Request(url, headers={"User-Agent": "knowledge-wiki/0.1 (+local-research)"})
-    with urlopen(req, timeout=timeout) as resp:  # noqa: S310 - user-provided public URL
+    with urlopen(req, timeout=timeout) as resp:
         return resp.read()
 
 

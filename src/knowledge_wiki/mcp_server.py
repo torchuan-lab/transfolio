@@ -8,10 +8,9 @@ network access while keeping their shell sandbox locked down.
 
 from __future__ import annotations
 
-from datetime import date
 import json
-import os
 import sys
+from datetime import date
 from pathlib import Path
 from typing import Any, BinaryIO
 
@@ -19,27 +18,47 @@ from . import __version__
 from .adapters.base import HttpFetcher
 from .asr import resolve_asr_adapter
 from .asr_manager import asr_status
+from .auto_digest import configure_auto_digest, read_auto_digest_config
 from .capture import capture_url, import_local_file, read_source_evidence
-from .digest import DIGEST_DEPTHS, TRANSLATION_MODES, validate_digest, validate_translation
+from .digest import (
+    DIGEST_DEPTHS,
+    TRANSLATION_MODES,
+    validate_digest,
+    validate_translation,
+)
 from .dream import prepare_dream
 from .errors import ErrorCode, WikiError, error_response, ok_response
-from .feeds import add_subscription, check_subscriptions, list_episodes, list_subscriptions, remove_subscription, update_subscription_policy
-from .feed_sync import sync_subscriptions, read_sync_status, sync_state_file
+from .evidence import parse_frontmatter, validate_topic_id
 from .feed_scheduler import (
     feed_schedule_status,
     install_feed_schedule,
     uninstall_feed_schedule,
 )
-from .auto_digest import read_auto_digest_config, configure_auto_digest
+from .feed_sync import sync_state_file, sync_subscriptions
+from .feeds import (
+    add_subscription,
+    check_subscriptions,
+    list_episodes,
+    list_subscriptions,
+    remove_subscription,
+    update_subscription_policy,
+)
 from .lint import lint_vault
-from .proposals import list_proposals, load_proposal, prepare_ingest, review_proposal
+from .privacy import (
+    effective_source_privacy_by_id,
+    effective_topic_privacy,
+    privacy_blocked_error,
+    read_privacy_config,
+)
+from .proposals import (
+    list_proposals,
+    load_proposal,
+    prepare_ingest,
+    review_proposal,
+)
 from .query import list_topics, search_wiki, show_topic, vault_status
 from .transactions import recover_vault
-from .vault import load_vault, resolve_vault_path
-from .privacy import (read_privacy_config, effective_source_privacy, effective_source_privacy_by_id,
-                      effective_topic_privacy, privacy_blocked_error)
-from .evidence import parse_frontmatter, validate_topic_id
-from .vault import run_git
+from .vault import load_vault, resolve_vault_path, run_git
 
 
 def _head_topic_privacy(vault: Any, topic_id: str) -> str:

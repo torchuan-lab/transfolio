@@ -14,8 +14,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+from knowledge_wiki.asr import (
+    read_vault_asr_config,
+    resolve_asr_adapter,
+    write_vault_asr_config,
+)
 from knowledge_wiki.errors import ErrorCode, WikiError
-from knowledge_wiki.asr import read_vault_asr_config, resolve_asr_adapter, write_vault_asr_config
 from knowledge_wiki.hardware import (
     HardwareProfile,
     enforce_free_disk_guard,
@@ -33,7 +37,12 @@ from knowledge_wiki.model_client import (
     read_omlx_settings_hint,
     setup_model_preset,
 )
-from knowledge_wiki.vault import init_vault, load_vault, read_vault_config, save_vault_config
+from knowledge_wiki.vault import (
+    init_vault,
+    load_vault,
+    read_vault_config,
+    save_vault_config,
+)
 
 SRC = Path(__file__).resolve().parents[1] / "src"
 

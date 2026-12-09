@@ -4,13 +4,18 @@ from __future__ import annotations
 
 import json
 import re
-from unicodedata import normalize
 from typing import Any
+from unicodedata import normalize
 
 from .errors import ErrorCode, WikiError
-from .evidence import validate_topic_id, parse_frontmatter
+from .evidence import parse_frontmatter, validate_topic_id
 from .proposals import _current_source
-from .publish import INDEX_ENTRY_PREFIX, INDEX_ENTRY_SUFFIX, INDEX_HEADER, _topic_entry
+from .publish import (
+    INDEX_ENTRY_PREFIX,
+    INDEX_ENTRY_SUFFIX,
+    INDEX_HEADER,
+    _topic_entry,
+)
 from .vault import Vault, run_git, utc_now_iso
 
 _CJK_RUN = re.compile(

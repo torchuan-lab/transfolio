@@ -367,13 +367,13 @@ class Vault:
                 try:
                     fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
                     break
-                except BlockingIOError:
+                except BlockingIOError as exc:
                     if time.monotonic() >= deadline:
                         raise WikiError(
                             ErrorCode.LOCK_TIMEOUT,
                             f"Timed out waiting for vault lock: {self.lock_path}",
                             repair_hints={"lock_path": str(self.lock_path)},
-                        )
+                        ) from exc
                     time.sleep(0.05)
             try:
                 yield

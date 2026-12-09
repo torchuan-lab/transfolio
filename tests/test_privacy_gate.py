@@ -28,9 +28,18 @@ from knowledge_wiki.privacy import (
     effective_source_privacy_by_id,
     infer_source_privacy_scope,
 )
-from knowledge_wiki.proposals import amend_proposal, prepare_ingest, seal_proposal
+from knowledge_wiki.proposals import (
+    amend_proposal,
+    prepare_ingest,
+    seal_proposal,
+)
 from knowledge_wiki.publish import publish_proposal
-from knowledge_wiki.vault import init_vault, load_vault, read_vault_config, save_vault_config
+from knowledge_wiki.vault import (
+    init_vault,
+    load_vault,
+    read_vault_config,
+    save_vault_config,
+)
 
 
 def _minimal_pdf_bytes(text: str) -> bytes:

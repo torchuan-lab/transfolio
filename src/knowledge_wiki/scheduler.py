@@ -42,11 +42,25 @@ def acquire_compute_lock(*, timeout_seconds: float = DEFAULT_COMPUTE_LOCK_TIMEOU
             try:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 return ComputeLease(fd, path)
-            except BlockingIOError:
+            except BlockingIOError as exc:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     elapsed = time.monotonic() - started
-                    raise WikiError(ErrorCode.RESOURCE_GUARD_BLOCKED, f"Timed out after {timeout_seconds:.1f}s waiting for host compute lock ({path}).", stage="scheduler", repair_hints={"guard_type": "compute_lock_timeout", "current_value": round(elapsed, 2), "limit_value": timeout_seconds, "lock_path": str(path), "suggested_actions": ["Wait for the active local model or ASR job to finish.", "Increase the compute lock timeout or run tasks sequentially."]})
+                    raise WikiError(
+                        ErrorCode.RESOURCE_GUARD_BLOCKED,
+                        f"Timed out after {timeout_seconds:.1f}s waiting for host compute lock ({path}).",
+                        stage="scheduler",
+                        repair_hints={
+                            "guard_type": "compute_lock_timeout",
+                            "current_value": round(elapsed, 2),
+                            "limit_value": timeout_seconds,
+                            "lock_path": str(path),
+                            "suggested_actions": [
+                                "Wait for the active local model or ASR job to finish.",
+                                "Increase the compute lock timeout or run tasks sequentially.",
+                            ],
+                        },
+                    ) from exc
                 time.sleep(min(poll_interval, remaining))
     except BaseException:
         os.close(fd)

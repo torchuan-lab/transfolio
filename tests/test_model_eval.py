@@ -211,6 +211,7 @@ class ModelEvalTests(unittest.TestCase):
 
     def test_extract_json_and_stdlib_only_imports(self):
         import ast
+
         from benchmarks.model_eval.client import _extract_json
 
         self.assertEqual(_extract_json('<think>plan</think>\n```json\n{"a": 1}\n```'), {"a": 1})

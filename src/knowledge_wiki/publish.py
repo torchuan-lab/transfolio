@@ -4,21 +4,37 @@ from __future__ import annotations
 
 import html
 import json
-from pathlib import Path
 from typing import Any
 
 from . import CONTRACT_VERSION
 from .errors import ErrorCode, WikiError
 from .evidence import PAGE_TYPES, parse_frontmatter, verify_candidate_markdown
-from .proposals import (
-    _read_json, load_proposal, read_sealed_files, require_fresh, require_pending, revert_target, topic_paths,
-)
-from .transactions import commit_publication, published_transaction, recover_vault_locked
-from .vault import (
-    Vault, atomic_write_bytes, atomic_write_json, check_formal_tree_clean, check_git_author,
-    read_git_blob, run_git, sha256_bytes, utc_now_iso,
-)
 from .privacy import effective_topic_privacy
+from .proposals import (
+    _read_json,
+    load_proposal,
+    read_sealed_files,
+    require_fresh,
+    require_pending,
+    revert_target,
+    topic_paths,
+)
+from .transactions import (
+    commit_publication,
+    published_transaction,
+    recover_vault_locked,
+)
+from .vault import (
+    Vault,
+    atomic_write_bytes,
+    atomic_write_json,
+    check_formal_tree_clean,
+    check_git_author,
+    read_git_blob,
+    run_git,
+    sha256_bytes,
+    utc_now_iso,
+)
 
 INDEX_HEADER = "# Knowledge Wiki Index"
 INDEX_ENTRY_PREFIX = "<!-- knowledge-wiki-topic "

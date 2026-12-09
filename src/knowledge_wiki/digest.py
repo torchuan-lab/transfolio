@@ -17,8 +17,14 @@ from .errors import ErrorCode, WikiError
 from .evidence import _component, _inline_tags, _scalar, source_evidence_path
 from .feeds import is_short_clip_duration
 from .vault import (
-    Vault, atomic_write_json, normalize_language_tag, read_glossary, read_link_style, read_preferred_language,
-    sha256_bytes, utc_now_iso,
+    Vault,
+    atomic_write_json,
+    normalize_language_tag,
+    read_glossary,
+    read_link_style,
+    read_preferred_language,
+    sha256_bytes,
+    utc_now_iso,
 )
 
 DIGEST_DEPTHS = ("skim", "deep")

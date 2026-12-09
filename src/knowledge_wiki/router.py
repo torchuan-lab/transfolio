@@ -5,7 +5,12 @@ import json
 from dataclasses import dataclass
 
 from .asr import read_vault_asr_config
-from .hardware import HardwareProfile, load_model_presets, probe_hardware, recommend_tier
+from .hardware import (
+    HardwareProfile,
+    load_model_presets,
+    probe_hardware,
+    recommend_tier,
+)
 from .model_client import is_loopback_url
 from .vault import Vault
 

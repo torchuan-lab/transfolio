@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import argparse
-from datetime import date
 import json
 import os
 import sys
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -23,10 +23,24 @@ from .asr_manager import (
     tail_asr_log,
     watch_local_asr,
 )
+from .auto_digest import configure_auto_digest, read_auto_digest_config
 from .capture import capture_url, import_local_file, read_source_evidence
-from .digest import DIGEST_DEPTHS, TRANSLATION_MODES, validate_digest, validate_translation
+from .demo import create_demo_vault
+from .digest import (
+    DIGEST_DEPTHS,
+    TRANSLATION_MODES,
+    validate_digest,
+    validate_translation,
+)
 from .dream import prepare_dream
 from .errors import ErrorCode, WikiError, error_response, ok_response
+from .feed_scheduler import (
+    feed_schedule_status,
+    install_feed_schedule,
+    render_feed_schedule_config,
+    uninstall_feed_schedule,
+)
+from .feed_sync import sync_state_file, sync_subscriptions
 from .feeds import (
     add_subscription,
     check_subscriptions,
@@ -35,27 +49,24 @@ from .feeds import (
     remove_subscription,
     update_subscription_policy,
 )
-from .feed_sync import sync_subscriptions, read_sync_status, sync_state_file
-from .auto_digest import read_auto_digest_config, configure_auto_digest
-from .feed_scheduler import (
-    install_feed_schedule,
-    feed_schedule_status,
-    render_feed_schedule_config,
-    uninstall_feed_schedule,
-    parse_every_interval,
-    parse_daily_time,
-)
+from .human_format import render_human_error, render_human_response
 from .installer import (
     CLI_NAME,
     build_agent_launch_plan,
     launch_agent,
+    render_mcp_client_config,
     run_doctor,
     run_interactive_setup,
     uninstall_knowledge_wiki,
-    render_mcp_client_config,
 )
 from .lint import lint_vault
 from .mcp_server import serve_stdio
+from .model_client import (
+    configure_model_slot,
+    detect_local_models,
+    get_model_status,
+    setup_model_preset,
+)
 from .proposals import (
     amend_proposal,
     create_revert_proposal,
@@ -68,11 +79,14 @@ from .proposals import (
 from .publish import publish_proposal
 from .query import list_topics, search_wiki, show_topic, vault_status
 from .transactions import recover_vault
-from .vault import init_vault, load_vault, read_preferred_language, resolve_vault_path, write_preferred_language
-from .demo import create_demo_vault
-from .human_format import render_human_error, render_human_response
 from .updater import run_update
-from .model_client import detect_local_models, setup_model_preset, configure_model_slot, get_model_status
+from .vault import (
+    init_vault,
+    load_vault,
+    read_preferred_language,
+    resolve_vault_path,
+    write_preferred_language,
+)
 
 
 def _emit(payload: dict[str, Any]) -> None:

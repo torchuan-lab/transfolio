@@ -17,8 +17,8 @@ from unittest import mock
 from knowledge_wiki.asr import write_vault_asr_config
 from knowledge_wiki.installer import (
     _render_shim,
-    install_skills_to_dirs,
     install_cli_shims,
+    install_skills_to_dirs,
     run_doctor,
     run_interactive_setup,
     uninstall_knowledge_wiki,

@@ -7,6 +7,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
@@ -22,12 +23,27 @@ from knowledge_wiki.chunking import (
     match_glossary_subset,
     wrap_untrusted_content,
 )
+from knowledge_wiki.digest import _bilingual_target_body, _glossary_terms
 from knowledge_wiki.errors import ErrorCode, WikiError
 from knowledge_wiki.hardware import HardwareProfile
-from knowledge_wiki.local_ops import _document_max_lines, _is_reference_or_non_prose_block, _normalize_bilingual_translation, rebuild_library_index, run_digest, run_local_digest, run_skim, run_translate
-from knowledge_wiki.digest import _bilingual_target_body, _glossary_terms
+from knowledge_wiki.local_ops import (
+    _document_max_lines,
+    _is_reference_or_non_prose_block,
+    _normalize_bilingual_translation,
+    run_digest,
+    run_local_digest,
+    run_skim,
+    run_translate,
+)
 from knowledge_wiki.sandbox import StagingSandbox
-from knowledge_wiki.vault import Vault, init_vault, load_vault, read_vault_config, save_vault_config, sha256_file
+from knowledge_wiki.vault import (
+    Vault,
+    init_vault,
+    load_vault,
+    read_vault_config,
+    save_vault_config,
+    sha256_file,
+)
 
 
 class ChunkingTests(unittest.TestCase):
@@ -641,15 +657,17 @@ class LocalCognitiveOpsTests(unittest.TestCase):
         cfg["models"]["llm_local"]["max_context_tokens"] = 4096
         save_vault_config(self.vault, cfg)
         hw_4k = HardwareProfile("Darwin", "arm64", "Apple M1", "apple_silicon", 8.0, None, None, 100.0, str(self.root))
+
+        def capture(messages, kwargs, n, *, prompts, handler):
+            prompts.append((kwargs.get("stage", ""), messages[1]["content"]))
+            return handler(messages, kwargs, n)
+
         for operation, handler, expected_stage in (
             (run_skim, lambda m, k, n: {"summary": "量化缓存降低端侧内存消耗并维持实验吞吐。", "key_points": ["分块保留证据锚点"]}, "skim_reduce"),
             (run_local_digest, lambda m, k, n: {"description": "研究评估端侧量化方案。", "five_cs": "研究聚焦端侧内存约束。量化缓存可降低峰值占用。", "method": "研究使用分块窗口和量化缓存开展实验。", "results": "实验显示峰值内存降低且吞吐保持稳定。", "limitations": "结果适用于受测硬件与模型配置。"}, "digest"),
         ):
             prompts: list[tuple[str, str]] = []
-            def capture(messages, kwargs, n):
-                prompts.append((kwargs.get("stage", ""), messages[1]["content"]))
-                return handler(messages, kwargs, n)
-            client = StubClient(capture)
+            client = StubClient(partial(capture, prompts=prompts, handler=handler))
             result = operation(self.vault, "paper-budget", client=client, hardware_override=hw_4k)
             self.assertTrue(result["validation"]["valid"])
             self.assertGreater(result["chunks"], 16)

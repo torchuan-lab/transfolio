@@ -9,6 +9,7 @@ import time
 import xml.etree.ElementTree as ET
 from html.parser import HTMLParser
 from pathlib import Path
+from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
@@ -16,7 +17,12 @@ from urllib.request import Request, urlopen
 from ..asr import ASRAdapter
 from ..errors import ErrorCode, WikiError
 from ..vault import sha256_bytes
-from .base import CapturePayload, HttpFetcher, enrich_network_repair_hints, is_network_restricted_error
+from .base import (
+    CapturePayload,
+    HttpFetcher,
+    enrich_network_repair_hints,
+    is_network_restricted_error,
+)
 
 ARXIV_API = "https://export.arxiv.org/api/query"
 ARXIV_NS = {
@@ -50,7 +56,7 @@ def default_http_get(url: str, timeout: int = 30, *, max_attempts: int = 3) -> b
     attempts = max(1, max_attempts)
     for attempt in range(attempts):
         try:
-            with urlopen(req, timeout=timeout) as resp:  # noqa: S310 - validated URL
+            with urlopen(req, timeout=timeout) as resp:
                 return resp.read()
         except (HTTPError, URLError, TimeoutError, OSError) as exc:
             last_err = exc

@@ -13,10 +13,23 @@ from typing import Any
 
 from . import CONTRACT_VERSION
 from .errors import ErrorCode, WikiError
-from .evidence import _component, parse_frontmatter, source_evidence_path, validate_topic_id, verify_candidate_markdown
+from .evidence import (
+    _component,
+    parse_frontmatter,
+    source_evidence_path,
+    validate_topic_id,
+    verify_candidate_markdown,
+)
 from .vault import (
-    Vault, atomic_write_json, atomic_write_text, check_formal_tree_clean, read_git_blob, run_git,
-    sha256_bytes, sha256_file, utc_now_iso,
+    Vault,
+    atomic_write_json,
+    atomic_write_text,
+    check_formal_tree_clean,
+    read_git_blob,
+    run_git,
+    sha256_bytes,
+    sha256_file,
+    utc_now_iso,
 )
 
 _SEAL_FIELDS = (

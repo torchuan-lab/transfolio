@@ -25,16 +25,29 @@ from knowledge_wiki.installer import (
     build_agent_launch_plan,
     install_cli_shims,
     register_mcp_servers,
+    render_mcp_client_config,
     run_doctor,
     unregister_mcp_servers,
-    render_mcp_client_config,
 )
-from knowledge_wiki.mcp_server import KnowledgeWikiMcpServer, serve_stdio
-from knowledge_wiki.proposals import create_revert_proposal, list_proposals, prepare_ingest, review_proposal, seal_proposal
+from knowledge_wiki.mcp_server import (
+    KnowledgeWikiMcpServer,
+    serve_stdio,
+)
+from knowledge_wiki.proposals import (
+    create_revert_proposal,
+    list_proposals,
+    prepare_ingest,
+    review_proposal,
+    seal_proposal,
+)
 from knowledge_wiki.publish import publish_proposal
 from knowledge_wiki.query import vault_status
-from knowledge_wiki.vault import init_vault, load_vault, resolve_vault_path, run_git
-from knowledge_wiki.mcp_server import MCP_PROFILES
+from knowledge_wiki.vault import (
+    init_vault,
+    load_vault,
+    resolve_vault_path,
+    run_git,
+)
 
 PKG_ROOT = Path(__file__).resolve().parents[1]
 

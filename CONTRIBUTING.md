@@ -16,7 +16,12 @@ Maintainers can find versioning, preview distribution, and publication steps in 
 
 ## Development Setup
 
+Before running the installer, creating the lint environment, or running tests,
+check that `python3` on `PATH` is Python 3.11 or later. If it reports an older
+version, put the directory containing a supported `python3` first on `PATH`.
+
 ```bash
+python3 --version
 git clone https://github.com/tonylt/transfolio.git
 cd transfolio
 
@@ -30,6 +35,40 @@ You can run the core engine and full test suite directly with system Python 3.11
 PYTHONPATH=src python3 -m knowledge_wiki --help
 ```
 
+## Code Style and Lint
+
+Use the project conventions for Python, shell scripts, and GitHub Actions. [TransFolio coding style](docs/coding-style.md)
+
+Set up lint tools from the repository root with Python 3.11 or later. The
+temporary virtual environment holds the pinned development tools.
+
+```bash
+lint_env="$(mktemp -d "${TMPDIR:-/tmp}/transfolio-lint.XXXXXX")"
+python3 -m venv "$lint_env"
+source "$lint_env/bin/activate"
+python -m pip install -r scripts/requirements-lint.txt
+```
+
+Download the actionlint archive for your platform and verify it against
+`actionlint_1.7.12_checksums.txt` from the same release. Put the `actionlint`
+executable on `PATH`, for example in `$lint_env/bin`. The active environment
+also puts ShellCheck on `PATH` for actionlint's checks of workflow shell steps.
+[actionlint v1.7.12 release](https://github.com/rhysd/actionlint/releases/tag/v1.7.12)
+
+Run these checks from the repository root.
+
+```bash
+ruff check .
+bash -n install.sh
+shellcheck install.sh
+actionlint
+```
+
+Use `ruff check --fix path/to/file.py` to apply Ruff's safe fixes and inspect
+the diff. Use `ruff format path/to/file.py` when adding a Python file or
+deliberately reformatting one. Deactivate the lint environment with `deactivate`
+before running the clean-environment checks below.
+
 ## Branch Naming and Development Flow
 
 - Start short-lived work branches from the latest upstream `main`. Open a pull request against `main` and keep each PR focused on one logical change.
@@ -40,7 +79,10 @@ PYTHONPATH=src python3 -m knowledge_wiki --help
 
 ## Required Verification Before Every PR
 
-Both commands must pass from the repository root with zero failures:
+Run the [lint checks](#code-style-and-lint) and both commands below from the
+repository root. After deactivating the lint environment, confirm that
+`python3 --version` still reports Python 3.11 or later. Installer tests also
+resolve `python3` from `PATH`. All checks must pass.
 
 ```bash
 PYTHONPATH=src python3 -m unittest discover -s tests -q
@@ -52,20 +94,26 @@ PYTHONPATH=src python3 benchmarks/v1/evaluate.py --mode reference
 
 ### GitHub Actions CI
 
+The **Lint** job checks Python, `install.sh`, and GitHub Actions workflows. It
+follows the runner and event policy below and runs independently of the test
+matrix, including for eligible documentation-only pull requests.
+
 When CI runs for a pull request into `main`, **Pull request policy** checks branch and commit metadata and summarizes changes to Python comments. The test matrix is skipped when the PR diff is available and all changes are confined to `docs/**`, `README.zh-CN.md`, `CHANGELOG.md`, `CONTRIBUTING.md`, or `SECURITY.md`. Changes to the English `README.md` trigger the full matrix because the release metadata check reads its MCP Registry ownership marker. If CI cannot compare the PR base and head, it also runs the full matrix.
 
-| Event | Runner and Python versions |
+| Event | Runner and Python test matrix |
 | --- | --- |
 | Private repository, push to `main` or pull request into `main` from a branch in this repository | Self-hosted macOS ARM64, Python 3.11, 3.12, 3.13 |
 | Manual run with **Run the Ubuntu matrix** selected | GitHub-hosted Ubuntu, Python 3.11, 3.12, 3.13 |
 | Public repository with automatic CI enabled, pull request into `main` | GitHub-hosted Ubuntu, Python 3.11, 3.12, 3.13 |
 | Public repository with automatic CI enabled, push to `main` | GitHub-hosted Ubuntu, Python 3.12 |
 
-Private fork pull requests skip CI. A manual run with **Run the Ubuntu matrix** unchecked runs the macOS test matrix only in a private repository. To request Linux from the command line, run `gh workflow run ci.yml --ref main -f run_linux=true`.
+Private fork pull requests skip CI. With **Run the Ubuntu matrix** unchecked,
+manual CI runs only in private repositories and uses self-hosted macOS. To
+request Linux from the command line, run `gh workflow run ci.yml --ref main -f run_linux=true`.
 
 Automatic CI in a public repository requires the repository Actions variable `TRANSFOLIO_CI_PUBLIC_LINUX=true`. Before making the repository public, remove the personal Mac runners from the repository. Workflow conditions alone cannot protect those runners from modified workflow definitions in fork pull requests.
 
-Each test job runs the Benchmark v1 reference gate once through `TestBenchmarkV1` in the unit test suite. Run both local verification commands above before opening a PR. See the [CI workflow](.github/workflows/ci.yml).
+Each test job runs the Benchmark v1 reference gate once through `TestBenchmarkV1` in the unit test suite. [CI workflow](.github/workflows/ci.yml)
 
 ## Adding a New Capture Adapter
 

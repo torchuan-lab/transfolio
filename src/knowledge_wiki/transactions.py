@@ -13,8 +13,16 @@ from typing import Any, Callable
 from .errors import ErrorCode, WikiError
 from .proposals import _read_json, load_proposal, topic_paths
 from .vault import (
-    FORMAL_PATHS, Vault, atomic_write_bytes, atomic_write_json, check_formal_tree_clean,
-    read_git_blob, run_git, sha256_bytes, sha256_file, utc_now_iso,
+    FORMAL_PATHS,
+    Vault,
+    atomic_write_bytes,
+    atomic_write_json,
+    check_formal_tree_clean,
+    read_git_blob,
+    run_git,
+    sha256_bytes,
+    sha256_file,
+    utc_now_iso,
 )
 
 

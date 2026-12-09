@@ -6,13 +6,18 @@ import json
 from pathlib import Path
 from unittest.mock import patch
 
+from test_m2_evidence import WikiFixture
+
 from knowledge_wiki.errors import ErrorCode, WikiError
-from knowledge_wiki.proposals import amend_proposal, prepare_ingest, review_proposal, seal_proposal
+from knowledge_wiki.proposals import (
+    amend_proposal,
+    prepare_ingest,
+    review_proposal,
+    seal_proposal,
+)
 from knowledge_wiki.publish import publish_proposal
 from knowledge_wiki.query import list_topics, search_wiki, show_topic
 from knowledge_wiki.vault import Vault, atomic_write_json, run_git
-
-from test_m2_evidence import WikiFixture
 
 
 class TestM2Safety(WikiFixture):

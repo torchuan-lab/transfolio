@@ -385,7 +385,7 @@ def create_asr_http_server(
     heartbeat_thread.start()
 
     class Handler(BaseHTTPRequestHandler):
-        def log_message(self, fmt: str, *args: Any) -> None:  # noqa: A002
+        def log_message(self, fmt: str, *args: Any) -> None:
             sys.stderr.write(f"[wiki-asr] {fmt % args}\n")
             sys.stderr.flush()
 
@@ -397,13 +397,13 @@ def create_asr_http_server(
             self.end_headers()
             self.wfile.write(raw)
 
-        def do_GET(self) -> None:  # noqa: N802
+        def do_GET(self) -> None:
             if self.path.rstrip("/") in ("", "/health", "/v1/health"):
                 self._send_json(200, _build_health_snapshot())
                 return
             self._send_json(404, {"error": f"Not found: {self.path}"})
 
-        def do_POST(self) -> None:  # noqa: N802
+        def do_POST(self) -> None:
             if self.path.rstrip("/") != "/v1/audio/transcriptions":
                 self._send_json(404, {"error": f"Not found: {self.path}"})
                 return

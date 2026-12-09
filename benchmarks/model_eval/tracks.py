@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import json
 import re
-import statistics
-import time
 from typing import Any
 
 from .client import EvalClient, image_data_uri

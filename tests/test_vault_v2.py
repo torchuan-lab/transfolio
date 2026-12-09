@@ -15,9 +15,16 @@ from knowledge_wiki.errors import ErrorCode, WikiError
 from knowledge_wiki.human_format import render_human_response
 from knowledge_wiki.installer import run_doctor
 from knowledge_wiki.vault import (
-    SUPPORTED_MAX_VAULT_FORMAT_VERSION, assert_no_plaintext_secrets,
-    check_formal_tree_clean, init_vault, inspect_vault_format, load_vault,
-    read_vault_config, run_git, save_vault_config, write_preferred_language,
+    SUPPORTED_MAX_VAULT_FORMAT_VERSION,
+    assert_no_plaintext_secrets,
+    check_formal_tree_clean,
+    init_vault,
+    inspect_vault_format,
+    load_vault,
+    read_vault_config,
+    run_git,
+    save_vault_config,
+    write_preferred_language,
 )
 
 SRC = Path(__file__).resolve().parents[1] / "src"

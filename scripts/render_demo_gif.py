@@ -5,11 +5,11 @@ from __future__ import annotations
 import argparse
 import json
 import os
-from pathlib import Path
 import shutil
 import subprocess
 import sys
 import tempfile
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 W = 960
@@ -232,7 +232,6 @@ def main() -> int:
             concat.extend((f"file '{name}'", f"duration {duration:.2f}"))
         concat.append(f"file 'frame_{len(out_frames):04d}.png'")
         (frame_root / "frames.txt").write_text("\n".join(concat)+"\n", encoding="utf-8")
-        palette = frame_root / "palette.png"
         subprocess.run(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", "frames.txt", "-vf", "palettegen=max_colors=64:stats_mode=diff", "palette.png"], cwd=frame_root, capture_output=True, text=True, timeout=60, check=True)
         subprocess.run(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", "frames.txt", "-i", "palette.png", "-lavfi", "paletteuse=dither=none", "-loop", "0", str(out_path.resolve())], cwd=frame_root, capture_output=True, text=True, timeout=60, check=True)
     size = out_path.stat().st_size

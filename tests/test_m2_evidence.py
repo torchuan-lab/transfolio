@@ -8,7 +8,11 @@ from pathlib import Path
 
 from knowledge_wiki.capture import import_local_file
 from knowledge_wiki.errors import ErrorCode, WikiError
-from knowledge_wiki.evidence import parse_frontmatter, validate_topic_id, verify_candidate_markdown
+from knowledge_wiki.evidence import (
+    parse_frontmatter,
+    validate_topic_id,
+    verify_candidate_markdown,
+)
 from knowledge_wiki.vault import init_vault, load_vault
 
 PAPER_QUOTE = "Quantization retained 98.4 percent of accuracy at batch size 32."

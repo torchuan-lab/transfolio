@@ -1,28 +1,39 @@
 """Offline acceptance for the ten digest v3 functional domains."""
 
-from contextlib import redirect_stdout
-from hashlib import sha256
-from io import StringIO
 import json
-from pathlib import Path
 import re
 import shlex
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stdout
+from hashlib import sha256
+from io import StringIO
+from pathlib import Path
 from unittest.mock import patch
 
 from knowledge_wiki.auto_digest import (
-    CodexDigestRunner, ClaudeDigestRunner, CustomCommandDigestRunner,
-    configure_auto_digest, find_pending_digest_sources, read_auto_digest_config,
-    resolve_digest_runner, run_auto_digest,
+    ClaudeDigestRunner,
+    CodexDigestRunner,
+    CustomCommandDigestRunner,
+    configure_auto_digest,
+    find_pending_digest_sources,
+    read_auto_digest_config,
+    resolve_digest_runner,
+    run_auto_digest,
 )
 from knowledge_wiki.capture import import_local_file
 from knowledge_wiki.cli import main
 from knowledge_wiki.digest import validate_digest
 from knowledge_wiki.errors import ErrorCode, WikiError
 from knowledge_wiki.mcp_server import KnowledgeWikiMcpServer
-from knowledge_wiki.vault import init_vault, load_vault, read_glossary, read_link_style, write_preferred_language
+from knowledge_wiki.vault import (
+    init_vault,
+    load_vault,
+    read_glossary,
+    read_link_style,
+    write_preferred_language,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "tests" / "fixtures" / "digest_real"
@@ -319,12 +330,15 @@ status: ready
         for protected in ("sources/transcript/rogue.md", "wiki/illegal.md", ".git/HEAD"):
             with self.subTest(protected=protected):
                 class ViolatingRunner:
+                    def __init__(self, protected_path):
+                        self.protected_path = protected_path
+
                     def run(self, vault, prompt, *, timeout_seconds):
-                        path = vault.root / protected
+                        path = vault.root / self.protected_path
                         path.parent.mkdir(parents=True, exist_ok=True)
                         path.write_text("tampered")
                 with self.assertRaises(WikiError) as caught:
-                    run_auto_digest(self.vault, "transcript", runner=ViolatingRunner())
+                    run_auto_digest(self.vault, "transcript", runner=ViolatingRunner(protected))
                 self.assertEqual(caught.exception.error_code, "VALIDATION_FAILED")
                 self.assertFalse((self.vault.root / protected).read_text() == "tampered"
                                  if (self.vault.root / protected).exists() else False)

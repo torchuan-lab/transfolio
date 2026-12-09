@@ -1,5 +1,11 @@
 from __future__ import annotations
-import json, os, subprocess, sys, tempfile, unittest
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
 from pathlib import Path
 from unittest.mock import patch
 
@@ -7,6 +13,7 @@ from knowledge_wiki.demo import create_demo_vault
 from knowledge_wiki.errors import ErrorCode, WikiError
 from knowledge_wiki.human_format import render_human_error
 from knowledge_wiki.vault import init_vault, run_git
+
 
 class DemoCliTests(unittest.TestCase):
     def run_cli(self, root: Path, *args: str, env_extra=None):

@@ -5,15 +5,23 @@ from __future__ import annotations
 
 import argparse
 import os
-from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import tokenize
 import trace
+from pathlib import Path
 from unittest.mock import patch
 
-from check_capture_coverage import PACKAGE, ROOT, changed_lines, executable_lines, has_git_identity, report, run_tests
+from check_capture_coverage import (
+    PACKAGE,
+    ROOT,
+    changed_lines,
+    executable_lines,
+    has_git_identity,
+    report,
+    run_tests,
+)
 
 BASELINE = "7fd6912"
 ADAPTER = PACKAGE / "adapters" / "bilibili.py"

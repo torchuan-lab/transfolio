@@ -5,8 +5,8 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import plistlib
 import platform
+import plistlib
 import re
 import shlex
 import subprocess
@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from .errors import ErrorCode, WikiError
-from .feed_sync import read_sync_status, parse_time_window
+from .feed_sync import parse_time_window, read_sync_status
 from .vault import Vault, atomic_write_json
 
 

@@ -1,20 +1,20 @@
 """Create a public-safe synthetic TransFolio demonstration Vault."""
 from __future__ import annotations
 
+import json
 import shutil
 import tempfile
-import json
 from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
 from .capture import import_local_file
 from .digest import validate_digest
+from .dream import prepare_dream
 from .errors import ErrorCode, WikiError
 from .installer import default_attachments_path
 from .proposals import prepare_ingest, seal_proposal
 from .publish import publish_proposal
-from .dream import prepare_dream
 from .vault import init_vault, load_vault, run_git
 
 PAPER = """# Quantization throughput study\n\nQuantization retained 98.4 percent of accuracy at batch size 32.\nAt batch size 1, 4-bit inference processed 41 tokens per second, compared with 29 tokens per second for 8-bit inference.\nThe batch-size-32 throughput was 612 tokens per second on one accelerator.\n"""

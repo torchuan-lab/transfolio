@@ -23,7 +23,12 @@ from ..asr import (
 )
 from ..errors import ErrorCode, WikiError
 from ..vault import sha256_bytes
-from .base import CapturePayload, HttpFetcher, enrich_network_repair_hints, transcript_repair_hints
+from .base import (
+    CapturePayload,
+    HttpFetcher,
+    enrich_network_repair_hints,
+    transcript_repair_hints,
+)
 
 _YT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
 _INNERTUBE_PLAYER_URL = "https://www.youtube.com/youtubei/v1/player"
@@ -64,7 +69,7 @@ def default_http_get(url: str, timeout: int = 30, *, user_agent: str | None = No
             "Accept-Language": "en-US,en;q=0.9,zh-CN;q=0.8",
         },
     )
-    with urlopen(req, timeout=timeout) as resp:  # noqa: S310 - validated public YouTube URL
+    with urlopen(req, timeout=timeout) as resp:
         return resp.read()
 
 
@@ -89,7 +94,7 @@ def _fetch_innertube_player(video_id: str, *, timeout: int = 20) -> dict[str, An
             "User-Agent": _ANDROID_USER_AGENT,
         },
     )
-    with urlopen(req, timeout=timeout) as resp:  # noqa: S310 - official YouTube InnerTube endpoint
+    with urlopen(req, timeout=timeout) as resp:
         data = json.loads(resp.read().decode("utf-8", errors="replace"))
     if not isinstance(data, dict):
         raise ValueError("InnerTube returned non-object JSON")
@@ -471,7 +476,10 @@ class YoutubeAdapter:
         episode_hint: str | None = None,
         fetcher: HttpFetcher | None = None,
     ) -> CapturePayload:
-        from ..feeds import inspect_youtube_channel, is_youtube_channel_or_playlist_url
+        from ..feeds import (
+            inspect_youtube_channel,
+            is_youtube_channel_or_playlist_url,
+        )
 
         if is_youtube_channel_or_playlist_url(url):
             ch = inspect_youtube_channel(url, limit=15, fetcher=fetcher)

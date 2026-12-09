@@ -35,7 +35,11 @@ from .digest import (
 from .errors import ErrorCode, WikiError
 from .evidence import locate_quote_in_text, source_evidence_path
 from .model_client import ModelClient, is_loopback_url
-from .privacy import assert_cli_backend_allowed, assert_endpoint_allowed, effective_source_privacy_by_id
+from .privacy import (
+    assert_cli_backend_allowed,
+    assert_endpoint_allowed,
+    effective_source_privacy_by_id,
+)
 from .router import TaskRoute, resolve_task_route
 from .sandbox import StagingSandbox
 from .scheduler import acquire_compute_lock

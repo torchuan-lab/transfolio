@@ -7,11 +7,22 @@ from typing import Any, Iterable
 from . import CONTRACT_VERSION
 from .errors import ErrorCode, WikiError
 from .evidence import (
-    _component, closest_quote_lines, extract_segment_metadata, locate_quote_in_text, parse_frontmatter,
+    _component,
+    closest_quote_lines,
+    extract_segment_metadata,
+    locate_quote_in_text,
+    parse_frontmatter,
 )
 from .proposals import (
-    _identifier, _json_hash, _pending_for_topic, _registered_source, load_proposal, load_snapshot,
-    published_baseline, read_sealed_files, stale_reasons,
+    _identifier,
+    _json_hash,
+    _pending_for_topic,
+    _registered_source,
+    load_proposal,
+    load_snapshot,
+    published_baseline,
+    read_sealed_files,
+    stale_reasons,
 )
 from .vault import Vault, atomic_write_json, sha256_bytes, utc_now_iso
 

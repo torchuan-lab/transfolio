@@ -58,7 +58,6 @@ class TestAutoDigest(unittest.TestCase):
                 configure_auto_digest(self.vault, **kwargs)
 
     def test_validates_success_and_repairs_once(self):
-        digest = self.vault.library_dir / self.source / "v1" / "digest.md"
         report = {
             "valid": True,
             "errors": [],

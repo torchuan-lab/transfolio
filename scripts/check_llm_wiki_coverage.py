@@ -6,15 +6,15 @@ from __future__ import annotations
 import argparse
 import dis
 import os
-from pathlib import Path
 import re
 import subprocess
 import sys
 import tempfile
 import tokenize
 import trace
-from types import CodeType
 import unittest
+from pathlib import Path
+from types import CodeType
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]

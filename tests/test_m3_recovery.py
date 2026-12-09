@@ -8,11 +8,11 @@ import subprocess
 import sys
 from unittest.mock import patch
 
+from test_m3_dream import TOPIC, M3Fixture
+
 from knowledge_wiki.errors import ErrorCode
 from knowledge_wiki.proposals import create_revert_proposal, review_proposal
 from knowledge_wiki.vault import atomic_write_bytes, atomic_write_json, run_git
-
-from test_m3_dream import TOPIC, M3Fixture
 
 
 class TestM3Recovery(M3Fixture):

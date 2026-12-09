@@ -4,32 +4,33 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import subprocess
 import sys
-import os
 import tempfile
 import unittest
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+from knowledge_wiki.auto_digest import configure_auto_digest
 from knowledge_wiki.capture import capture_url
 from knowledge_wiki.errors import ErrorCode, WikiError
-from knowledge_wiki.feed_sync import (
-    acquire_sync_lock,
-    _extract_item_date,
-    sync_subscriptions,
-    sync_state_file,
-    inbox_updates_file,
-    parse_time_window,
-    is_within_time_window,
-)
 from knowledge_wiki.feed_scheduler import (
     MacOSLaunchdScheduler,
     ScheduleSpec,
     parse_daily_time,
     parse_every_interval,
     resolve_scheduler,
+)
+from knowledge_wiki.feed_sync import (
+    _extract_item_date,
+    acquire_sync_lock,
+    inbox_updates_file,
+    is_within_time_window,
+    parse_time_window,
+    sync_state_file,
+    sync_subscriptions,
 )
 from knowledge_wiki.feeds import (
     add_subscription,
@@ -38,7 +39,6 @@ from knowledge_wiki.feeds import (
 )
 from knowledge_wiki.mcp_server import KnowledgeWikiMcpServer
 from knowledge_wiki.vault import init_vault, load_vault
-from knowledge_wiki.auto_digest import configure_auto_digest
 
 
 class TestFeedSync(unittest.TestCase):

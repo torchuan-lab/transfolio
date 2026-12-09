@@ -167,7 +167,12 @@ def _transcript_window(result: list[TextWindow], batch: list[dict[str, Any]]) ->
     def stamp(value: Any) -> str:
         try: return format_timestamp(float(value))
         except (TypeError, ValueError): return str(value)
-    lines = [f"[SEG-{sid:04d}] [{stamp(seg.get('start', ''))}-{stamp(seg.get('end', seg.get('start', '')))}] {seg.get('text', '').strip()}" for sid, seg in zip(ids, batch)]
+    lines = [
+        f"[SEG-{sid:04d}] "
+        f"[{stamp(seg.get('start', ''))}-{stamp(seg.get('end', seg.get('start', '')))}] "
+        f"{seg.get('text', '').strip()}"
+        for sid, seg in zip(ids, batch, strict=True)
+    ]
     return TextWindow(len(result), "transcript", "\n".join(lines), segment_ids=ids, start_ts=stamp(batch[0].get("start", "")), end_ts=stamp(batch[-1].get("end", batch[-1].get("start", ""))))
 
 

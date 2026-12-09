@@ -146,7 +146,10 @@ class TestWorkflow(unittest.TestCase):
         header = f"---\ntitle: {TITLE}\nsummary: {summary}\ntags: [quantization]\n---\n"
         definitions = "\n".join(
             f'- [S{number}] `{source["source_id"]}`: "{quote}"'
-            for number, (source, quote) in enumerate(zip(sources, (paper_quote, PODCAST_QUOTE, CHALLENGE_QUOTE)), 1)
+            for number, (source, quote) in enumerate(
+                zip(sources, (paper_quote, PODCAST_QUOTE, CHALLENGE_QUOTE), strict=False),
+                1,
+            )
         )
         return header + f"\n# {TITLE}\n\n{claim}\n\n## 来源与引文\n\n{definitions}\n"
 

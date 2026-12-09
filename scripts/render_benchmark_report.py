@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import argparse
 import json
-from pathlib import Path
 import sys
+from pathlib import Path
 
 REQUIRED = ("benchmark_version", "contract_version", "model_id", "fixture_integrity_ok", "summary", "tasks")
 

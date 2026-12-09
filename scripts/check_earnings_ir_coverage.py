@@ -9,8 +9,13 @@ import sys
 import tokenize
 
 from check_bilibili_coverage import new_source_files, trace_suite
-from check_capture_coverage import PACKAGE, ROOT, changed_lines, executable_lines, report
-
+from check_capture_coverage import (
+    PACKAGE,
+    ROOT,
+    changed_lines,
+    executable_lines,
+    report,
+)
 
 BASELINE = "47ca0de"
 

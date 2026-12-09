@@ -6,9 +6,9 @@ import html
 import json
 import math
 import re
+import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date
-import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlencode, urlparse
@@ -25,7 +25,11 @@ from .adapters.rss_podcast import (
     xiaoyuzhou_show_repair_hints,
 )
 from .adapters.web_article import web_article_source_id
-from .adapters.youtube import _player_duration, _player_from_watch_page, extract_youtube_video_id
+from .adapters.youtube import (
+    _player_duration,
+    _player_from_watch_page,
+    extract_youtube_video_id,
+)
 from .earnings import extract_earnings_context, normalize_published_date
 from .errors import ErrorCode, WikiError
 from .evidence import validate_topic_id
@@ -126,7 +130,7 @@ def default_http_get(url: str, timeout: int = 25) -> bytes:
             "Accept-Language": "en-US,en;q=0.9,zh-CN;q=0.8",
         },
     )
-    with urlopen(req, timeout=timeout) as resp:  # noqa: S310 - user-provided public URL
+    with urlopen(req, timeout=timeout) as resp:
         return resp.read()
 
 
@@ -203,7 +207,7 @@ def _fill_youtube_durations(items: list[dict[str, Any]], http_get: HttpFetcher, 
             durations = list(pool.map(get_duration, missing))
     else:
         durations = [get_duration(item) for item in missing]
-    for item, duration in zip(missing, durations):
+    for item, duration in zip(missing, durations, strict=True):
         item["duration_seconds"] = duration
 
 

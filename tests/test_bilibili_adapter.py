@@ -1,15 +1,15 @@
 """Offline replay of public Bilibili video capture and the ASR recovery path."""
 
-from contextlib import redirect_stderr, redirect_stdout
 import gzip
 import hashlib
 import io
 import json
-from pathlib import Path
 import socket
 import tempfile
-from types import SimpleNamespace
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode

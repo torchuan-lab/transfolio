@@ -2,23 +2,35 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
 import gzip
 import json
 import math
-from pathlib import Path
 import re
 import shlex
+from datetime import UTC, datetime
+from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.parse import SplitResult, parse_qs, urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-from ..asr import ASRAdapter, TranscriptDocument, TranscriptSegment, parse_timestamp, parse_vtt_or_srt, render_transcript_evidence_md
+from ..asr import (
+    ASRAdapter,
+    TranscriptDocument,
+    TranscriptSegment,
+    parse_timestamp,
+    parse_vtt_or_srt,
+    render_transcript_evidence_md,
+)
 from ..errors import ErrorCode, WikiError
 from ..vault import normalize_language_tag
-from .base import CapturePayload, HttpFetcher, enrich_network_repair_hints, transcript_repair_hints
+from .base import (
+    CapturePayload,
+    HttpFetcher,
+    enrich_network_repair_hints,
+    transcript_repair_hints,
+)
 
 _WATCH = "https://www.bilibili.com/video/"
 _API = "https://api.bilibili.com"

@@ -19,7 +19,12 @@ from typing import Any, Callable
 
 from . import __version__
 from .errors import ErrorCode, WikiError
-from .installer import CLI_NAME, package_root, refresh_managed_shims, refresh_managed_skills
+from .installer import (
+    CLI_NAME,
+    package_root,
+    refresh_managed_shims,
+    refresh_managed_skills,
+)
 
 DEFAULT_PYPI_URL = "https://pypi.org/pypi/transfolio/json"
 GIT_TIMEOUT_SECONDS = 30

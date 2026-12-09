@@ -1,30 +1,47 @@
 """Capture v2 acceptance replays from sanitized public-source snapshots."""
 
-from contextlib import redirect_stdout
 import errno
 import io
 import json
 import os
-from pathlib import Path
 import socket
 import subprocess
 import tempfile
 import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 from urllib.error import HTTPError, URLError
 
 from knowledge_wiki.adapters.arxiv import ARXIV_API
-from knowledge_wiki.adapters.base import enrich_network_repair_hints, is_network_restricted_error
+from knowledge_wiki.adapters.base import (
+    enrich_network_repair_hints,
+    is_network_restricted_error,
+)
 from knowledge_wiki.asr_manager import asr_status, configure_asr
 from knowledge_wiki.auto_digest import configure_auto_digest
-from knowledge_wiki.capture import capture_url, import_local_file, read_source_evidence
+from knowledge_wiki.capture import (
+    capture_url,
+    import_local_file,
+    read_source_evidence,
+)
 from knowledge_wiki.cli import main
 from knowledge_wiki.errors import ErrorCode, WikiError
 from knowledge_wiki.feed_sync import sync_subscriptions
-from knowledge_wiki.feeds import add_subscription, check_subscriptions, list_episodes, update_subscription_policy
+from knowledge_wiki.feeds import (
+    add_subscription,
+    check_subscriptions,
+    list_episodes,
+    update_subscription_policy,
+)
 from knowledge_wiki.mcp_server import KnowledgeWikiMcpServer
-from knowledge_wiki.vault import detect_system_language, init_vault, load_vault, sha256_bytes
+from knowledge_wiki.vault import (
+    detect_system_language,
+    init_vault,
+    load_vault,
+    sha256_bytes,
+)
 
 FIXTURES = Path(__file__).parent / "fixtures" / "capture_real"
 MANIFEST = json.loads((FIXTURES / "manifest.json").read_text())["files"]
@@ -211,7 +228,7 @@ class CaptureSpecEval(unittest.TestCase):
     def test_06_network_and_mcp_profiles(self):
         for reason in (socket.gaierror("name or service not known"), OSError(errno.ENETUNREACH, "network"),
                        RuntimeError("no route to host")):
-            def blocked(*_):
+            def blocked(*_, reason=reason):
                 raise URLError(reason)
             exc = self.failure(WEB, ErrorCode.FETCH_FAILED, "network_restricted", fetcher=blocked)
             self.assertTrue(exc.repair_hints["network_restricted"])
@@ -281,7 +298,7 @@ class CaptureSpecEval(unittest.TestCase):
         self.assertEqual(failed.repair_hints["caption_failure_category"], "http_blocked")
         self.assertNotIn("signature", str(failed.partial_artifacts))
         for reason in (HTTPError(VIDEO, 403, "Blocked", {}, io.BytesIO()), socket.gaierror("dns")):
-            def fail_watch(*_):
+            def fail_watch(*_, reason=reason):
                 raise reason
             try:
                 category = "http_blocked" if isinstance(reason, HTTPError) else "network_restricted"

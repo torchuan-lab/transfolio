@@ -15,8 +15,14 @@ from .digest import validate_digest
 from .errors import ErrorCode, WikiError
 from .evidence import _component, source_evidence_path
 from .vault import (
-    Vault, atomic_write_bytes, atomic_write_json, read_glossary, read_link_style,
-    read_preferred_language, sha256_file, utc_now_iso,
+    Vault,
+    atomic_write_bytes,
+    atomic_write_json,
+    read_glossary,
+    read_link_style,
+    read_preferred_language,
+    sha256_file,
+    utc_now_iso,
 )
 
 # This contract constant is specific to the headless digest validation boundary.
@@ -346,7 +352,10 @@ def run_auto_digest(
             f"Source '{source_id}' has no ready version",
             stage="auto_digest",
         )
-    from .privacy import effective_source_privacy_by_id, assert_cli_backend_allowed
+    from .privacy import (
+        assert_cli_backend_allowed,
+        effective_source_privacy_by_id,
+    )
     evidence = source_evidence_path(vault, source_id, ver)
     privacy_scope = effective_source_privacy_by_id(vault, source_id, version=ver)
     if not evidence.is_file():

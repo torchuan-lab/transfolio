@@ -2,14 +2,13 @@
 
 from __future__ import annotations
 
-import json
 import fcntl
+import json
 import os
 import platform
 import signal
 import subprocess
 import sys
-import threading
 import time
 from pathlib import Path
 from typing import Any, Callable
@@ -202,7 +201,7 @@ def _probe_health(endpoint: str, *, timeout: float = 1.5) -> dict[str, Any] | No
         return None
     health_url = f"{parsed.scheme}://{parsed.netloc}/health"
     try:
-        with urlopen(health_url, timeout=timeout) as resp:  # noqa: S310 - local/configured health probe
+        with urlopen(health_url, timeout=timeout) as resp:
             if resp.status == 200:
                 data = json.loads(resp.read().decode("utf-8", errors="replace"))
                 return data if isinstance(data, dict) else {"ok": True}

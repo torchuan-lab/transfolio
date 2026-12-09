@@ -2,24 +2,31 @@
 
 from __future__ import annotations
 
-from contextlib import redirect_stdout
 import hashlib
 import io
 import json
+import unittest
+import xml.etree.ElementTree as ET
+from contextlib import redirect_stdout
 from pathlib import Path
 from tempfile import TemporaryDirectory
-import unittest
 from unittest.mock import patch
-import xml.etree.ElementTree as ET
 
 from knowledge_wiki.capture import capture_url
 from knowledge_wiki.cli import main
-from knowledge_wiki.earnings import extract_earnings_context, normalize_published_date
+from knowledge_wiki.earnings import (
+    extract_earnings_context,
+    normalize_published_date,
+)
 from knowledge_wiki.errors import ErrorCode, WikiError
 from knowledge_wiki.feed_sync import sync_subscriptions
-from knowledge_wiki.feeds import add_subscription, check_subscriptions, inspect_podcast_feed, list_episodes
+from knowledge_wiki.feeds import (
+    add_subscription,
+    check_subscriptions,
+    inspect_podcast_feed,
+    list_episodes,
+)
 from knowledge_wiki.vault import init_vault, load_vault, run_git
-
 
 FIXTURES = Path(__file__).parent / "fixtures" / "capture_p1" / "earnings_ir"
 RSS_URL = "https://nvidianews.nvidia.com/cats/press_release.xml"
@@ -224,7 +231,9 @@ class TestEarningsCaptureWorkflow(unittest.TestCase):
         ):
             with self.subTest(tag=tag):
                 page = html.replace(b"</h1>", b"</h1>" + tag)
-                captured = capture_url(self.vault, ARTICLE_URL, fetcher=lambda _url, _timeout: page)
+                captured = capture_url(
+                    self.vault, ARTICLE_URL, fetcher=lambda _url, _timeout, page=page: page
+                )
                 self.assertEqual(captured["earnings_context"], ARTICLE_CONTEXT)
                 self.assertEqual(self.read_metadata(captured)["details"]["publisher"], "NVIDIA Investor Relations")
 
@@ -409,7 +418,10 @@ class TestEarningsCaptureWorkflow(unittest.TestCase):
         self.assertEqual(episode["published"], "Tue, 17 Nov 2026 21:20:00 GMT")
         for response in (b"unavailable", b'{"results": []}'):
             with self.subTest(response=response), self.assertRaises(WikiError) as miss:
-                list_episodes(self.vault, apple_url, fetcher=lambda _url, _timeout: response)
+                list_episodes(
+                    self.vault, apple_url,
+                    fetcher=lambda _url, _timeout, response=response: response,
+                )
             self.assertEqual(miss.exception.stage, "apple_lookup")
 
     def test_company_webcast_playlist_listing_survives_missing_duration(self) -> None:

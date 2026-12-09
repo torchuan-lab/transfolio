@@ -50,3 +50,21 @@ where = ["src"]
 
 [tool.setuptools.package-data]
 knowledge_wiki = ["data/*.json"]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 80
+force-exclude = true
+extend-exclude = [".local", "benchmarks/v1"]
+
+[tool.ruff.lint]
+select = [
+    "E101", "E4", "E9", "W",                       # Imports, syntax, and whitespace.
+    "E711", "E712", "E713", "E714", "E721", "E722", # Comparisons and exceptions.
+    "F", "B", "PLE",                               # Common bugs and invalid code.
+    "I", "N", "RUF100",                            # Import order, naming, and stale suppressions.
+]
+
+[tool.ruff.lint.per-file-ignores]
+# Direct test execution adds the repository root to sys.path before importing benchmarks.
+"tests/test_model_eval.py" = ["E402"]

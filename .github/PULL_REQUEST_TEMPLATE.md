@@ -11,13 +11,24 @@
 
 ## Verification
 
-Run both required gates from the repository root and paste the summary below:
+Set up the lint tools, run the checks from the repository root, and paste the
+results below. [Lint setup](https://github.com/tonylt/transfolio/blob/main/CONTRIBUTING.md#code-style-and-lint)
+
+```bash
+ruff check .
+bash -n install.sh
+shellcheck install.sh
+actionlint
+```
+
+Run the tests and reference benchmark with clean Python 3.11 or later.
 
 ```bash
 PYTHONPATH=src python3 -m unittest discover -s tests -q
 PYTHONPATH=src python3 benchmarks/v1/evaluate.py --mode reference
 ```
 
+- [ ] Ruff, Bash syntax, ShellCheck, and actionlint checks pass
 - [ ] Unit test suite passes in a clean Python 3.11+ environment (zero network / no prebuilt `.venv`)
 - [ ] `benchmarks/v1` reports `overall_pass: true` and `fixture_integrity_ok: true`
 
