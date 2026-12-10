@@ -31,7 +31,7 @@ TransFolio 用标准 Markdown + Git 保存本地 Vault，整理稿和正式知�
 
 ### 本地认知加工算子
 
-使用 `folio skim <source_id> [--local] [--force] [--refresh] [--stale-model]` 生成速览卡片；使用 `folio translate <source_id> [--mode full|bilingual] [--local] [--force]` 生成译文；使用 `folio digest <source_id> [--depth deep|skim] [--local] [--backend auto|local|codex|claude|command] [--force]` 生成深读稿；使用 `folio triage <source_id> [source_id ...] [--version <ver>] [--force] [--human]` 对来源进行有界兴趣评分。`triage.json` 保存评分与建议，可与 `skim.md`、`digest.md`、`translation.md` 并存。
+使用 `folio skim <source_id> [--local] [--force] [--refresh] [--stale-model]` 生成速览卡片；使用 `folio translate <source_id> [--mode full|bilingual] [--local] [--force]` 生成译文；使用 `folio polish <source_id> [--version <ver>] [--mode full|bilingual] [--force] [--human]` 生成带证据锚点并经过校验的逐字精炼稿；使用 `folio digest <source_id> [--depth deep|skim] [--local] [--backend auto|local|codex|claude|command] [--force]` 生成深读稿；使用 `folio triage <source_id> [source_id ...] [--version <ver>] [--force] [--human]` 对来源进行有界兴趣评分。精炼稿独立写入 `polished.md` 和 `polish_validation.json`。旧版本地摘要可用 `folio digest <source_id> --local --force` 重新生成全集总览。`triage.json` 保存评分与建议，可与 `skim.md`、`digest.md`、`translation.md`、`polished.md` 并存。
 
 使用 `folio briefing [show]` 只读查看简报，缺刊时会提示生成命令。用 `--period daily|weekly`、`--date YYYY-MM-DD` 或 `--week YYYY-Www` 选择期数，`--show-skipped` 查看跳过条目，`--human` 适合在终端阅读。
 
@@ -405,6 +405,7 @@ folio feed digest-config --disable
 | `asr` | `setup` / `configure` / `start` / `restart` / `status` / `watch` / `logs` / `stop` / `disable` |
 | `validate-digest` | `<source-id> <digest.md> [--version <version>] [--depth skim\|deep]` |
 | `validate-translation` | `<source-id> <translation.md> [--version <version>] [--mode full\|bilingual]` |
+| `polish` | `<source-id> [--version <version>] [--mode full\|bilingual] [--force] [--human]` |
 | `prepare` | `<topic> [--title <title>] [--source <id>]… [--dream [--remove-source <id>]…]` |
 | `seal` / `amend` | 封存候选页（`<run-id> <candidate.md> --summary <summary.md>`）或修订待审提案 |
 | `review` / `proposals` | 查看审阅卡片（`--human`）/ 列出提案（`--status pending\|published\|rejected\|superseded\|all`） |

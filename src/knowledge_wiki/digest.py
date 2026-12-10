@@ -221,9 +221,9 @@ def _link_targets(body: str) -> list[tuple[str, bool]]:
 
 def _check_frontmatter(
     fields: dict[str, list[str]], kind: str, source_id: str, version: str, expected_path: str,
-    *, mode: str | None = None,
+    *, mode: str | None = None, artifact: str | None = None,
 ) -> dict[str, Any] | None:
-    artifact = "digest" if mode is None else "translation"
+    artifact = artifact or ("digest" if mode is None else "translation")
     scalars = _OKF_SCALARS if mode is None else _TRANSLATION_SCALARS
     expected = {"type": f"{kind}-{artifact}", "source_id": source_id, "source_version": version,
                 "translation_mode": mode}
@@ -536,6 +536,27 @@ def _language_ratio(text: str, target_language: str, glossary: dict[str, Any]) -
     names_for_script = tuple(script.split("|"))
     matching = sum(name.startswith(names_for_script) for name in names)
     return (matching / len(names) if names else 1.0), minimum
+
+
+def _infer_source_language(
+    evidence_text: str,
+    metadata: dict[str, Any],
+    transcript_data: dict[str, Any] | None,
+) -> str:
+    """Infer source language from captured metadata, transcript data, or evidence script."""
+    for candidate in (
+        metadata.get("language"),
+        metadata.get("source_language"),
+        (transcript_data or {}).get("language"),
+    ):
+        if isinstance(candidate, str) and candidate.strip() and candidate.strip().lower() not in {"unknown", "auto"}:
+            normalized = normalize_language_tag(candidate)
+            if normalized:
+                return normalized
+    body = _FRONTMATTER_RE.sub("", evidence_text, count=1)
+    non_ws = [char for char in body if not char.isspace()]
+    cjk = sum("\u3400" <= char <= "\u9fff" for char in non_ws)
+    return "zh-CN" if non_ws and cjk / len(non_ws) >= 0.2 else "en"
 
 
 def _validate_transcript(
@@ -1014,7 +1035,7 @@ def _translation_links(
 
 
 def _bilingual_target_body(
-    body: str, evidence_targets: set[tuple[str, bool]],
+    body: str, evidence_targets: set[tuple[str, bool]], *, polish: bool = False,
 ) -> tuple[str, int, int]:
     lines = []
     pending: list[str] = []
@@ -1056,6 +1077,9 @@ def _bilingual_target_body(
                 lines.append(line)
                 continue
         translated = _TRANSLATED_LABEL_RE.fullmatch(line)
+        polish_target_start = bool(
+            polish and (_SEG_SUBBLOCK_START_RE.match(line) or _MEDIA_ANCHOR_RE.match(line))
+        )
         boundary = (not translated and (_HEADING_RE.match(line) or _SEG_SUBBLOCK_START_RE.match(line)
                                         or _MEDIA_ANCHOR_RE.match(line)
                                         or _translation_line_anchors(line, evidence_targets)))
@@ -1077,7 +1101,9 @@ def _bilingual_target_body(
                 continue
             has_target = bool(_effective_text_stats(_translation_prose(line, evidence_targets))[0])
             if pending:
-                if any(text.strip(" >\t") for text in pending) and (previous_target or (not boundary and has_target)):
+                if any(text.strip(" >\t") for text in pending) and (
+                    previous_target or (not boundary and has_target) or (polish_target_start and has_target)
+                ):
                     paired += 1
                 else:
                     unpaired += 1
@@ -1214,6 +1240,7 @@ def _check_translation_transcript(
 
 def _translation_quality(
     prose: str, source: str, target: str | None, glossary: dict[str, Any], errors: list[dict[str, Any]],
+    *, allow_same_language: bool = False,
 ) -> dict[str, Any]:
     source_chars = _effective_text_stats(source)[0]
     body_chars = _effective_text_stats(prose)[0]
@@ -1234,7 +1261,7 @@ def _translation_quality(
     prose_letters = ["".join(char for char in line if char.isalpha())
                      for line in _language_prose(prose, glossary).casefold().splitlines()]
     copied = sum(len(line) for line in prose_letters if len(line) >= 16 and line in source_letters)
-    if not body_chars or (language is not None and ratio < minimum) or copied * 2 > sum(map(len, prose_letters)):
+    if not body_chars or (language is not None and ratio < minimum) or (not allow_same_language and copied * 2 > sum(map(len, prose_letters))):
         errors.append({"error_code": ErrorCode.UNTRANSLATED_DIGEST,
                        "message": "Write translated prose in the declared target language.",
                        "repair_hints": {"target_language": target,
@@ -1243,24 +1270,39 @@ def _translation_quality(
     return metrics
 
 
-def validate_translation(
+def _validate_translation_artifact(
     vault: Vault, source_id: str, translation_path: Path, *,
     version: str | None = None, mode: str | None = None,
-    canonical_translation_relpath: str | None = None, write_report: bool = True,
+    canonical_relpath: str | None = None, write_report: bool = True,
+    artifact_kind: str = "translation",
 ) -> dict[str, Any]:
-    """Validate a standalone translation and write the pinned version's translation report."""
+    """Validate a managed translation or polish artifact and its pinned evidence."""
     if mode is not None and mode not in TRANSLATION_MODES:
         raise WikiError(ErrorCode.INVALID_INPUT, "Translation mode must be full or bilingual.",
                         repair_hints={"allowed_modes": list(TRANSLATION_MODES)})
     registry, version, evidence_path = _ready_evidence(vault, source_id, version)
+    if artifact_kind not in {"translation", "polish"}:
+        raise WikiError(ErrorCode.INVALID_INPUT, "Unsupported manuscript artifact kind.")
+    filename = "translation.md" if artifact_kind == "translation" else "polished.md"
+    report_filename = "translation_validation.json" if artifact_kind == "translation" else "polish_validation.json"
+    library_version = vault.checked_path(vault.library_dir / source_id / version)
     manuscript = vault.checked_path(vault.root / translation_path)
-    library_version = vault.library_dir / source_id / version
-    report_path = vault.checked_path(library_version / "translation_validation.json")
-    expected_manuscript = library_version / "translation.md"
+    report_path = vault.checked_path(library_version / report_filename)
+    expected_manuscript = library_version / filename
+    expected_relpath = vault.relpath(expected_manuscript)
+    if canonical_relpath is not None and canonical_relpath != expected_relpath:
+        raise WikiError(
+            ErrorCode.SCOPE_VIOLATION,
+            "Canonical manuscript path must match the managed artifact path.",
+            repair_hints={"expected_path": expected_relpath},
+        )
     staged_manuscript = manuscript.parent == library_version and manuscript.name.startswith(".staging-")
-    if manuscript != expected_manuscript and not staged_manuscript:
-        raise WikiError(ErrorCode.SCOPE_VIOLATION, "Put translation.md in the pinned source's library directory.",
-                        repair_hints={"expected_path": vault.relpath(library_version / "translation.md")})
+    if (not manuscript.is_relative_to(library_version)
+            or (manuscript != expected_manuscript and not staged_manuscript)):
+        raise WikiError(ErrorCode.SCOPE_VIOLATION, f"Put {filename} in the pinned source's library directory.",
+                        repair_hints={"expected_path": vault.relpath(expected_manuscript)})
+    if not report_path.is_relative_to(library_version) or report_path.name != report_filename:
+        raise WikiError(ErrorCode.SCOPE_VIOLATION, "Validation reports must use the managed artifact report path.")
     if not manuscript.is_file():
         raise WikiError(ErrorCode.INVALID_INPUT, f"Translation file not found: {vault.relpath(manuscript)}.")
 
@@ -1274,7 +1316,7 @@ def validate_translation(
     errors: list[dict[str, Any]] = []
     if frontmatter:
         try:
-            fields = _frontmatter_fields(frontmatter[1], "translation")
+            fields = _frontmatter_fields(frontmatter[1], artifact_kind)
         except WikiError as exc:
             errors.append({"error_code": exc.error_code, "message": exc.message, "repair_hints": exc.repair_hints})
     declared = _translation_field(fields, "translation_mode")
@@ -1282,13 +1324,23 @@ def validate_translation(
     expected_path = Path(os.path.relpath(evidence_path, manuscript.parent)).as_posix()
     transcript_path = vault.checked_path(evidence_path.parent / "transcript.json")
     kind = _digest_kind(evidence_path.parent, registry, transcript_path)
-    if issue := _check_frontmatter(fields, kind, source_id, version, expected_path, mode=mode):
+    if issue := _check_frontmatter(
+        fields,
+        kind,
+        source_id,
+        version,
+        expected_path,
+        mode=mode,
+        artifact="polish" if artifact_kind == "polish" else None,
+    ):
         errors.append(issue)
     checked, evidence_targets, broken = _translation_links(vault, manuscript, evidence_path, body, errors)
     target_body = body
     pair_count = 0
     if mode == "bilingual":
-        target_body, pair_count, unpaired = _bilingual_target_body(body, evidence_targets)
+        target_body, pair_count, unpaired = _bilingual_target_body(
+            body, evidence_targets, polish=artifact_kind == "polish"
+        )
         if not pair_count or unpaired:
             errors.append({"error_code": ErrorCode.INVALID_INPUT,
                            "message": "Pair each bilingual original block with adjacent translated prose.",
@@ -1313,7 +1365,38 @@ def validate_translation(
 
     prose = "\n".join(prose for _, prose in blocks)
     target = normalize_language_tag(_translation_field(fields, "target_language"))
-    metrics.update(_translation_quality(prose, source, target, read_glossary(vault), errors))
+    if artifact_kind == "polish":
+        metadata_path = evidence_path.parent / "metadata.json"
+        transcript_data_path = evidence_path.parent / "transcript.json"
+        try:
+            metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            metadata = {}
+        if not isinstance(metadata, dict):
+            metadata = {}
+        try:
+            transcript_data = json.loads(transcript_data_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            transcript_data = None
+        if not isinstance(transcript_data, dict):
+            transcript_data = None
+        source_language = _infer_source_language(evidence_text, metadata, transcript_data)
+        same_language = bool(source_language and target and source_language.split("-")[0].lower() == target.split("-")[0].lower())
+        metrics.update(_translation_quality(prose, source, target, read_glossary(vault), errors,
+                                            allow_same_language=same_language))
+        metrics["target_language"] = target
+        retention = metrics.get("retention_ratio")
+        floor = 0.4 if same_language else 0.2
+        if not isinstance(retention, (int, float)):
+            errors.append({"error_code": ErrorCode.INVALID_INPUT,
+                           "message": "Polish source has no effective prose to validate.",
+                           "repair_hints": {"reason": "empty_source"}})
+        elif retention < floor:
+            errors.append({"error_code": ErrorCode.OVER_COMPRESSED,
+                           "message": f"Polish retention ratio is below {floor:.0%}.",
+                           "repair_hints": {"retention_ratio": retention, "minimum": floor}})
+    else:
+        metrics.update(_translation_quality(prose, source, target, read_glossary(vault), errors))
     metrics.update(coverage_ratio=coverage["coverage_ratio"] if coverage else None)
     if mode == "bilingual":
         metrics["bilingual_pair_count"] = pair_count
@@ -1326,8 +1409,8 @@ def validate_translation(
         "mode": mode,
         "evidence_path": vault.relpath(evidence_path),
         "evidence_sha256": sha256_bytes(evidence_bytes),
-        "translation_path": canonical_translation_relpath or vault.relpath(expected_manuscript if staged_manuscript else manuscript),
-        "translation_sha256": sha256_bytes(manuscript_bytes),
+        f"{artifact_kind}_path": expected_relpath,
+        f"{artifact_kind}_sha256": sha256_bytes(manuscript_bytes),
         "links_checked": checked,
         "links_to_evidence": any("#" not in target for target, _ in evidence_targets),
         "broken_links": broken,
@@ -1341,3 +1424,39 @@ def validate_translation(
         atomic_write_json(report_path, report)
     report["validation_path"] = vault.relpath(report_path)
     return report
+
+
+def validate_translation(
+    vault: Vault,
+    source_id: str,
+    translation_path: Path,
+    *,
+    version: str | None = None,
+    mode: str | None = None,
+    canonical_translation_relpath: str | None = None,
+    write_report: bool = True,
+) -> dict[str, Any]:
+    """Validate a translation manuscript against its pinned source evidence."""
+    return _validate_translation_artifact(
+        vault,
+        source_id,
+        translation_path,
+        version=version,
+        mode=mode,
+        canonical_relpath=canonical_translation_relpath,
+        write_report=write_report,
+    )
+
+
+def validate_polish(vault: Vault, source_id: str, polish_path: Path, *, version: str | None = None,
+                    mode: str | None = None, write_report: bool = True) -> dict[str, Any]:
+    """Validate a managed polish artifact and write its dedicated report."""
+    return _validate_translation_artifact(
+        vault,
+        source_id,
+        polish_path,
+        version=version,
+        mode=mode,
+        write_report=write_report,
+        artifact_kind="polish",
+    )

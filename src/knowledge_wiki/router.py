@@ -14,7 +14,7 @@ from .hardware import (
 from .model_client import is_loopback_url
 from .vault import Vault
 
-TASK_DEFAULT_SLOTS = {"asr": "asr", "triage": "llm_local", "skim": "llm_local", "translate": "llm_local", "digest_local": "llm_local", "briefing": "llm_local", "visuals": "vlm_local", "digest_strong": "llm_strong"}
+TASK_DEFAULT_SLOTS = {"asr": "asr", "triage": "llm_local", "skim": "llm_local", "translate": "llm_local", "polish": "llm_local", "digest_local": "llm_local", "briefing": "llm_local", "visuals": "vlm_local", "digest_strong": "llm_strong"}
 
 
 @dataclass(frozen=True)

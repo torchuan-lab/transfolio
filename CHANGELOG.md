@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Standalone full and bilingual `polished.md` transcripts with evidence-anchored validation reports, and complete whole-episode overviews for local long-podcast digests.
+- Increased the local briefing model timeout to 60 seconds for cold model loads.
 - Company investor relations RSS/Atom subscriptions and structured `earnings_context` for earnings calls, releases, and filings, with previews in feed discovery and incremental checks.
 - Standalone full and bilingual `translation.md` manuscripts. `folio validate-translation` and `wiki_validate_translation` check evidence links, coverage, and target-language prose and write `translation_validation.json` beside the translation.
 - Native Bilibili video capture for public `BV`, `av`, and `b23.tv` links with part selection, timestamped subtitles, Shorts labeling, and resumable ASR fallback.

@@ -892,6 +892,10 @@ def build_parser() -> argparse.ArgumentParser:
         if name == "translate": op.add_argument("--mode", choices=["full", "bilingual"], default="full")
         if name == "digest": op.add_argument("--depth", choices=["deep", "skim"], default="deep"); op.add_argument("--command-template")
 
+    polish = sub.add_parser("polish", help="Generate a validated standalone transcript polish.")
+    _add_human_option(polish); polish.add_argument("--vault", default=argparse.SUPPRESS)
+    polish.add_argument("source_id"); polish.add_argument("--version"); polish.add_argument("--mode", choices=["full", "bilingual"], default="full"); polish.add_argument("--force", action="store_true")
+
     triage = sub.add_parser("triage", help="Score one or more sources for your interests.")
     _add_human_option(triage); triage.add_argument("--vault", default=argparse.SUPPRESS)
     triage.add_argument("source_ids", nargs="+"); triage.add_argument("--version"); triage.add_argument("--force", action="store_true")
@@ -979,6 +983,12 @@ def main(argv: list[str] | None = None) -> int:
             if cmd == "skim": data = run_skim(vault, args.source_id, version=args.version, local=args.local, backend=args.backend, force=args.force, refresh=args.refresh, stale_model=args.stale_model)
             elif cmd == "translate": data = run_translate(vault, args.source_id, version=args.version, mode=args.mode, local=args.local, backend=args.backend, force=args.force)
             else: data = run_digest(vault, args.source_id, version=args.version, depth=args.depth, local=args.local, backend=args.backend, force=args.force, command_template=args.command_template)
+            _emit_result(cmd, data, human=human, vault_path=vault.root); return 0
+
+        if cmd == "polish":
+            from .local_ops import run_polish
+            vault = load_vault(_resolve_vault_arg(getattr(args, "vault", None)))
+            data = run_polish(vault, args.source_id, version=args.version, mode=args.mode, force=args.force)
             _emit_result(cmd, data, human=human, vault_path=vault.root); return 0
 
         if cmd == "triage":

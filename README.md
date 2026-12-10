@@ -33,7 +33,7 @@ TransFolio keeps your Vault in plain Markdown + Git and uses **Open Knowledge Fo
 
 ### Local cognitive operators
 
-Run `folio skim <source_id> [--local] [--force] [--refresh] [--stale-model]` for a concise card, `folio translate <source_id> [--mode full|bilingual] [--local] [--force]` for a translation, `folio digest <source_id> [--depth deep|skim] [--local] [--backend auto|local|codex|claude|command] [--force]` for a full digest, or `folio triage <source_id> [source_id ...] [--version <ver>] [--force] [--human]` for bounded relevance scoring. `triage.json` records scores and a recommendation alongside `skim.md`, `digest.md`, and `translation.md` as an independent artifact.
+Run `folio skim <source_id> [--local] [--force] [--refresh] [--stale-model]` for a concise card, `folio translate <source_id> [--mode full|bilingual] [--local] [--force]` for a translation, `folio polish <source_id> [--version <ver>] [--mode full|bilingual] [--force] [--human]` for a validated, evidence-anchored verbatim polish, `folio digest <source_id> [--depth deep|skim] [--local] [--backend auto|local|codex|claude|command] [--force]` for a full digest, or `folio triage <source_id> [source_id ...] [--version <ver>] [--force] [--human]` for bounded relevance scoring. Polish creates `polished.md` and `polish_validation.json` as independent artifacts. Regenerate an older local digest with `folio digest <source_id> --local --force` to produce the whole-episode overview. `triage.json` records scores and a recommendation alongside `skim.md`, `digest.md`, `translation.md`, and `polished.md`.
 
 Use `folio briefing [show]` to read an issue without changing the Vault. A missing issue returns a build hint. Add `--period daily|weekly`, `--date YYYY-MM-DD`, or `--week YYYY-Www` to select an issue, `--show-skipped` to see skipped items, and `--human` for terminal output.
 
@@ -407,6 +407,7 @@ Existing Vaults without a saved preference use the system language. Run `folio -
 | `asr` | `setup` / `configure` / `start` / `restart` / `status` / `watch` / `logs` / `stop` / `disable` |
 | `validate-digest` | `<source-id> <digest.md> [--version <version>] [--depth skim\|deep]` |
 | `validate-translation` | `<source-id> <translation.md> [--version <version>] [--mode full\|bilingual]` |
+| `polish` | `<source-id> [--version <version>] [--mode full\|bilingual] [--force] [--human]` |
 | `prepare` | `<topic> [--title <title>] [--source <id>]... [--dream [--remove-source <id>]...]` |
 | `seal` / `amend` | Seal a candidate (`<run-id> <candidate.md> --summary <summary.md>`) or revise a pending proposal |
 | `review` / `proposals` | Inspect sealed `review_card` (`--human`) / list proposals (`--status pending\|published\|rejected\|superseded\|all`) |

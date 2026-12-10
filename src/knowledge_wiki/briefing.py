@@ -698,7 +698,7 @@ def _local_client(config: dict[str, Any]) -> ModelClient | None:
             slot="llm_local",
             api_key_env=model.get("api_key_env"),
             disable_thinking=model.get("disable_thinking", True),
-            timeout_seconds=12.0,
+            timeout_seconds=60.0,
         )
     return None
 

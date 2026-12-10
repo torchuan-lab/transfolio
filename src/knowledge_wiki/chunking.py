@@ -28,9 +28,9 @@ def _clip_to_tokens(text: str, budget: int, *, from_end: bool = False) -> str:
 
 def compute_operator_budgets(max_context_tokens: int) -> dict[str, dict[str, int]]:
     if max_context_tokens <= 4096:
-        return {"skim": {"input": 2000, "output": 700}, "translate": {"input": 1500, "output": 1600}, "digest": {"input": 2000, "output": 900}, "triage": {"input": 1500, "output": 400}}
+        return {"skim": {"input": 2000, "output": 700}, "translate": {"input": 1500, "output": 1600}, "polish": {"input": 1500, "output": 1600}, "digest": {"input": 2000, "output": 900}, "triage": {"input": 1500, "output": 400}}
     scale = min(8.0, max(1.0, max_context_tokens / 8192))
-    return {"skim": {"input": min(16000, int(4500 * scale)), "output": min(4000, int(1000 * scale))}, "translate": {"input": min(12000, int(3000 * scale)), "output": min(10000, int(3500 * scale))}, "digest": {"input": min(16000, int(4500 * scale)), "output": min(6000, int(1500 * scale))}, "triage": {"input": 2500, "output": 400}}
+    return {"skim": {"input": min(16000, int(4500 * scale)), "output": min(4000, int(1000 * scale))}, "translate": {"input": min(12000, int(3000 * scale)), "output": min(10000, int(3500 * scale))}, "polish": {"input": min(12000, int(3000 * scale)), "output": min(10000, int(3500 * scale))}, "digest": {"input": min(16000, int(4500 * scale)), "output": min(6000, int(1500 * scale))}, "triage": {"input": 2500, "output": 400}}
 
 
 def build_triage_window(evidence_text: str, *, kind: str, metadata: dict[str, Any] | None = None, transcript_data: dict[str, Any] | None = None, visuals_headings: list[str] | None = None, max_input_tokens: int = 2500) -> str:
@@ -234,26 +234,30 @@ def chunk_document_lines(evidence_text: str, *, max_input_tokens: int, max_lines
     return result
 
 
-def chunk_transcript_segments(segments: list[dict[str, Any]], *, max_input_tokens: int, max_segments: int = 25, target_minutes: float | None = None) -> list[TextWindow]:
+def chunk_transcript_segments(segments: list[dict[str, Any]], *, max_input_tokens: int, max_segments: int = 25, target_minutes: float | None = None, include_speakers: bool = False) -> list[TextWindow]:
     result: list[TextWindow] = []
     batch: list[dict[str, Any]] = []
     start = None
     for segment in segments:
         if not str(segment.get("text", "")).strip():
             continue
-        candidate = "\n".join(f"[SEG-{int(s.get('id', s.get('segment_id', 0))):04d}] {s.get('start', '')} {s.get('text', '')}" for s in [*batch, segment])
+        candidate = "\n".join(
+            f"[SEG-{int(s.get('id', s.get('segment_id', 0))):04d}] {s.get('start', '')} "
+            f"{'[' + str(s.get('speaker')) + '] ' if include_speakers and s.get('speaker') else ''}{s.get('text', '')}"
+            for s in [*batch, segment]
+        )
         elapsed = float(segment.get("start", 0) or 0) - float(start or 0) if isinstance(segment.get("start"), (int, float)) else 0
         if batch and (len(batch) >= max_segments or estimate_tokens(candidate) > max_input_tokens or (target_minutes and elapsed >= target_minutes * 60)):
-            result.append(_transcript_window(result, batch)); batch = []; start = None
+            result.append(_transcript_window(result, batch, include_speakers=include_speakers)); batch = []; start = None
         if start is None and isinstance(segment.get("start"), (int, float)):
             start = segment["start"]
         batch.append(segment)
     if batch:
-        result.append(_transcript_window(result, batch))
+        result.append(_transcript_window(result, batch, include_speakers=include_speakers))
     return result
 
 
-def _transcript_window(result: list[TextWindow], batch: list[dict[str, Any]]) -> TextWindow:
+def _transcript_window(result: list[TextWindow], batch: list[dict[str, Any]], *, include_speakers: bool = False) -> TextWindow:
     ids = tuple(int(s.get("id", s.get("segment_id", 0))) for s in batch)
     def stamp(value: Any) -> str:
         try: return format_timestamp(float(value))
@@ -261,7 +265,7 @@ def _transcript_window(result: list[TextWindow], batch: list[dict[str, Any]]) ->
     lines = [
         f"[SEG-{sid:04d}] "
         f"[{stamp(seg.get('start', ''))}-{stamp(seg.get('end', seg.get('start', '')))}] "
-        f"{seg.get('text', '').strip()}"
+        f"{'[' + str(seg.get('speaker')) + '] ' if include_speakers and seg.get('speaker') else ''}{seg.get('text', '').strip()}"
         for sid, seg in zip(ids, batch, strict=True)
     ]
     return TextWindow(len(result), "transcript", "\n".join(lines), segment_ids=ids, start_ts=stamp(batch[0].get("start", "")), end_ts=stamp(batch[-1].get("end", batch[-1].get("start", ""))))

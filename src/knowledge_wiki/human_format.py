@@ -786,7 +786,7 @@ def render_human_response(
         return _render_sources(data)
     if command == "show":
         return _render_show(data)
-    if command in {"skim", "translate", "digest"}:
+    if command in {"skim", "translate", "digest", "polish"}:
         state = "Reused existing artifact" if data.get("reused") else "Artifact generated"
         validation = data.get("validation") or {}
         privacy = data.get("privacy_scope", "unknown")

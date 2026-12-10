@@ -10,8 +10,10 @@ from pathlib import Path
 from typing import Any
 
 from . import CONTRACT_VERSION, __version__
+from .asr import format_timestamp
 from .chunking import (
     TextWindow,
+    _transcript_window,
     chunk_document_lines,
     chunk_transcript_segments,
     compute_operator_budgets,
@@ -25,11 +27,14 @@ from .digest import (
     _TRANSLATION_SCALARS,
     _digest_kind,
     _effective_text_stats,
+    _extract_covered_segments,
     _frontmatter_fields,
+    _infer_source_language,
     _language_ratio,
     _ready_evidence,
     _translation_field,
     validate_digest,
+    validate_polish,
     validate_translation,
 )
 from .errors import ErrorCode, WikiError
@@ -108,11 +113,15 @@ def _bound_item(item: Any, item_budget: int) -> Any:
     return item
 
 
-def _hierarchical_reduce(items: list[Any], *, max_input_tokens: int, reduce_fn: Any) -> list[Any]:
+def _hierarchical_reduce(items: list[Any], *, max_input_tokens: int, reduce_fn: Any, preserve_all: bool = False) -> list[Any]:
     payload_budget = max(256, max_input_tokens - 128)
-    item_budget = max(128, payload_budget // 2)
+    item_budget = (
+        max(64, (payload_budget - 32) // 2)
+        if preserve_all
+        else max(128, payload_budget // 2)
+    )
     current = [_bound_item(item, item_budget) for item in items]
-    for _ in range(6):
+    for _ in range(12 if preserve_all else 6):
         encoded = json.dumps(current, ensure_ascii=False)
         if len(current) <= 1 or estimate_tokens(encoded) <= payload_budget:
             return current
@@ -129,14 +138,127 @@ def _hierarchical_reduce(items: list[Any], *, max_input_tokens: int, reduce_fn: 
             groups.append(batch)
         reduced = [_bound_item(reduce_fn(group) if len(group) > 1 else group[0], item_budget) for group in groups]
         if len(reduced) >= len(current):
+            if preserve_all:
+                raise WikiError(ErrorCode.MODEL_FAILED, "Hierarchical reduction could not safely fit all source windows within the model input budget.", stage="digest_reduce")
             return reduced[:1]
         current = reduced
+    if preserve_all and estimate_tokens(json.dumps(current, ensure_ascii=False)) > payload_budget:
+        raise WikiError(ErrorCode.MODEL_FAILED, "Hierarchical reduction exceeded the model input budget.", stage="digest_reduce")
+    if preserve_all:
+        return current
     fitted: list[Any] = []
     for item in current:
         if fitted and estimate_tokens(json.dumps([*fitted, item], ensure_ascii=False)) > payload_budget:
             break
         fitted.append(item)
     return fitted or current[:1]
+
+
+class _OutputValidationError(ValueError):
+    """Identify repairable local checks without treating service failures as output errors."""
+
+
+_MODEL_RETRY_FEEDBACK = "The previous model response could not be used. Return a complete valid response for this window."
+_OUTPUT_RETRY_FEEDBACK = "The previous response failed a local quality check. Preserve all content and satisfy the stated requirements."
+
+
+def _retryable_local_error(exc: Exception) -> bool:
+    """Return whether a model/output failure can be retried locally."""
+    return isinstance(exc, _OutputValidationError) or (
+        isinstance(exc, WikiError) and exc.error_code == ErrorCode.MODEL_FAILED
+    )
+
+
+def _safe_error_feedback(exc: Exception) -> str:
+    """Map retryable failures to fixed prompt feedback without exposing raw output."""
+    return _MODEL_RETRY_FEEDBACK if isinstance(exc, WikiError) else _OUTPUT_RETRY_FEEDBACK
+
+
+def _fit_polish_budgets(
+    max_context_tokens: int,
+    budget: dict[str, int],
+) -> dict[str, int]:
+    """Fit polish input and output reservations inside a model context window."""
+    available = max_context_tokens - 128
+    requested = budget["input"] + budget["output"]
+    if available < 256:
+        raise WikiError(
+            ErrorCode.RESOURCE_GUARD_BLOCKED,
+            "Configured model context is too small for a polish request.",
+            stage="polish",
+            repair_hints={"suggested_actions": ["Configure a model with at least 384 context tokens."]},
+        )
+    if requested <= available:
+        return budget
+    output_tokens = min(
+        budget["output"],
+        max(128, int(available * budget["output"] / requested)),
+    )
+    input_tokens = available - output_tokens
+    return {"input": input_tokens, "output": output_tokens}
+
+
+def _reduce_overview_batch(
+    model: Any,
+    batch: list[dict[str, Any]],
+    *,
+    target_language: str,
+    privacy: str,
+    max_input_tokens: int,
+    max_output_tokens: int,
+    final_repair: bool = False,
+) -> dict[str, Any]:
+    """Reduce one bounded set of episode windows with safe local retries."""
+    payload = wrap_untrusted_content(
+        json.dumps(batch, ensure_ascii=False),
+        label="EPISODE_WINDOW_DIGESTS",
+    )
+    if estimate_tokens(payload) > max_input_tokens:
+        raise WikiError(
+            ErrorCode.MODEL_FAILED,
+            "Episode overview batch exceeds the configured model input budget.",
+            stage="digest_reduce",
+        )
+    feedback = ""
+    for _attempt in range(3):
+        try:
+            result = _chat_json(
+                model,
+                system_prompt=(
+                    f"Synthesize a complete whole-episode overview in {target_language}, "
+                    "covering core topics, conclusions, and chapter flow from every "
+                    "supplied window. "
+                    + (
+                        "Repair the previous overview while preserving every source window. "
+                        if final_repair
+                        else ""
+                    )
+                    + feedback
+                ),
+                user_prompt=payload,
+                json_schema={
+                    "type": "object",
+                    "properties": {"text": {"type": "string"}},
+                    "required": ["text"],
+                    "additionalProperties": True,
+                },
+                privacy=privacy,
+                max_tokens=max_output_tokens,
+                stage="digest_reduce",
+            )
+            if not str(result.get("text") or "").strip():
+                raise _OutputValidationError("empty overview reduction")
+            return result
+        except Exception as exc:
+            if not _retryable_local_error(exc):
+                raise
+            feedback = _safe_error_feedback(exc)
+    raise WikiError(
+        ErrorCode.MODEL_FAILED,
+        "Episode overview reduction failed after retries.",
+        stage="digest_reduce",
+        repair_hints={"attempts": 3, "validation_errors": ["overview reduction failed local checks"]},
+    )
 
 
 def _yaml_scalar(value: Any) -> str:
@@ -164,22 +286,6 @@ def _render_okf_frontmatter(values: dict[str, Any], *, translation: bool = False
         ]
     )
     return "\n".join(lines)
-
-
-def _infer_source_language(evidence_text: str, metadata: dict[str, Any], transcript_data: dict[str, Any] | None) -> str:
-    for candidate in (
-        metadata.get("language"),
-        metadata.get("source_language"),
-        (transcript_data or {}).get("language"),
-    ):
-        if isinstance(candidate, str) and candidate.strip() and candidate.strip().lower() not in {"unknown", "auto"}:
-            normalized = normalize_language_tag(candidate)
-            if normalized:
-                return normalized
-    body = _FRONTMATTER_RE.sub("", evidence_text, count=1)
-    non_ws = [ch for ch in body if not ch.isspace()]
-    cjk = sum(1 for ch in non_ws if "\u3400" <= ch <= "\u9fff")
-    return "zh-CN" if non_ws and (cjk / len(non_ws)) >= 0.2 else "en"
 
 
 def _normalize_category(kind: str, metadata: dict[str, Any], registry: dict[str, Any]) -> str:
@@ -430,7 +536,7 @@ def rebuild_library_index(vault: Vault) -> dict[str, Any]:
         score = info.get("score")
         score_text = f"{score:.1f}" if isinstance(score, (int, float)) and not isinstance(score, bool) else (str(score) if score is not None else "—")
         links: list[str] = []
-        for label, name in (("速览", "skim.md"), ("深读", "digest.md"), ("译文", "translation.md"), ("证据", "evidence.md")):
+        for label, name in (("速览", "skim.md"), ("深读", "digest.md"), ("译文", "translation.md"), ("精炼稿", "polished.md"), ("证据", "evidence.md")):
             try:
                 target = directory / name if name != "evidence.md" else source_evidence_path(vault, source_id, version)
             except WikiError:
@@ -466,11 +572,336 @@ def _extract_frontmatter_field(path: Path, field: str) -> str:
 
 
 def _document_max_lines(max_input_tokens: int, *, operator: str) -> int:
-    if operator == "translate":
+    if operator in {"translate", "polish"}:
         return max(60, min(80, max_input_tokens // 30))
     if operator in {"skim", "digest"}:
         return max(80, min(320, max_input_tokens // 24))
     raise ValueError(f"Unsupported document operator: {operator}")
+
+
+def _polish_transcript_windows(
+    segments: list[dict[str, Any]], max_source_tokens: int,
+) -> list[TextWindow]:
+    windows = chunk_transcript_segments(
+        segments,
+        max_input_tokens=max_source_tokens,
+        max_segments=25,
+        include_speakers=True,
+    )
+    segment_by_id = {int(item.get("id", item.get("segment_id", 0))): item for item in segments}
+    pending = list(reversed(windows))
+    result: list[TextWindow] = []
+    while pending:
+        window = pending.pop()
+        if estimate_tokens(window.text) <= max_source_tokens or len(window.segment_ids) == 1:
+            result.append(replace(window, index=len(result)))
+            continue
+        split = len(window.segment_ids) // 2
+        for ids in (window.segment_ids[split:], window.segment_ids[:split]):
+            pending.append(
+                _transcript_window([], [segment_by_id[sid] for sid in ids], include_speakers=True)
+            )
+    return result
+
+
+def run_polish(
+    vault: Vault, source_id: str, *, version: str | None = None, mode: str = "full",
+    force: bool = False, client: Any = None, hardware_override: Any = None,
+) -> dict[str, Any]:
+    """Generate, validate, and atomically promote a standalone source polish."""
+    if mode not in {"full", "bilingual"}:
+        raise WikiError(ErrorCode.INVALID_INPUT, "Polish mode must be 'full' or 'bilingual'.")
+    started = time.monotonic()
+    route = lease = None
+    invoked = passed = False
+    retries = chunks_count = 0
+    try:
+        ctx = _context(vault, source_id, version)
+        privacy = effective_source_privacy_by_id(vault, source_id, version=ctx["version"])
+        out = ctx["out_dir"]
+        dest, report_path = out / "polished.md", out / "polish_validation.json"
+        if not force and dest.is_file() and report_path.is_file():
+            old = _read_json_safe(report_path)
+            quality = old.get("quality_metrics")
+            if (old.get("valid") is True and old.get("polish_sha256") == sha256_file(dest)
+                    and old.get("evidence_sha256") == ctx["evidence_hash"] and old.get("mode") == mode
+                    and isinstance(quality, dict)
+                    and normalize_language_tag(str(quality.get("target_language") or "")) == ctx["target_language"]):
+                rebuild_library_index(vault)
+                return {"ok": True, "reused": True, "source_id": source_id, "version": ctx["version"],
+                        "privacy_scope": privacy, "mode": mode, "path": vault.relpath(dest),
+                        "polish_path": vault.relpath(dest), "validation_path": vault.relpath(report_path),
+                        "chunks": 0, "retries": 0, "validation": old}
+
+        route, model, lease = _route_client(vault, "polish", privacy, source_id, client, hardware_override)
+        invoked = True
+        budget = _fit_polish_budgets(
+            route.max_context_tokens,
+            compute_operator_budgets(route.max_context_tokens)["polish"],
+        )
+        schema = {
+            "type": "object",
+            "properties": {"text": {"type": "string"}},
+            "required": ["text"],
+            "additionalProperties": True,
+        }
+        schema_overhead_tokens = estimate_tokens(
+            json.dumps(schema, ensure_ascii=False)
+        ) + 24
+        system_prompt = (
+            "Faithfully polish this source window without summarizing. "
+            "Return JSON with text only."
+        )
+        prompt_prefix = (
+            f"Target language: {ctx['target_language']}. Polish verbatim: remove fillers, "
+            "stutters and repeated phrases; correct only glossary-confirmed ASR terms; "
+            "paragraph by meaning. Preserve every claim, timestamp, and speaker label "
+            "present in the source. Do not summarize or omit.\n"
+            "Matched glossary terms: "
+        )
+        style_prefix = "Previous window tail (read-only style reference):\n"
+        style_tokens = 160
+        fixed_prompt = f"{prompt_prefix}[]\n{wrap_untrusted_content('')}"
+        style_overhead = estimate_tokens(
+            f"{style_prefix}{wrap_untrusted_content('', label='STYLE_REFERENCE')}\n"
+        )
+        retry_overhead = max(
+            estimate_tokens(_MODEL_RETRY_FEEDBACK), estimate_tokens(_OUTPUT_RETRY_FEEDBACK)
+        )
+        window_input_tokens = max(
+            1,
+            budget["input"] - estimate_tokens(system_prompt) - schema_overhead_tokens
+            - estimate_tokens(fixed_prompt) - style_overhead - style_tokens - retry_overhead,
+        )
+        glossary = read_glossary(vault)
+        transcript_segments = (ctx["transcript_data"] or {}).get("segments", [])
+        if ctx["kind"] == "transcript" and isinstance(ctx["transcript_data"], dict):
+            windows = _polish_transcript_windows(transcript_segments, window_input_tokens)
+        else:
+            windows = chunk_document_lines(
+                ctx["evidence_text"],
+                max_input_tokens=window_input_tokens,
+                max_lines=_document_max_lines(window_input_tokens, operator="polish"),
+                overlap_sentences=0,
+            )
+        chunks_count = len(windows)
+        if not windows:
+            raise WikiError(ErrorCode.SOURCE_UNAVAILABLE, f"Source '{source_id}' has no readable content to polish.", stage="polish")
+        blocks: list[str] = []
+        style_tail: list[str] = []
+        segment_by_id = {
+            int(item.get("id", item.get("segment_id", 0))): item
+            for item in transcript_segments
+        }
+        speaker_by_id = {
+            segment_id: str(item["speaker"]).strip()
+            for segment_id, item in segment_by_id.items()
+            if isinstance(item.get("speaker"), str) and item["speaker"].strip()
+        }
+        for window in windows:
+            glossary_subset = match_glossary_subset(
+                window.text,
+                glossary,
+                max_terms=24,
+            )
+            expected_speakers = list(dict.fromkeys(speaker_by_id[sid] for sid in window.segment_ids if sid in speaker_by_id))
+            expected_timestamps = []
+            for segment_id in window.segment_ids:
+                segment = segment_by_id.get(segment_id, {})
+                for key in ("start", "end"):
+                    raw_time = segment.get(key)
+                    if raw_time is None:
+                        continue
+                    try:
+                        expected_timestamps.append(format_timestamp(float(raw_time)))
+                    except (TypeError, ValueError):
+                        if isinstance(raw_time, str) and raw_time.strip():
+                            expected_timestamps.append(raw_time.strip())
+            source_window = (
+                "\n".join(
+                    str(segment_by_id[sid].get("text", ""))
+                    for sid in window.segment_ids
+                    if sid in segment_by_id
+                )
+                if window.kind == "transcript"
+                else "\n".join(
+                    line for line in window.text.splitlines()
+                    if not re.match(r"^\s*#{1,6}\s+", line)
+                )
+            )
+            source_chars = _effective_text_stats(source_window)[0]
+            if not source_chars:
+                raise WikiError(
+                    ErrorCode.INVALID_INPUT,
+                    "Source window has no effective prose to polish.",
+                    stage="polish",
+                    repair_hints={"retention_ratio": None, "reason": "empty_source"},
+                )
+            previous = "\n".join(style_tail[-3:])
+            polished = ""
+            feedback = ""
+            for attempt in range(3):
+                glossary_text = json.dumps(glossary_subset, ensure_ascii=False)
+                if previous:
+                    style_reference = _clip_text_tokens(previous, style_tokens)
+                    style_prompt = (
+                        f"{style_prefix}"
+                        f"{wrap_untrusted_content(style_reference, label='STYLE_REFERENCE')}\n"
+                    )
+                else:
+                    style_prompt = ""
+                source_prompt = wrap_untrusted_content(window.text)
+                prompt = (
+                    f"{prompt_prefix}{glossary_text}\n{feedback}"
+                    f"{style_prompt}{source_prompt}"
+                )
+                while (
+                    estimate_tokens(system_prompt)
+                    + estimate_tokens(prompt)
+                    + schema_overhead_tokens
+                    > budget["input"]
+                    and glossary_subset
+                ):
+                    glossary_subset.pop()
+                    glossary_text = json.dumps(glossary_subset, ensure_ascii=False)
+                    prompt = (
+                        f"{prompt_prefix}{glossary_text}\n{feedback}"
+                        f"{style_prompt}{source_prompt}"
+                    )
+                if style_prompt and (
+                    estimate_tokens(system_prompt)
+                    + estimate_tokens(prompt)
+                    + schema_overhead_tokens
+                    > budget["input"]
+                ):
+                    prompt = f"{prompt_prefix}{glossary_text}\n{feedback}{source_prompt}"
+                if (
+                    estimate_tokens(system_prompt)
+                    + estimate_tokens(prompt)
+                    + schema_overhead_tokens
+                    > budget["input"]
+                ):
+                    raise WikiError(
+                        ErrorCode.RESOURCE_GUARD_BLOCKED,
+                        "Polish source window exceeds the configured model input budget.",
+                        stage="polish",
+                        repair_hints={
+                            "window_index": window.index,
+                            "max_input_tokens": budget["input"],
+                            "suggested_actions": [
+                                "Increase the model context size or capture shorter source segments."
+                            ],
+                        },
+                    )
+                try:
+                    response = _chat_json(
+                        model,
+                        system_prompt=system_prompt,
+                        user_prompt=prompt,
+                        json_schema=schema,
+                        privacy=privacy,
+                        max_tokens=budget["output"],
+                        stage="polish",
+                        temperature=0.1 if attempt < 2 else 0.0,
+                    )
+                    candidate = _strip_untrusted_wrappers(str(response.get("text") or "")).strip()
+                    body_chars = _effective_text_stats(candidate)[0]
+                    retained = body_chars / source_chars
+                    same = ctx["source_language"].split("-")[0].lower() == ctx["target_language"].split("-")[0].lower()
+                    minimum = 0.4 if same else 0.2
+                    lang = _language_ratio(candidate, ctx["target_language"], glossary)
+                    if not candidate or retained is None:
+                        raise _OutputValidationError("empty source or output")
+                    if any(speaker not in candidate for speaker in expected_speakers):
+                        raise _OutputValidationError("speaker labels missing")
+                    if any(timestamp not in candidate for timestamp in expected_timestamps):
+                        raise _OutputValidationError("source timestamps missing")
+                    if retained < minimum:
+                        raise _OutputValidationError("retention below minimum")
+                    if lang is not None and lang[0] < lang[1]:
+                        raise _OutputValidationError("target language below minimum")
+                    polished = candidate
+                    break
+                except Exception as exc:
+                    if not _retryable_local_error(exc):
+                        raise
+                    feedback = _safe_error_feedback(exc)
+                    if attempt < 2:
+                        retries += 1
+            if not polished:
+                raise WikiError(
+                    ErrorCode.MODEL_FAILED,
+                    f"Polish window {window.index + 1}/{len(windows)} failed after retries.",
+                    stage="polish",
+                    repair_hints={"window_index": window.index, "attempts": 3, "validation_errors": ["output failed local quality checks"]},
+                )
+            style_tail = [line for line in polished.splitlines() if line.strip()]
+            anchor = (_line_anchor(ctx, window.start_line, window.end_line) if window.kind == "document" else
+                      f"[SEG-{window.segment_ids[0]:04d}–SEG-{window.segment_ids[-1]:04d}] ({window.start_ts} - {window.end_ts})")
+            if mode == "bilingual":
+                blocks.append(f"{anchor}\n\n" + "\n".join(f"> {line}" for line in window.text.splitlines() if line.strip()) + f"\n\n{polished}")
+            else:
+                blocks.append(f"{anchor}\n\n{polished}")
+        front = {"type": f"{ctx['kind']}-polish", "title": ctx["title"], "description": f"Polished transcript of {ctx['title']} ({mode})",
+                 "resource": ctx["resource"], "timestamp": utc_now_iso(), "generated": route.model, "verified": "unverified", "status": "draft",
+                 "translation_mode": mode, "source_id": source_id, "source_version": ctx["version"], "source_language": ctx["source_language"],
+                 "target_language": ctx["target_language"], "privacy_scope": privacy, "evidence_rel_from_library": ctx["evidence_rel_from_library"],
+                 "kind": ctx["kind"], "tags": [ctx["kind"], "polish", mode]}
+        manuscript = _render_okf_frontmatter(front, translation=True) + f"{_evidence_link(vault, ctx)}\n\n" + "\n\n".join(blocks) + "\n"
+        with StagingSandbox(vault, out) as box:
+            staged = box.write_text("polished.md", manuscript)
+            if sha256_file(ctx["evidence_path"]) != ctx["evidence_hash"]:
+                raise WikiError(
+                    ErrorCode.STALE_BASELINE,
+                    "Source evidence changed while polish was being generated.",
+                    stage="polish",
+                    repair_hints={"source_id": source_id, "version": ctx["version"]},
+                )
+            report = validate_polish(
+                vault,
+                source_id,
+                staged,
+                version=ctx["version"],
+                mode=mode,
+                write_report=False,
+            )
+            if report.get("evidence_sha256") != ctx["evidence_hash"]:
+                raise WikiError(
+                    ErrorCode.STALE_BASELINE,
+                    "Source evidence changed during polish validation.",
+                    stage="polish",
+                    repair_hints={"source_id": source_id, "version": ctx["version"]},
+                )
+            if not report["valid"]:
+                raise WikiError(ErrorCode.MODEL_FAILED, "Generated polish failed validation.", stage="polish",
+                                repair_hints={
+                                    "slot": route.slot,
+                                    "model": route.model,
+                                    "validation_errors": [
+                                        str(error.get("error_code", ErrorCode.INVALID_INPUT))
+                                        for error in report["errors"]
+                                    ],
+                                })
+            box.write_json("polish_validation.json", report)
+            if sha256_file(ctx["evidence_path"]) != ctx["evidence_hash"]:
+                raise WikiError(
+                    ErrorCode.STALE_BASELINE,
+                    "Source evidence changed before polish could be promoted.",
+                    stage="polish",
+                    repair_hints={"source_id": source_id, "version": ctx["version"]},
+                )
+            box.commit()
+        passed = True
+        rebuild_library_index(vault)
+        return {"ok": True, "reused": False, "source_id": source_id, "version": ctx["version"], "privacy_scope": privacy,
+                "mode": mode, "path": vault.relpath(dest), "polish_path": vault.relpath(dest), "validation_path": vault.relpath(report_path),
+                "chunks": chunks_count, "retries": retries, "validation": report}
+    finally:
+        if lease is not None: lease.__exit__(None, None, None)
+        if invoked and route is not None:
+            record_local_metric(vault, {"task": "polish", "slot": route.slot, "provider": route.provider, "model": route.model,
+                                        "duration_ms": round((time.monotonic() - started) * 1000), "chunks": chunks_count,
+                                        "validation_passed": passed, "retries": retries, "is_local": route.is_local})
 
 
 def _skim_windows(ctx: dict[str, Any], max_input_tokens: int) -> list[TextWindow]:
@@ -1197,6 +1628,48 @@ def _render_deep_digest(
     return _render_okf_frontmatter(front) + f"{_evidence_link(vault, ctx)}\n\n" + "\n\n".join(parts) + "\n"
 
 
+def _transcript_digest_repairs(
+    windows: list[TextWindow], segments: list[dict[str, Any]], report: dict[str, Any],
+) -> dict[int, str]:
+    repairs: dict[int, list[str]] = {}
+    missing_ids = {item["id"] for item in report["missing_segments"]}
+    quality = report["quality_metrics"]
+    for window in windows:
+        if missing_ids.intersection(window.segment_ids):
+            repairs.setdefault(window.index, []).append(
+                "Cover every source segment using the exact SEG identifiers in this window."
+            )
+    for field, instruction in (
+        (
+            "coarse_blocks",
+            "Split this window into finer timed [SEG] subblocks. "
+            "Use non-overlapping SEG ranges covering the complete window, each spanning "
+            "at most ten minutes and 12,000 source characters.",
+        ),
+        (
+            "under_detailed_blocks",
+            "Expand the under-detailed subblocks with concrete arguments, examples, and figures.",
+        ),
+    ):
+        affected_ids: set[int] = set()
+        for block in quality.get(field, []):
+            locator = f"{block['label']} {block['start']} - {block['end']}"
+            affected_ids.update(_extract_covered_segments(locator, segments))
+        for window in windows:
+            if affected_ids.intersection(window.segment_ids):
+                repairs.setdefault(window.index, []).append(instruction)
+    if not repairs and any(
+        error.get("error_code") == ErrorCode.UNTRANSLATED_DIGEST
+        or error.get("repair_hints", {}).get("reason") == "global_over_compressed"
+        for error in report["errors"]
+    ):
+        return {
+            window.index: "Expand the anchored prose and keep it in the requested target language."
+            for window in windows
+        }
+    return {index: " ".join(instructions) for index, instructions in repairs.items()}
+
+
 def run_local_digest(
     vault: Vault,
     source_id: str,
@@ -1242,7 +1715,18 @@ def run_local_digest(
         route, model, lease = _route_client(vault, "digest_local", privacy, source_id, client, hardware_override)
         invoked = True
         budget = compute_operator_budgets(route.max_context_tokens)["digest"]
+        glossary = read_glossary(vault)
         if ctx["kind"] == "transcript" and isinstance(ctx["transcript_data"], dict):
+            transcript_source = "".join(
+                str(segment.get("text", ""))
+                for segment in ctx["transcript_data"].get("segments", [])
+            )
+            total_source_chars = len(transcript_source)
+            source_non_ws = re.sub(r"\s+", "", transcript_source)
+            source_cjk = sum("\u3400" <= char <= "\u9fff" for char in source_non_ws)
+            source_is_cjk = bool(source_non_ws) and source_cjk / len(source_non_ws) >= 0.2
+            if source_is_cjk:
+                budget["input"] = min(budget["input"], int(budget["output"] / 0.38))
             windows = chunk_transcript_segments(
                 ctx["transcript_data"].get("segments") or [],
                 max_input_tokens=budget["input"],
@@ -1305,27 +1789,117 @@ def run_local_digest(
             map_notes = _hierarchical_reduce(map_notes, max_input_tokens=budget["input"], reduce_fn=reduce_notes)
 
         last_errors: list[dict[str, Any]] = []
+        cached_transcript_blocks: dict[int, str] = {}
+        cached_reduced_overviews: list[Any] | None = None
+        repair_feedback: dict[int, str] = {}
+        transcript_segments = (ctx["transcript_data"] or {}).get("segments", [])
+        segment_by_id = {
+            int(segment.get("id", segment.get("segment_id", 0))): segment
+            for segment in transcript_segments
+        }
         with StagingSandbox(vault, out) as box:
             for attempt in range(3):
                 feedback = "" if attempt == 0 else f" Fix these validation errors from the previous draft: {json.dumps(last_errors, ensure_ascii=False)}"
                 transcript_blocks: list[tuple[TextWindow, str]] = []
                 if ctx["kind"] == "transcript":
                     for w in windows:
-                        resp = _chat_json(
-                            model,
-                            system_prompt=(
-                                f"Write a thorough, faithful {ctx['target_language']} digest for this transcript segment window as JSON {{\"text\": ...}}."
-                                + feedback
+                        if w.index not in cached_transcript_blocks:
+                            source_chars = sum(
+                                len(str(segment_by_id[segment_id].get("text", "")))
+                                for segment_id in w.segment_ids
+                                if segment_id in segment_by_id
+                            )
+                            density_floor = 0.38 if source_is_cjk else 0.20
+                            repair = repair_feedback.get(w.index, "")
+                            window_feedback = ""
+                            accepted_text = ""
+                            for local_attempt in range(3):
+                                try:
+                                    resp = _chat_json(
+                                        model,
+                                        system_prompt=(
+                                            f"Write a thorough, faithful {ctx['target_language']} digest for only this "
+                                            f'transcript window as JSON {{"text": ...}}. Preserve details. '
+                                            f"{repair} {window_feedback}"
+                                        ),
+                                        user_prompt=f"Segments SEG-{w.segment_ids[0]:04d}..SEG-{w.segment_ids[-1]:04d} ({w.start_ts} - {w.end_ts}):\n{wrap_untrusted_content(w.text)}",
+                                        json_schema=seg_schema, privacy=privacy, max_tokens=max(128, budget["output"] - 16), stage="digest",
+                                        temperature=0.1 if local_attempt < 2 else 0.0)
+                                    text = str(resp.get("text") or "").strip()
+                                    if not text:
+                                        raise _OutputValidationError("empty transcript window digest")
+                                    body_chars = _effective_text_stats(text)[0]
+                                    retention = body_chars / source_chars if source_chars else None
+                                    global_source_floor = 400 if source_is_cjk else 600
+                                    local_floor = (
+                                        density_floor
+                                        if total_source_chars >= global_source_floor
+                                        else 0.0
+                                    )
+                                    if retention is None or retention < local_floor:
+                                        raise _OutputValidationError("transcript window below density floor")
+                                    language = _language_ratio(text, ctx["target_language"], glossary)
+                                    if language is not None and language[0] < language[1]:
+                                        raise _OutputValidationError("transcript window below target-language floor")
+                                    accepted_text = text
+                                    break
+                                except Exception as exc:
+                                    if not _retryable_local_error(exc):
+                                        raise
+                                    window_feedback = _safe_error_feedback(exc)
+                                    if local_attempt < 2:
+                                        retries += 1
+                            if not accepted_text:
+                                raise WikiError(
+                                    ErrorCode.MODEL_FAILED,
+                                    f"Digest window {w.index + 1}/{len(windows)} failed after retries.",
+                                    stage="digest",
+                                    repair_hints={
+                                        "window_index": w.index,
+                                        "attempts": 3,
+                                        "validation_errors": ["window failed local quality checks"],
+                                    },
+                                )
+                            cached_transcript_blocks[w.index] = accepted_text
+                        transcript_blocks.append((w, cached_transcript_blocks[w.index]))
+                    partials = [
+                        {
+                            "text": (
+                                f"SEG-{window.segment_ids[0]:04d}..SEG-{window.segment_ids[-1]:04d}\n"
+                                f"{text}"
+                            )
+                        }
+                        for window, text in transcript_blocks
+                    ]
+                    if cached_reduced_overviews is None:
+                        cached_reduced_overviews = _hierarchical_reduce(
+                            partials,
+                            max_input_tokens=budget["input"],
+                            reduce_fn=lambda batch: _reduce_overview_batch(
+                                model,
+                                batch,
+                                target_language=ctx["target_language"],
+                                privacy=privacy,
+                                max_input_tokens=budget["input"],
+                                max_output_tokens=budget["output"],
                             ),
-                            user_prompt=f"Segments SEG-{w.segment_ids[0]:04d}..SEG-{w.segment_ids[-1]:04d} ({w.start_ts} - {w.end_ts}):\n{wrap_untrusted_content(w.text)}",
-                            json_schema=seg_schema,
-                            privacy=privacy,
-                            max_tokens=budget["output"],
-                            stage="digest",
-                            temperature=0.1 if attempt < 2 else 0.0,
+                            preserve_all=True,
                         )
-                        transcript_blocks.append((w, str(resp.get("text") or "").strip()))
-                    sections = {"overview": transcript_blocks[0][1] if transcript_blocks else ctx["title"], "description": ctx["title"]}
+                    reduced = cached_reduced_overviews
+                    if len(windows) > 1:
+                        result = _reduce_overview_batch(
+                            model,
+                            reduced,
+                            target_language=ctx["target_language"],
+                            privacy=privacy,
+                            max_input_tokens=budget["input"],
+                            max_output_tokens=budget["output"],
+                            final_repair=attempt > 0,
+                        )
+                        overview = str(result.get("text") or "").strip()
+                    else:
+                        overview = transcript_blocks[0][1]
+                    sections = {"overview": overview or ctx["title"], "description": ctx["title"]}
                 else:
                     source_payload = (
                         wrap_untrusted_content(windows[0].text)
@@ -1389,6 +1963,12 @@ def run_local_digest(
                     }
                 last_errors = report["errors"]
                 if attempt < 2:
+                    if ctx["kind"] == "transcript":
+                        repair_feedback = _transcript_digest_repairs(windows, transcript_segments, report)
+                        for index in repair_feedback:
+                            cached_transcript_blocks.pop(index)
+                        if repair_feedback:
+                            cached_reduced_overviews = None
                     retries += 1
             raise WikiError(
                 ErrorCode.MODEL_FAILED,
@@ -1399,7 +1979,10 @@ def run_local_digest(
                     "model": route.model,
                     "stage": "digest",
                     "attempts": 3,
-                    "validation_errors": last_errors,
+                    "validation_errors": [
+                        str(error.get("error_code", ErrorCode.INVALID_INPUT))
+                        for error in last_errors
+                    ],
                 },
             )
     finally:

@@ -91,6 +91,8 @@ class ChunkingTests(unittest.TestCase):
 
     def test_budgets_and_mixed_token_estimate(self) -> None:
         self.assertLessEqual(compute_operator_budgets(4096)["skim"]["input"], 2000)
+        self.assertEqual(compute_operator_budgets(4096)["polish"], compute_operator_budgets(4096)["translate"])
+        self.assertEqual(compute_operator_budgets(8192)["polish"], compute_operator_budgets(8192)["translate"])
         self.assertEqual(compute_operator_budgets(8192)["skim"], {"input": 4500, "output": 1000})
         self.assertGreater(compute_operator_budgets(65536)["digest"]["input"], 4500)
         self.assertGreater(estimate_tokens("中文 test"), 1)
@@ -316,6 +318,370 @@ class LocalCognitiveOpsTests(unittest.TestCase):
             public_safe=public_safe,
         )
         return info["version"]
+
+    def test_polish_preserves_speakers_supports_bilingual_and_reuses_valid_artifact(self) -> None:
+        from knowledge_wiki.local_ops import run_polish
+
+        payload = {"source_id": "speaker-pod", "language": "en", "duration_seconds": 120,
+                   "segments": [{"id": 1, "start": 0, "end": 60, "speaker": "Speaker 1", "text": "We tested the quantized inference engine across twelve independent benchmarks."},
+                                {"id": 2, "start": 60, "end": 120, "speaker": "Speaker 2", "text": "The results showed lower memory use while preserving stable throughput."}]}
+        source = self.root / "speaker-pod.json"
+        source.write_text(json.dumps(payload), encoding="utf-8")
+        imported = import_local_file(self.vault, source, kind="transcript", source_id="speaker-pod", title="Speakers", language="en")
+        glossary_path = self.vault.state_dir / "glossary.json"
+        glossary_path.write_text(
+            json.dumps({"terms": [{"term": "quantized inference engine", "target": "量化推理引擎"}]}),
+            encoding="utf-8",
+        )
+        version_dir = self.vault.library_dir / "speaker-pod" / imported["version"]
+        version_dir.mkdir(parents=True, exist_ok=True)
+        existing = {}
+        for name in ("skim.md", "digest.md", "translation.md"):
+            artifact = version_dir / name
+            artifact.write_text(f"existing {name}", encoding="utf-8")
+            existing[name] = sha256_file(artifact)
+        def polish_handler(messages, kwargs, call):
+            prompt = messages[1]["content"]
+            self.assertIn("Speaker 1", prompt)
+            self.assertIn("Speaker 2", prompt)
+            self.assertIn("量化推理引擎", prompt)
+            return {"text": "[SEG-0001] [00:00:00-00:01:00] [Speaker 1] 研究团队在十二项独立基准测试中评估了量化推理引擎。\n[SEG-0002] [00:01:00-00:02:00] [Speaker 2] 结果确认内存占用更低且吞吐稳定。"}
+
+        client = StubClient(polish_handler)
+        full = run_polish(self.vault, "speaker-pod", client=client)
+        self.assertTrue(full["validation"]["valid"])
+        self.assertTrue((version_dir / "polish_validation.json").is_file())
+        self.assertIn("Speaker 1", (version_dir / "polished.md").read_text(encoding="utf-8"))
+        self.assertIn("精炼稿", (self.vault.library_dir / "_index.md").read_text(encoding="utf-8"))
+        self.assertTrue(full["validation"]["valid"])
+        for name, digest in existing.items():
+            self.assertEqual(sha256_file(version_dir / name), digest)
+        self.assertTrue(run_polish(self.vault, "speaker-pod", client=client)["reused"])
+        report_path = version_dir / "polish_validation.json"
+        malformed_report = json.loads(report_path.read_text(encoding="utf-8"))
+        malformed_report["quality_metrics"] = []
+        report_path.write_text(json.dumps(malformed_report), encoding="utf-8")
+        self.assertFalse(run_polish(self.vault, "speaker-pod", client=client)["reused"])
+        bilingual = run_polish(self.vault, "speaker-pod", mode="bilingual", force=True, client=client)
+        self.assertTrue(bilingual["validation"]["valid"])
+        self.assertEqual(bilingual["validation"]["quality_metrics"]["bilingual_pair_count"], 1)
+
+    def test_polish_treats_regional_language_tags_as_same_language(self) -> None:
+        from knowledge_wiki.local_ops import run_polish
+
+        source = self.root / "regional.md"
+        source.write_text("The team evaluated quantized local inference for memory stability.", encoding="utf-8")
+        import_local_file(self.vault, source, kind="article", source_id="regional", title="Regional", language="en")
+        cfg = read_vault_config(self.vault)
+        cfg["preferred_language"] = "en-US"
+        save_vault_config(self.vault, cfg)
+        client = StubClient(lambda messages, kwargs, call: {"text": "The team assessed quantized local inference to improve memory stability."})
+        result = run_polish(self.vault, "regional", client=client)
+        self.assertTrue(result["validation"]["valid"])
+        cfg["preferred_language"] = "km"
+        save_vault_config(self.vault, cfg)
+        khmer_client = StubClient(
+            lambda messages, kwargs, call: {
+                "text": "The research team evaluated local quantized inference and carefully measured memory stability."
+            }
+        )
+        khmer = run_polish(self.vault, "regional", force=True, client=khmer_client)
+        self.assertTrue(khmer["validation"]["valid"])
+        self.assertEqual(khmer["validation"]["quality_metrics"]["target_language"], "km")
+        self.assertTrue(run_polish(self.vault, "regional", client=khmer_client)["reused"])
+
+    def test_polish_chinese_same_language_accepts_verbatim_and_preserves_previous_on_compression(self) -> None:
+        from knowledge_wiki.local_ops import run_polish
+
+        original = "我们在本地测试量化推理引擎，并记录内存占用、吞吐稳定性以及每项基准的完整结果。" * 5
+        payload = {"source_id": "chinese-polish", "language": "zh-CN", "duration_seconds": 60,
+                   "segments": [{"id": 1, "start": 0, "end": 60, "text": original}]}
+        source = self.root / "chinese-polish.json"
+        source.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        imported = import_local_file(self.vault, source, kind="transcript", source_id="chinese-polish", title="中文逐字稿", language="zh-CN")
+        client = StubClient(
+            lambda messages, kwargs, call: {
+                "text": f"[SEG-0001] [00:00:00-00:01:00] {original}"
+            }
+        )
+        result = run_polish(self.vault, "chinese-polish", client=client)
+        self.assertTrue(result["validation"]["valid"])
+        polished_path = self.vault.library_dir / "chinese-polish" / imported["version"] / "polished.md"
+        saved_hash = sha256_file(polished_path)
+        self.assertTrue(run_polish(self.vault, "chinese-polish", client=client)["reused"])
+        compressed = StubClient(lambda messages, kwargs, call: {"text": "已完成测试。"})
+        with self.assertRaises(WikiError):
+            run_polish(self.vault, "chinese-polish", force=True, client=compressed)
+        self.assertEqual(len(compressed.calls), 3)
+        self.assertEqual(sha256_file(polished_path), saved_hash)
+
+    def test_polish_local_only_blocks_remote_before_model_call(self) -> None:
+        from knowledge_wiki.local_ops import run_polish
+
+        version = self._import_transcript("private-polish", public_safe=False)
+        client = StubClient(lambda messages, kwargs, call: {"text": "should not be called"}, endpoint="https://model.example/v1")
+        with self.assertRaises(WikiError) as caught:
+            run_polish(self.vault, "private-polish", version=version, client=client)
+        self.assertEqual(caught.exception.error_code, ErrorCode.PRIVACY_BLOCKED)
+        self.assertEqual(client.calls, [])
+
+        self._import_paper("model-unavailable-polish")
+        def unavailable_handler(messages, kwargs, call):
+            raise WikiError(ErrorCode.MODEL_UNAVAILABLE, "endpoint unavailable")
+
+        unavailable = StubClient(unavailable_handler)
+        with self.assertRaises(WikiError) as unavailable_error:
+            run_polish(self.vault, "model-unavailable-polish", client=unavailable)
+        self.assertEqual(unavailable_error.exception.error_code, ErrorCode.MODEL_UNAVAILABLE)
+        self.assertEqual(len(unavailable.calls), 1)
+
+    def test_polish_title_only_source_returns_structured_empty_retention_error(self) -> None:
+        from knowledge_wiki.local_ops import run_polish
+
+        source = self.root / "title-only.md"
+        source.write_text("# Only a title\n", encoding="utf-8")
+        import_local_file(self.vault, source, kind="article", source_id="title-only", title="Only a title", language="en")
+        client = StubClient(lambda messages, kwargs, call: {"text": "不应调用模型"})
+        with self.assertRaises(WikiError) as caught:
+            run_polish(self.vault, "title-only", client=client)
+        self.assertEqual(caught.exception.error_code, ErrorCode.INVALID_INPUT)
+        self.assertIsNone(caught.exception.repair_hints["retention_ratio"])
+        self.assertEqual(client.calls, [])
+
+    def test_polish_cli_parser_accepts_bilingual_mode(self) -> None:
+        from knowledge_wiki.cli import build_parser
+
+        args = build_parser().parse_args(
+            ["polish", "source", "--mode", "bilingual", "--force", "--human"]
+        )
+        self.assertEqual(args.command, "polish")
+        self.assertEqual(args.mode, "bilingual")
+        self.assertTrue(args.force)
+        self.assertTrue(args.human)
+
+    def test_polish_glossary_selection_fits_input_and_preserves_priority(self) -> None:
+        from knowledge_wiki.local_ops import run_polish
+
+        terms = [f"Term{index:02d}" for index in range(24)]
+        source = self.root / "glossary-budget.md"
+        source.write_text(
+            " ".join(f"{term} names an important measured system component." for term in terms),
+            encoding="utf-8",
+        )
+        import_local_file(
+            self.vault,
+            source,
+            kind="article",
+            source_id="glossary-budget",
+            title="Glossary budget",
+            language="en",
+        )
+        cfg = read_vault_config(self.vault)
+        cfg["models"]["llm_local"]["max_context_tokens"] = 4096
+        save_vault_config(self.vault, cfg)
+        (self.vault.state_dir / "glossary.json").write_text(
+            json.dumps({
+                "terms": [
+                    {"term": term, "target": "术语说明" * 80}
+                    for term in terms
+                ]
+            }),
+            encoding="utf-8",
+        )
+
+        def handler(messages, kwargs, call):
+            prompt_tokens = estimate_tokens(messages[0]["content"]) + estimate_tokens(messages[1]["content"])
+            schema_tokens = estimate_tokens(json.dumps(kwargs["json_schema"], ensure_ascii=False)) + 24
+            self.assertLessEqual(prompt_tokens + schema_tokens, 1500)
+            glossary_prompt = messages[1]["content"].split("<<<BEGIN_UNTRUSTED_SOURCE_EVIDENCE>>>", 1)[0]
+            self.assertIn('"term": "Term00"', glossary_prompt)
+            self.assertNotIn('"term": "Term23"', glossary_prompt)
+            self.assertEqual(kwargs["max_tokens"], 1600)
+            return {"text": "量化系统的各个组件经过独立测量，结果显示内存降低且吞吐稳定。" * 12}
+
+        result = run_polish(self.vault, "glossary-budget", client=StubClient(handler))
+        self.assertTrue(result["validation"]["valid"])
+
+    def test_polish_oversized_single_transcript_segment_fails_before_model_call(self) -> None:
+        from knowledge_wiki.local_ops import run_polish
+
+        source = self.root / "oversized-segment.json"
+        payload = {
+            "source_id": "oversized-segment",
+            "language": "zh-CN",
+            "segments": [{"id": 1, "start": 0, "end": 60, "text": "内容" * 1700}],
+        }
+        source.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        imported = import_local_file(
+            self.vault,
+            source,
+            kind="transcript",
+            source_id="oversized-segment",
+            title="Oversized segment",
+            language="zh-CN",
+        )
+        client = StubClient(lambda messages, kwargs, call: {"text": "不应调用模型"})
+        with self.assertRaises(WikiError) as caught:
+            run_polish(self.vault, "oversized-segment", client=client)
+        self.assertEqual(caught.exception.error_code, ErrorCode.RESOURCE_GUARD_BLOCKED)
+        self.assertIn("suggested_actions", caught.exception.repair_hints)
+        self.assertEqual(client.calls, [])
+        artifact = self.vault.library_dir / "oversized-segment" / imported["version"] / "polished.md"
+        self.assertFalse(artifact.exists())
+
+    def test_polish_long_transcript_fits_complete_requests_without_losing_segments(self) -> None:
+        import re
+
+        from knowledge_wiki.local_ops import run_polish
+
+        spoken = "我们比较了不同的量化策略并记录了本地模型内存与吞吐的变化。" * 5
+        segments = [
+            {"id": index, "start": (index - 1) * 12, "end": index * 12, "text": spoken}
+            for index in range(1, 54)
+        ]
+        source = self.root / "long-polish.json"
+        source.write_text(
+            json.dumps({"language": "zh-CN", "segments": segments}, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        import_local_file(
+            self.vault, source, kind="transcript", source_id="long-polish", language="zh-CN",
+        )
+        seen = []
+        retry_source = None
+        budgets = compute_operator_budgets(8192)["polish"]
+
+        def handler(messages, kwargs, call):
+            nonlocal retry_source
+            prompt = messages[1]["content"]
+            prompt_tokens = sum(estimate_tokens(msg["content"]) for msg in messages)
+            schema_tokens = estimate_tokens(json.dumps(kwargs["json_schema"], ensure_ascii=False)) + 24
+            self.assertLessEqual(prompt_tokens + schema_tokens, budgets["input"])
+            self.assertLessEqual(prompt_tokens + schema_tokens + kwargs["max_tokens"], 8192)
+            source_text = prompt.partition("<<<BEGIN_UNTRUSTED_SOURCE_EVIDENCE>>>\n")[2]
+            source_text = source_text.partition("\n<<<END_UNTRUSTED_SOURCE_EVIDENCE>>>")[0]
+            if seen:
+                self.assertIn("<<<BEGIN_UNTRUSTED_STYLE_REFERENCE>>>", prompt)
+                if retry_source is None:
+                    retry_source = source_text
+                    return {"text": ""}
+                if source_text == retry_source:
+                    self.assertIn("failed a local quality check", prompt)
+            seen.extend(int(value) for value in re.findall(r"\[SEG-(\d+)\]", source_text))
+            return {"text": source_text}
+
+        result = run_polish(self.vault, "long-polish", client=StubClient(handler))
+
+        self.assertTrue(result["validation"]["valid"])
+        self.assertGreater(result["chunks"], 1)
+        self.assertEqual(result["retries"], 1)
+        self.assertEqual(seen, list(range(1, 54)))
+
+    def test_hierarchical_reduce_keeps_legacy_limit_and_rejects_lossy_full_reduce(self) -> None:
+        import re
+
+        from knowledge_wiki.local_ops import _hierarchical_reduce
+
+        items = [{"text": f"window-{index:02d}-" + "detail " * 300} for index in range(40)]
+        legacy = _hierarchical_reduce(items, max_input_tokens=256, reduce_fn=lambda batch: {"text": "reduced"})
+        self.assertLess(len(legacy), len(items))
+        observed = set()
+        def combine(batch):
+            text = " ".join(str(item.get("text") or item.get("summary") or "") for item in batch)
+            observed.update(re.findall(r"window-\d{2}-", text))
+            return {"text": text}
+        complete = _hierarchical_reduce(items, max_input_tokens=1024, reduce_fn=combine, preserve_all=True)
+        self.assertLessEqual(estimate_tokens(json.dumps(complete, ensure_ascii=False)), 896)
+        self.assertEqual(observed, {f"window-{index:02d}-" for index in range(40)})
+
+    def test_hierarchical_reduce_json_overhead_fits_two_large_cjk_items(self) -> None:
+        from knowledge_wiki.local_ops import _hierarchical_reduce
+
+        calls = []
+        result = _hierarchical_reduce(
+            [{"text": "中" * 933}, {"text": "文" * 933}],
+            max_input_tokens=2000,
+            reduce_fn=lambda batch: calls.append(batch) or {"text": "合并结果"},
+            preserve_all=True,
+        )
+        self.assertEqual(len(result), 2)
+        self.assertEqual(calls, [])
+        self.assertLessEqual(estimate_tokens(json.dumps(result, ensure_ascii=False)), 1872)
+
+    def test_long_podcast_digest_retries_only_failed_window_and_reduces_all_windows(self) -> None:
+        segments = [{"id": index, "start": (index - 1) * 50, "end": index * 50,
+                     "text": f"The speaker discusses technical finding number {index} and its implications for local systems."}
+                    for index in range(1, 32)]
+        payload = {"source_id": "long-window-pod", "language": "en", "duration_seconds": 1900, "segments": segments}
+        source = self.root / "long-window-pod.json"
+        source.write_text(json.dumps(payload), encoding="utf-8")
+        import_local_file(self.vault, source, kind="transcript", source_id="long-window-pod", title="Long episode", language="en")
+        calls: dict[str, int] = {}
+        def handler(messages, kwargs, call):
+            prompt = messages[1]["content"]
+            if kwargs["stage"] == "digest_reduce":
+                self.assertIn("后段窗口结论31", prompt)
+                return {"text": f"全集总览：根据所有窗口归纳核心议题与章节脉络。{prompt[-80:]}"}
+            import re
+            window = re.search(r"Segments (SEG-\d+\.\.SEG-\d+)", prompt).group(1)
+            calls[window] = calls.get(window, 0) + 1
+            if window == "SEG-0001..SEG-0012" and calls[window] == 1:
+                return {"text": ("English technical findings preserve detailed evidence and practical implications. " * 12) + "中" * 120}
+            return {"text": "后段窗口结论31。量化推理降低设备内存占用，同时保留稳定吞吐与准确结果。" * 30}
+
+        try:
+            result = run_local_digest(self.vault, "long-window-pod", client=StubClient(handler))
+        except WikiError as exc:
+            self.fail(f"digest validation failed: {exc.repair_hints}")
+        self.assertTrue(result["validation"]["valid"])
+        self.assertGreater(result["chunks"], 1)
+        self.assertEqual(calls["SEG-0001..SEG-0012"], 2)
+        self.assertTrue(all(count == 1 for key, count in calls.items() if key != "SEG-0001..SEG-0012"))
+        digest = (self.vault.root / result["digest_path"]).read_text(encoding="utf-8")
+        self.assertIn("全集总览", digest)
+
+    def test_digest_repairs_only_window_rejected_by_final_validation(self) -> None:
+        segments = [
+            {
+                "id": index,
+                "start": (index - 1) * 90,
+                "end": index * 90,
+                "text": f"The speaker discussed measured finding {index} in the inference benchmark.",
+            }
+            for index in range(1, 10)
+        ]
+        source = self.root / "coarse-window.json"
+        source.write_text(json.dumps({"language": "en", "segments": segments}), encoding="utf-8")
+        import_local_file(self.vault, source, kind="transcript", source_id="coarse-window", language="en")
+        detail = "量化推理在稳定吞吐条件下减少了峰值内存，并维持了测量结果。" * 8
+        map_calls = {"first": 0, "last": 0}
+        reduce_calls = []
+
+        def handler(messages, kwargs, call):
+            prompt = messages[1]["content"]
+            if kwargs["stage"] == "digest_reduce":
+                reduce_calls.append(prompt)
+                return {"text": "分段结果表明量化可以降低峰值内存。"}
+            if prompt.startswith("Segments SEG-0001..SEG-0007"):
+                map_calls["first"] += 1
+                if map_calls["first"] > 1:
+                    self.assertIn("subblocks", messages[0]["content"])
+                    return {
+                        "text": f"[SEG-0001–SEG-0004]\n修复首窗。{detail}\n[SEG-0005–SEG-0007]\n{detail}"
+                    }
+            else:
+                self.assertTrue(prompt.startswith("Segments SEG-0008..SEG-0009"))
+                map_calls["last"] += 1
+            return {"text": detail}
+
+        result = run_local_digest(self.vault, "coarse-window", client=StubClient(handler))
+
+        self.assertTrue(result["validation"]["valid"])
+        self.assertEqual(result["validation"]["coverage"]["coverage_ratio"], 1.0)
+        self.assertEqual(map_calls, {"first": 2, "last": 1})
+        self.assertEqual(len(reduce_calls), 2)
+        self.assertNotIn("修复首窗", reduce_calls[0])
+        self.assertIn("修复首窗", reduce_calls[1])
 
     def test_skim_short_map_reduce_quote_verification_reuse_and_stale_model(self) -> None:
         ver_short = self._import_paper("paper-short")
