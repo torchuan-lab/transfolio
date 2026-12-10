@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote, unquote, urlsplit
 
+from .capture import safe_alternate_url
 from .digest import _CLICHE_RE
 from .errors import ErrorCode, WikiError
 from .evidence import locate_quote_in_text
@@ -41,6 +42,7 @@ _LABELS = {
     "evidence": ("Evidence", "原文"),
     "skim": ("Skim", "速览"),
     "reading": ("Continue reading", "继续阅读"),
+    "alternate": ("Alternate source", "其他平台"),
     "overview": ("Weekly overview", "本周脉络"),
     "focus": ("Focus questions", "长期关注问题"),
     "memory": ("Memory review", "知识库整理提醒"),
@@ -178,6 +180,13 @@ def _item_lines(
     paths = [_issue_link(labels["evidence"], item["evidence_path"], issue)]
     if item.get("skim_path"):
         paths.insert(0, _issue_link(labels["skim"], item["skim_path"], issue))
+    alternates = item.get("alternate_urls")
+    if isinstance(alternates, list):
+        for raw in alternates:
+            if url := safe_alternate_url(raw):
+                host = urlsplit(url).hostname
+                link = quote(url, safe="/:?&=%")
+                paths.append(f"[{labels['alternate']} · {_text(host)}](<{link}>)")
     output.extend(["", labels["reading"] + " · " + " · ".join(paths)])
     return output
 

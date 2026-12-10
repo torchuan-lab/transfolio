@@ -18,12 +18,14 @@ from .briefing_renderer import (
     validate_briefing,
     validate_item_paths,
 )
+from .capture import ready_capture, safe_alternate_url
 from .chunking import estimate_tokens
 from .errors import ErrorCode, WikiError
+from .feed_sync import ready_mirror_primary, sync_state_file
 from .lint import lint_vault
 from .local_ops import _chat_json, _route_client
 from .model_client import ModelClient, is_loopback_url
-from .privacy import effective_source_privacy_by_id
+from .privacy import effective_source_privacy, effective_source_privacy_by_id
 from .proposals import list_proposals
 from .sandbox import (
     BRIEFING_MARKER,
@@ -412,10 +414,31 @@ def _collect(
         if language == "en"
         else ("初筛待完成", "初筛未推荐", "速览待完成")
     )
+    sync_state = _read_json(vault, sync_state_file(vault))
+    aliases = _clean_object(sync_state.get("deduped_to"))
+    for source_id, raw in sorted(_clean_object(sync_state.get("arxiv_triage")).items()):
+        record = _clean_object(raw)
+        verdict = _clean_object(record.get("verdict"))
+        reviewed = _timestamp(record.get("reviewed_at"))
+        if (
+            source_id.startswith("arxiv-")
+            and _ID.fullmatch(source_id)
+            and verdict.get("decision") == "skip"
+            and reviewed is not None and start <= reviewed < stop
+            and not ready_capture(vault, source_id)
+        ):
+            skipped.append({
+                "source_id": source_id,
+                "title": clean_editorial(record.get("title"), 180) or source_id,
+                "reason": clean_editorial(verdict.get("archive_reason"), 150) or rejected,
+                "privacy_scope": effective_source_privacy(vault, record, config=config),
+            })
     registry = vault.checked_path(vault.source_registry_dir)
     for reg_path in sorted(registry.glob("*.json")):
         source_id = reg_path.stem
         if not _ID.fullmatch(source_id):
+            continue
+        if ready_mirror_primary(vault, aliases, source_id):
             continue
         record = _read_json(vault, reg_path)
         versions = record.get("versions")
@@ -511,6 +534,12 @@ def _collect(
             details = _clean_object(metadata.get("details"))
             score_parts = _clean_object(triage.get("scores"))
             featured = _clean_object(card.get("featured_quote"))
+            urls = metadata.get("alternate_urls")
+            alternates = (
+                list(dict.fromkeys(url for raw in urls if (url := safe_alternate_url(raw))))
+                if isinstance(urls, list)
+                else []
+            )
             selected.append(
                 {
                     **row,
@@ -553,6 +582,7 @@ def _collect(
                     "cover_path": vault.relpath(cover)
                     if cover.is_file()
                     else None,
+                    **({"alternate_urls": alternates} if alternates else {}),
                     "featured_quote": {
                         "verbatim_text": featured.get("verbatim_text"),
                         "verified_in_evidence": featured.get(

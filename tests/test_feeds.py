@@ -20,6 +20,7 @@ from knowledge_wiki.feeds import (
     list_episodes,
     list_subscriptions,
     remove_subscription,
+    same_show_episode,
     update_subscription_policy,
 )
 from knowledge_wiki.mcp_server import KnowledgeWikiMcpServer
@@ -152,6 +153,8 @@ class TestFeedsAndSubscriptions(unittest.TestCase):
     def _fetch(self, url: str, _timeout: int) -> bytes:
         if "timedtext" in url:
             return SAMPLE_YT_JSON3
+        if "arxiv.org/api/query" in url:
+            raise HTTPError(url, 503, "Atom unavailable", {}, None)
         if "arxiv.org/search/" in url:
             return SAMPLE_ARXIV_SEARCH_HTML
         if url not in self.responses:
@@ -177,6 +180,135 @@ class TestFeedsAndSubscriptions(unittest.TestCase):
         self.assertEqual(format_duration_display(None), "-")
         self.assertEqual(format_duration_display(4050), "68 分钟")
         self.assertEqual(format_duration_display(45), "1 分钟")
+
+    def test_show_group_suggestion_leaves_association_to_user(self) -> None:
+        space = "https://space.bilibili.com/280780745"
+        group = "zhang-interviews"
+        video = {
+            "bvid": "BV1V71NzKEJ3", "mid": 280780745,
+            "author": "张小珺商业访谈录 的 bilibili 空间", "title": "邓煜访谈", "created": 1795996800,
+        }
+        self.responses[f"{space}/upload/video"] = (
+            b"<script>window.__INITIAL_STATE__ = " + json.dumps({"list": {"vlist": [video]}}).encode() + b"</script>"
+        )
+        self.responses["https://sew.example/rss.xml"] = SAMPLE_POD_RSS.replace(
+            b"Systems Engineering Weekly", "张小珺Jùn｜商业访谈录".encode(),
+        )
+        bili = add_subscription(self.vault, url=space, fetcher=self._fetch, canonical_show_group=group)
+        added = add_subscription(self.vault, url="https://sew.example/rss.xml", fetcher=self._fetch)
+        self.assertNotIn("canonical_show_group", added["subscription"])
+        suggestions = added["show_group_suggestions"]
+        self.assertEqual([(row["sub_id"], row["canonical_show_group"]) for row in suggestions],
+                         [(bili["subscription"]["sub_id"], group)])
+        sid = added["subscription"]["sub_id"]
+        self.assertNotIn("canonical_show_group", [sub for sub in list_subscriptions(self.vault) if sub["sub_id"] == sid][0])
+        with self.assertRaisesRegex(WikiError, "lowercase kebab-case"):
+            update_subscription_policy(self.vault, sid, canonical_show_group="Bad/Path")
+        updated = update_subscription_policy(self.vault, sid, canonical_show_group=group)
+        self.assertEqual(updated["canonical_show_group"], group)
+        checked = check_subscriptions(self.vault, sub_id=sid, fetcher=self._fetch)["results"][0]
+        self.assertEqual(checked["canonical_show_group"], group)
+        with self.assertRaisesRegex(WikiError, "applies to video channels and podcasts"):
+            add_subscription(self.vault, query="unsupported", canonical_show_group=group, fetcher=self._fetch)
+
+    def test_same_show_episode_cutoffs_and_explicit_link(self) -> None:
+        video = {"title": "对数学家邓煜的3小时访谈：纯人类菲尔兹奖", "published": "2026-12-03",
+                 "duration_seconds": 100, "url": "https://www.bilibili.com/video/BV1V71NzKEJ3/"}
+        podcast = {"title": "159. 对数学家邓煜的3小时访谈：纯人类菲尔兹奖", "published": "Thu, 10 Dec 2026 08:00:00 GMT",
+                   "duration_seconds": 70, "episode_url": "https://podcast.example/episodes/159"}
+        self.assertTrue(same_show_episode(video, podcast))
+        self.assertTrue(same_show_episode({**video, "duration_seconds": None}, podcast))
+        self.assertFalse(same_show_episode(video, {**podcast, "published": "2026-12-11"}))
+        self.assertFalse(same_show_episode(video, {**podcast, "duration_seconds": 69}))
+        self.assertFalse(same_show_episode(video, {**podcast, "published": ""}))
+        link = "https://m.bilibili.com/video/BV1V71NzKEJ3/?utm_source=podcast"
+        linked = {**podcast, "title": "A different title", "description": f'<a href="{link}">Video</a>'}
+        self.assertTrue(same_show_episode(video, linked))
+        self.assertFalse(same_show_episode(video, {**linked, "duration_seconds": 69}))
+        self.assertFalse(same_show_episode(video, {**linked, "description": link.replace("m.bilibili.com", "m.bilibili.com.example")}))
+        self.assertTrue(same_show_episode({**video, "title": "abcd"}, {**podcast, "title": "abce"}))
+        self.assertFalse(same_show_episode({**video, "title": "abcd"}, {**podcast, "title": "abzz"}))
+
+    def test_same_show_episode_requires_compatible_ordinals_for_title_matching(self) -> None:
+        video = {"title": "Episode 159: Weekly News", "published": "2026-12-02",
+                 "duration_seconds": 3600, "url": "https://www.bilibili.com/video/BV1V71NzKEJ3/"}
+        podcast = {"title": "Episode 160: Weekly News", "published": "2026-12-09",
+                   "duration_seconds": 3600, "episode_url": "https://podcast.example/episodes/160"}
+        self.assertFalse(same_show_episode(video, podcast))
+        for title in ("第１６０期：Weekly News", "【完整版】Episode 160: Weekly News", "[Full Episode] Episode 160: Weekly News"):
+            with self.subTest(title=title):
+                self.assertFalse(same_show_episode(video, {**podcast, "title": title}))
+
+        for title in (
+            "Ep. #0159 Weekly News", "０１５９．Weekly News", "第０１５９期：Weekly News", "Weekly News",
+            "[Full Episode] Ep. 159: 【视频版】Weekly News",
+        ):
+            with self.subTest(title=title):
+                self.assertTrue(same_show_episode(video, {**podcast, "title": title}))
+
+        linked = {**podcast, "peer_urls": ["https://m.bilibili.com/video/BV1V71NzKEJ3/?utm_source=podcast"]}
+        self.assertTrue(same_show_episode(video, linked))
+        self.assertFalse(same_show_episode(video, {**linked, "published": "2026-12-10"}))
+        self.assertFalse(same_show_episode(video, {**linked, "duration_seconds": 2519}))
+        self.assertFalse(same_show_episode(video, {**linked, "peer_urls": ["https://space.bilibili.com/280780745"]}))
+
+    def test_topic_atom_keeps_complete_abstract_and_canonical_id(self) -> None:
+        abstract = "Full abstract text " * 20 + "Tail marker."
+        requested = []
+
+        def get(url: str, _timeout: int) -> bytes:
+            requested.append(url)
+            self.assertEqual(urlparse(url).path, "/api/query")
+            return f"""<feed xmlns="http://www.w3.org/2005/Atom">
+              <entry><id>https://arxiv.org/abs/2612.01111v3</id><title>Selected paper</title>
+                <summary>{abstract}</summary><published>2026-12-01T00:00:00Z</published>
+                <author><name>Local Author</name></author><category term="cs.AI"/></entry>
+              <entry><id>https://arxiv.org/abs/2612.01112v1</id><title>Other paper</title>
+                <summary>Metadata otherwise valid.</summary><published>2026-12-01T00:00:00Z</published>
+                <category term="cs.DS"/></entry>
+            </feed>""".encode()
+
+        added = add_subscription(self.vault, query="agent distillation", categories=["cs.AI"], fetcher=get)
+        self.assertEqual(len(requested), 1)
+        item, = added["recent_items"]
+        self.assertEqual(item["arxiv_id"], "2612.01111")
+        self.assertEqual(item["resolved_id"], "2612.01111v3")
+        self.assertTrue(item["abstract_complete"])
+        self.assertEqual(item["abstract"], abstract)
+        self.assertEqual(item["abstract_preview"], abstract[:240])
+        self.assertEqual(item["authors"], ["Local Author"])
+
+    def test_topic_html_fallback_unfolds_explicit_full_abstract(self) -> None:
+        abstract = "Full publisher abstract " * 20 + "With a complete final sentence."
+
+        def get(url: str, _timeout: int) -> bytes:
+            if urlparse(url).path == "/api/query":
+                raise HTTPError(url, 503, "Atom unavailable", {}, None)
+            return f"""<li class="arxiv-result">
+              <a href="https://arxiv.org/abs/2612.01111">arXiv identifier</a>
+              <p class="title is-5 mathjax">Selected paper</p>
+              <p class="authors"><span>Authors:</span><a href="/search/?query=author">Local Author</a></p>
+              <span class="abstract-short">A short excerpt. ▽ More</span>
+              <span class="abstract-full is-hidden" id="2612.01111v3-abstract-full">
+                <span class="search-hit mathjax">Full</span>{abstract.removeprefix("Full")} <a class="toggle">△ Less</a>
+              </span>
+            </li>""".encode()
+
+        added = add_subscription(self.vault, query="local research", fetcher=get)
+        item, = added["recent_items"]
+        self.assertTrue(item["abstract_complete"])
+        self.assertEqual(item["abstract"], abstract)
+        self.assertEqual(item["resolved_id"], "2612.01111v3")
+        self.assertEqual(item["authors"], ["Local Author"])
+
+    def test_topic_atom_rate_limit_does_not_attempt_html(self) -> None:
+        def get(url: str, _timeout: int) -> bytes:
+            self.assertEqual(urlparse(url).path, "/api/query")
+            raise HTTPError(url, 429, "Rate limited", {}, None)
+
+        with self.assertRaisesRegex(WikiError, "429"):
+            add_subscription(self.vault, query="local research", fetcher=get)
+        self.assertEqual(list_subscriptions(self.vault), [])
 
     def test_bilibili_public_uploads_match_direct_capture_ids(self) -> None:
         space = "https://space.bilibili.com/5678"
@@ -391,6 +523,8 @@ class TestFeedsAndSubscriptions(unittest.TestCase):
         # Category filter must keep cs.AI paper and exclude q-bio.NC paper.
         self.assertEqual(len(sub_topic["recent_items"]), 1)
         self.assertEqual(sub_topic["recent_items"][0]["arxiv_id"], "2612.01111")
+        self.assertFalse(sub_topic["recent_items"][0]["abstract_complete"])
+        self.assertNotIn("abstract", sub_topic["recent_items"][0])
 
         self.assertEqual(len(list_subscriptions(self.vault)), 3)
         st = vault_status(self.vault)

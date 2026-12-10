@@ -359,6 +359,10 @@ folio feed add "https://space.bilibili.com/<mid>" --rss-fallback "$PUBLIC_RSS_UR
 folio feed add "$APPLE_PODCAST_URL" --region jp
 ```
 
+通过 `folio feed add` 或 `folio feed policy` 为同一节目的 YouTube 或 B 站频道和播客设置相同的 `--show-group ID`。同名订阅会提示关联，确认后再设置。同步时优先复用已有证据，视频字幕不可用时可回落到匹配的播客 RSS。
+
+研究主题使用 arXiv Atom 摘要。订阅为 `digest` 模式、全局自动精读已启用，并且同步传入 `--with-digest` 时，才使用本地模型自动筛选摘要。仅入围论文进入全文采集。`skim` 自动同步规划在 M2-S04。
+
 将 Markdown 或 HTML 导出文件保存到 `notes/clippings/`。未指定订阅的 `folio feed sync` 会一并导入新剪藏，标记为仅本地证据。运行 `folio feed sync --clippings-only` 可离线导入，原件保留在原处。相同内容改名后仍只导入一次。追加 `--dry-run` 可预览，Vault 文件保持原样。
 
 订阅支持 `notify`、`capture`、`digest` 三种模式。自动精读受三重独立费用闸门保护（全局默认 `enabled=false` + 订阅设为 `mode=digest` + 本轮显式传 `--with-digest`），且绝不自动发布到正式 `wiki/`。

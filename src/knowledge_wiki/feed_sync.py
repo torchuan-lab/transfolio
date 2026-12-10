@@ -11,6 +11,7 @@ import platform
 import re
 import shutil
 import subprocess
+from collections import Counter
 from datetime import date, datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from pathlib import Path
@@ -26,7 +27,12 @@ except ImportError:  # pragma: no cover - POSIX
     msvcrt = None
 
 from .asr import resolve_asr_adapter
-from .capture import capture_url
+from .capture import (
+    capture_url,
+    ready_capture,
+    record_alternate_url,
+    safe_alternate_url,
+)
 from .clippings import scan_clippings
 from .errors import ErrorCode, WikiError
 from .feeds import (
@@ -34,7 +40,14 @@ from .feeds import (
     list_subscriptions,
     normalize_subscription_policy,
 )
-from .vault import Vault, atomic_write_json, atomic_write_text, utc_now_iso
+from .privacy import effective_source_privacy_by_id
+from .vault import (
+    Vault,
+    atomic_write_json,
+    atomic_write_text,
+    sha256_bytes,
+    utc_now_iso,
+)
 
 DEFAULT_MAX_ITEMS_PER_RUN = 3
 DEFAULT_MAX_ASR_MINUTES = 180
@@ -314,6 +327,267 @@ def _render_report(
     return "\n".join(lines) + "\n"
 
 
+def ready_mirror_primary(vault: Vault, aliases: dict[str, Any], source_id: str) -> str | None:
+    """Resolve a saved mirror only when its final primary is ready and acyclic."""
+    seen = set()
+    current = source_id
+    while current in aliases:
+        seen.add(current)
+        target = aliases[current]
+        if not isinstance(target, str) or target in seen:
+            return None
+        current = target
+    return current if seen and ready_capture(vault, current) else None
+
+
+def _show_pairs(results: list[dict[str, Any]], subscriptions: dict[str, dict[str, Any]]):
+    groups: dict[str, dict[str, dict[str, Any]]] = {}
+    for result in results:
+        sid = result["sub_id"]
+        group = subscriptions[sid].get("canonical_show_group")
+        kind = result["kind"]
+        if not group or kind not in {"youtube_channel", "bilibili_channel", "podcast_rss"}:
+            continue
+        members = groups.setdefault(group, {})
+        for item in result.get("items", []):
+            member = {**item, "sub_id": sid, "kind": kind}
+            members.setdefault(item["source_id"], member)
+    if not groups:
+        return
+    from .feeds import same_show_episode
+
+    for members in groups.values():
+        videos = [x for x in members.values() if x["kind"] != "podcast_rss"]
+        audios = [x for x in members.values() if x["kind"] == "podcast_rss"]
+        edges = [(video, audio) for video in videos for audio in audios if same_show_episode(video, audio)]
+        degree = Counter(x["source_id"] for edge in edges for x in edge)
+        for video, audio in edges:
+            if degree[video["source_id"]] == degree[audio["source_id"]] == 1:
+                yield video, audio
+
+
+def _paper_revision(item):
+    revision = re.search(r"v([0-9]+)$", str(item.get("resolved_id", "")))
+    return bool(item.get("abstract_complete")), int(revision[1]) if revision else 0
+
+
+def _plan_grouped_captures(vault, candidates, results, subscriptions, aliases, skipped, dry_run):
+    positions: dict[str, int] = {}
+    available: list[tuple[int, dict[str, Any]]] = []
+    matches: dict[str, set[str]] = {}
+    for result in results:
+        if result["kind"] == "research_topic":
+            for item in result.get("items", []):
+                matches.setdefault(item["source_id"], set()).add(result["sub_id"])
+    for priority, item in candidates:
+        sid = item["source_id"]
+        if ready_mirror_primary(vault, aliases, sid):
+            skipped.append({**item, "reason": "already_captured_mirror"})
+            continue
+        if item["kind"] != "research_topic":
+            available.append((priority, item))
+            continue
+        matched = sorted(matches.get(sid, set()) | {item["sub_id"]})
+        if sid not in positions:
+            positions[sid] = len(available)
+            available.append((priority, {**item, "matched_sub_ids": matched}))
+            continue
+        index = positions[sid]
+        _, current = available[index]
+        preferred = item if item["mode"] == "digest" and current["mode"] != "digest" else current
+        metadata = max(current, item, key=_paper_revision)
+        available[index] = (priority, {
+            **metadata, **{key: preferred[key] for key in ("sub_id", "sub_name", "mode")},
+            "matched_sub_ids": matched,
+        })
+
+    by_id = {item["source_id"]: item for _, item in available}
+    replace = {}
+    reused = []
+    for video, audio in _show_pairs(results, subscriptions):
+        if all(subscriptions[member["sub_id"]]["mode"] == "notify" for member in (video, audio)):
+            continue
+        if not safe_alternate_url(video["url"]) or not safe_alternate_url(audio.get("episode_url") or audio["url"]):
+            continue
+        ready = []
+        for member in (video, audio):
+            source_id = member.get("captured_source_id") or member["source_id"]
+            established = ready_mirror_primary(vault, aliases, source_id)
+            primary = established or source_id
+            if member.get("already_captured") or established:
+                if status := ready_capture(vault, primary):
+                    ready.append((established is None, status[1], primary))
+        if ready:
+            primary = min(ready)[2]
+            for member in (video, audio):
+                alternate = member.get("captured_source_id") or member["source_id"]
+                if alternate == primary:
+                    continue
+                linked = _link_mirror(vault, primary, member, aliases, dry_run=dry_run)
+                if linked and member["source_id"] in by_id:
+                    replace[member["source_id"]] = None
+                    item = by_id[member["source_id"]]
+                    skipped.append({**item, "reason": "already_captured_mirror"})
+                    reused.append(item)
+            continue
+
+        vi, au = by_id.get(video["source_id"]), by_id.get(audio["source_id"])
+        if vi and au and au.get("guid") and au.get("episode_hint"):
+            replace[vi["source_id"]] = {**vi, "_mirror": au}
+            replace[au["source_id"]] = None
+    plan = [(priority, replace.get(item["source_id"], item)) for priority, item in available]
+    return [(priority, item) for priority, item in plan if item is not None], reused
+
+
+def _link_mirror(vault, primary, member, aliases, *, dry_run=False):
+    alternate = member.get("captured_source_id") or member["source_id"]
+    primary = ready_mirror_primary(vault, aliases, primary) or primary
+    established = ready_mirror_primary(vault, aliases, alternate)
+    if alternate == primary or (established and established != primary):
+        return False
+    url = member.get("episode_url") or member["url"]
+    if dry_run:
+        linked = bool(safe_alternate_url(url)) and (
+            effective_source_privacy_by_id(vault, alternate) != "local_only"
+            or effective_source_privacy_by_id(vault, primary) == "local_only"
+        )
+    else:
+        try:
+            linked = record_alternate_url(vault, primary, alternate, url)
+        except (OSError, ValueError, WikiError):
+            return False
+    if linked:
+        aliases.pop(primary, None)
+        for source_id in {alternate, member["source_id"]} - {primary}:
+            aliases[source_id] = primary
+    return linked
+
+
+def _screen_arxiv(vault, item, archive, now, skipped):
+    from .triage import (
+        interests_fingerprint,
+        read_interests_config,
+        run_arxiv_abstract_triage,
+    )
+
+    source_id = item["source_id"]
+    if not item.get("abstract_complete") or not item.get("abstract"):
+        skipped.append({**item, "reason": "arxiv_abstract_unavailable"})
+        return None
+    inputs = [item.get(key) for key in ("resolved_id", "title", "abstract", "authors", "categories")]
+    inputs.append(interests_fingerprint(*read_interests_config(vault)))
+    fingerprint = sha256_bytes(json.dumps(inputs, ensure_ascii=False).encode("utf-8"))
+    saved = archive.get(source_id, {})
+    if isinstance(saved, dict) and saved.get("fingerprint") == fingerprint:
+        verdict = saved.get("verdict")
+        if isinstance(verdict, dict) and verdict.get("decision") in {"skip", "skim_only", "recommend_deep"}:
+            return verdict
+    try:
+        verdict = run_arxiv_abstract_triage(vault, item, matched_sub_ids=item["matched_sub_ids"])
+    except WikiError as exc:
+        skipped.append({**item, "reason": "arxiv_triage_deferred", "error_code": exc.error_code})
+        return None
+    rejected = verdict["decision"] == "skip"
+    archive[source_id] = {
+        "fingerprint": fingerprint,
+        "verdict": {key: verdict.get(key) for key in ("decision", "archive_reason")} if rejected else verdict,
+        "reviewed_at": now,
+        "title": item["title"],
+        "privacy_scope": effective_source_privacy_by_id(vault, source_id),
+    }
+    return verdict
+
+
+def _resume_arxiv_triage(vault, results, subscriptions, archive, skipped):
+    from .triage import persist_arxiv_abstract_triage
+
+    matched: dict[str, set[str]] = {}
+    digest_items = {}
+    for result in results:
+        if result["kind"] != "research_topic":
+            continue
+        sid = result["sub_id"]
+        for item in result.get("items", []):
+            source_id = item["source_id"]
+            matched.setdefault(source_id, set()).add(sid)
+            if subscriptions[sid]["mode"] == "digest" and item.get("already_captured"):
+                digest_items[source_id] = item
+    for source_id, item in digest_items.items():
+        saved = archive.get(source_id)
+        verdict = saved.get("verdict") if isinstance(saved, dict) else None
+        if not isinstance(verdict, dict) or verdict.get("decision") not in {"skim_only", "recommend_deep"}:
+            continue
+        if primary := ready_capture(vault, source_id):
+            try:
+                persist_arxiv_abstract_triage(
+                    vault, source_id, primary[0], verdict, matched_sub_ids=sorted(matched[source_id]),
+                )
+            except (OSError, ValueError, WikiError) as exc:
+                entry = {**item, "reason": "arxiv_triage_deferred"}
+                if isinstance(exc, WikiError):
+                    entry["error_code"] = exc.error_code
+                skipped.append(entry)
+            else:
+                archive.pop(source_id, None)
+
+
+def _capture_candidate(vault, item, *, asr_adapter, fetcher, capture_fn, screened=False, captions_only=False):
+    options = {"episode_hint": item.get("episode_hint"), "fetcher": fetcher}
+    if item["kind"] in {"podcast_rss", "ir_rss"} and item.get("episode_hint") and item.get("guid"):
+        options["episode_guid"] = item["guid"]
+    url = item["url"]
+    if screened and item.get("resolved_id"):
+        url = f"https://arxiv.org/abs/{item['resolved_id']}"
+    if capture_fn:
+        if captions_only:
+            options["asr_adapter"] = None
+        data = capture_fn(vault, url, **options)
+    else:
+        if screened:
+            options["arxiv_metadata"] = item
+        data = capture_url(vault, url, asr_adapter=asr_adapter, **options)
+    if ("episode_guid" in options or screened or captions_only) and data.get("source_id") != item["source_id"]:
+        raise WikiError(
+            ErrorCode.FETCH_FAILED,
+            f"Capture returned a different source for the requested item: {item['source_id']}.",
+            stage="select_episode",
+        )
+    return data
+
+
+def _public_audio_allowed(exc):
+    return (
+        isinstance(exc, WikiError)
+        and exc.error_code == ErrorCode.ASR_UNAVAILABLE
+        and not exc.repair_hints.get("caption_failure_category")
+        and exc.repair_hints.get("failure_category") in (None, "subtitle_unavailable")
+    )
+
+
+def _capture_show_pair(vault, video, audio, *, asr_adapter, fetcher, capture_fn):
+    try:
+        data = _capture_candidate(vault, video, asr_adapter=None, fetcher=fetcher,
+                                  capture_fn=capture_fn, captions_only=True)
+        return data, video, audio
+    except (OSError, WikiError) as exc:
+        if isinstance(exc, WikiError) and exc.error_code not in {ErrorCode.FETCH_FAILED, ErrorCode.ASR_UNAVAILABLE}:
+            raise
+        video_failure = exc
+    try:
+        data = _capture_candidate(vault, audio, asr_adapter=asr_adapter, fetcher=fetcher, capture_fn=capture_fn)
+        return data, audio, video
+    except (OSError, WikiError) as exc:
+        if not (asr_adapter is not None or capture_fn) or not _public_audio_allowed(video_failure):
+            raise
+        if isinstance(exc, WikiError) and exc.error_code in (ErrorCode.ASR_FAILED, ErrorCode.PRIVACY_BLOCKED):
+            raise
+    data = _capture_candidate(vault, video, asr_adapter=asr_adapter, fetcher=fetcher, capture_fn=capture_fn)
+    if data.get("source_id") != video["source_id"]:
+        raise WikiError(ErrorCode.FETCH_FAILED, "Video fallback returned an unexpected source.", stage="select_episode")
+    return data, video, audio
+
+
+
 def sync_subscriptions(
     vault: Vault,
     *,
@@ -554,20 +828,56 @@ def sync_subscriptions(
                     or (result["kind"] == "ir_rss" and "episode_hint" not in item)
                 )
                 candidates.append((0 if fast else 1, enriched))
+        aliases = state.get("deduped_to")
+        aliases = dict(aliases) if isinstance(aliases, dict) else {}
+        candidates, reused = _plan_grouped_captures(
+            vault, candidates, check["results"], subscriptions, aliases, skipped, dry_run
+        )
+        if aliases and not dry_run:
+            state["deduped_to"] = aliases
+        digest_config = {}
+        if with_digest:
+            from .auto_digest import read_auto_digest_config
+
+            digest_config = read_auto_digest_config(vault)
+        archive = state.get("arxiv_triage")
+        archive = dict(archive) if isinstance(archive, dict) else {}
+        if archive and not dry_run and digest_config.get("enabled") is True:
+            _resume_arxiv_triage(vault, check["results"], subscriptions, archive, skipped)
+        screenings = {}
         candidates.sort(key=lambda pair: pair[0])
         plan = []
         asr_minutes = 0.0
         for priority, item in candidates:
             if len(plan) >= max_items:
-                skipped.append({**item, "reason": "budget_max_items"})
+                skipped.append({**{key: value for key, value in item.items() if key != "_mirror"}, "reason": "budget_max_items"})
                 continue
-            estimate = (item.get("duration_seconds") or 1800) / 60.0
+            if item["kind"] == "research_topic" and item["mode"] == "digest" and digest_config.get("enabled") is True:
+                if dry_run:
+                    item["arxiv_triage_pending"] = True
+                else:
+                    if parsed_window and not is_within_time_window(window_clock(), parsed_window):
+                        continue
+                    verdict = _screen_arxiv(vault, item, archive, now, skipped)
+                    if verdict is None:
+                        continue
+                    if verdict["decision"] == "skip":
+                        skipped.append({**item, "reason": "arxiv_triage_skip"})
+                        continue
+                    screenings[item["source_id"]] = verdict
+            mirror = item.get("_mirror")
+            if mirror:
+                durations = [entry.get("duration_seconds") or 1800 for entry in (item, mirror)]
+                estimate = max(durations) / 60.0
+                priority = int(asr_name != "none")
+            else:
+                estimate = (item.get("duration_seconds") or 1800) / 60.0
             if (
                 priority
                 and max_asr_minutes > 0
                 and asr_minutes + estimate > max_asr_minutes
             ):
-                skipped.append({**item, "reason": "budget_max_asr_minutes"})
+                skipped.append({**{key: value for key, value in item.items() if key != "_mirror"}, "reason": "budget_max_asr_minutes"})
                 continue
             plan.append(item)
             if priority:
@@ -579,11 +889,10 @@ def sync_subscriptions(
             "planned_asr_minutes": asr_minutes,
         }
         if dry_run:
+            plan = [{k: v for k, v in item.items() if not k.startswith("_")} for item in plan]
             digest_summary = None
             if with_digest:
-                from .auto_digest import read_auto_digest_config
-
-                cfg = read_auto_digest_config(vault)
+                cfg = digest_config
                 daily = state.get("daily_digest_counts", {})
                 used = int(daily.get(now_dt.strftime("%Y-%m-%d"), 0))
                 candidates = (
@@ -600,8 +909,9 @@ def sync_subscriptions(
                 for result in check.get("results", []):
                     if result.get("sub_id") in digest_sub_ids:
                         for item in result.get("items", []):
-                            if item.get("already_captured"):
-                                source_sub_map[item.get("captured_source_id") or item["source_id"]] = result["sub_id"]
+                            source_id = item.get("captured_source_id") or item["source_id"]
+                            if item.get("already_captured") and not ready_mirror_primary(vault, aliases, source_id):
+                                source_sub_map[source_id] = result["sub_id"]
                 if cfg.get("enabled") is True:
                     from .auto_digest import find_pending_digest_sources
 
@@ -614,6 +924,7 @@ def sync_subscriptions(
                             digest_sub_ids=digest_sub_ids,
                         )
                         if item["source_id"] not in known_ids
+                        and not ready_mirror_primary(vault, aliases, item["source_id"])
                     )
                 remaining = max(0, cfg["max_digests_per_day"] - used)
                 requested_run_limit = (
@@ -664,34 +975,38 @@ def sync_subscriptions(
                 "stopped_window_end": False,
                 **additional_results,
             }
+        if archive or "arxiv_triage" in state:
+            state["arxiv_triage"] = archive
+            atomic_write_json(state_path, state)
         captured = []
         failed = []
         seen = {}
+        for item in reused:
+            seen.setdefault(item["sub_id"], []).append(item["source_id"])
         stopped_window_end = False
-        for item in plan:
+        for planned in plan:
             if parsed_window and not is_within_time_window(
                 window_clock(), parsed_window
             ):
                 stopped_window_end = True
                 break
+            item = {key: value for key, value in planned.items() if not key.startswith("_")}
+            mirror = planned.get("_mirror")
+            verdict = screenings.get(item["source_id"])
             try:
-                capture_options = {"episode_hint": item.get("episode_hint"), "fetcher": fetcher}
-                if (
-                    item["kind"] in {"podcast_rss", "ir_rss"}
-                    and item.get("episode_hint")
-                    and item.get("guid")
-                ):
-                    capture_options["episode_guid"] = item["guid"]
-                if capture_fn:
-                    data = capture_fn(vault, item["url"], **capture_options)
+                adapter = resolve_asr_adapter(asr_name, vault=vault) if capture_fn is None else None
+                if mirror:
+                    data, item, alternate = _capture_show_pair(
+                        vault, item, mirror, asr_adapter=adapter, fetcher=fetcher, capture_fn=capture_fn
+                    )
+                    if _link_mirror(vault, item["source_id"], alternate, aliases):
+                        state["deduped_to"] = aliases
+                        seen.setdefault(alternate["sub_id"], []).append(alternate["source_id"])
+                        retries.pop(alternate["source_id"], None)
                 else:
-                    adapter = resolve_asr_adapter(asr_name, vault=vault)
-                    data = capture_url(vault, item["url"], asr_adapter=adapter, **capture_options)
-                if "episode_guid" in capture_options and data.get("source_id") != item["source_id"]:
-                    raise WikiError(
-                        ErrorCode.FETCH_FAILED,
-                        f"Capture returned a different source for the requested episode: {item['source_id']}.",
-                        stage="select_episode",
+                    data = _capture_candidate(
+                        vault, item, asr_adapter=adapter, fetcher=fetcher, capture_fn=capture_fn,
+                        screened=verdict is not None,
                     )
                 entry = {
                     "source_id": item["source_id"],
@@ -701,12 +1016,22 @@ def sync_subscriptions(
                     "sub_id": item["sub_id"],
                     "sub_name": item["sub_name"],
                     "mode": item["mode"],
-                    "pending_digest": item["mode"] == "digest",
+                    "pending_digest": item["mode"] == "digest" and (
+                        verdict is None or verdict["decision"] == "recommend_deep"
+                    ),
                 }
+                if item.get("matched_sub_ids"):
+                    entry["matched_sub_ids"] = item["matched_sub_ids"]
+                if verdict is not None:
+                    from .triage import persist_arxiv_abstract_triage
+
+                    persist_arxiv_abstract_triage(
+                        vault, item["source_id"], data["version"], verdict,
+                        matched_sub_ids=item["matched_sub_ids"],
+                    )
+                    archive.pop(item["source_id"], None)
                 captured.append(entry)
-                state.setdefault("source_sub_map", {})[item["source_id"]] = item[
-                    "sub_id"
-                ]
+                state.setdefault("source_sub_map", {})[item["source_id"]] = item["sub_id"]
                 retries.pop(item["source_id"], None)
                 seen.setdefault(item["sub_id"], []).append(item["source_id"])
             except Exception as exc:
@@ -757,11 +1082,10 @@ def sync_subscriptions(
         if with_digest and not stopped_window_end:
             from .auto_digest import (
                 find_pending_digest_sources,
-                read_auto_digest_config,
                 run_auto_digest,
             )
 
-            cfg = read_auto_digest_config(vault)
+            cfg = digest_config
             digest_sub_ids = {
                 sid for sid, sub in subscriptions.items() if sub.get("mode") == "digest"
             }
@@ -769,8 +1093,9 @@ def sync_subscriptions(
             for result in check.get("results", []):
                 if result.get("sub_id") in digest_sub_ids:
                     for item in result.get("items", []):
-                        if item.get("already_captured"):
-                            source_sub_map[item.get("captured_source_id") or item["source_id"]] = result["sub_id"]
+                        source_id = item.get("captured_source_id") or item["source_id"]
+                        if item.get("already_captured") and not ready_mirror_primary(vault, aliases, source_id):
+                            source_sub_map[source_id] = result["sub_id"]
             today_key = now_dt.strftime("%Y-%m-%d")
             daily = state.setdefault("daily_digest_counts", {})
             daily_used = int(daily.get(today_key, 0))
@@ -788,13 +1113,13 @@ def sync_subscriptions(
                 pending = [
                     dict(item, sub_id=item.get("sub_id"))
                     for item in captured
-                    if item.get("mode") == "digest"
+                    if item.get("pending_digest")
                 ]
-                known = {item["source_id"] for item in pending}
+                known = {item["source_id"] for item in captured}
                 for item in find_pending_digest_sources(
                     vault, source_sub_map=source_sub_map, digest_sub_ids=digest_sub_ids
                 ):
-                    if item["source_id"] not in known:
+                    if item["source_id"] not in known and not ready_mirror_primary(vault, aliases, item["source_id"]):
                         pending.append(item)
                 run_limit = (
                     max_digests
@@ -805,6 +1130,20 @@ def sync_subscriptions(
                     max(0, run_limit), max(0, cfg["max_digests_per_day"] - daily_used)
                 )
                 for item in pending:
+                    source_id = item["source_id"]
+                    if source_id.startswith("arxiv-") and item.get("version"):
+                        if source_id in archive:
+                            digest_skipped.append({**item, "reason": "arxiv_triage_deferred"})
+                            continue
+                        path = vault.library_dir / source_id / item["version"] / "triage.json"
+                        try:
+                            triage = _read_json(vault.checked_path(path), {})
+                        except WikiError as exc:
+                            digest_skipped.append({**item, "reason": "arxiv_triage_deferred", "error_code": exc.error_code})
+                            continue
+                        if triage.get("decision") in {"skip", "skim_only"}:
+                            digest_skipped.append({**item, "reason": "arxiv_triage_not_deep"})
+                            continue
                     if parsed_window and not is_within_time_window(
                         window_clock(), parsed_window
                     ):

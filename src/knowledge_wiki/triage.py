@@ -5,6 +5,8 @@ import hashlib
 import json
 import re
 import time
+from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 from . import CONTRACT_VERSION, __version__
@@ -12,6 +14,7 @@ from .chunking import (
     build_triage_window,
     compute_operator_budgets,
     estimate_tokens,
+    wrap_untrusted_content,
 )
 from .errors import ErrorCode, WikiError
 from .local_ops import (
@@ -24,6 +27,7 @@ from .privacy import effective_source_privacy_by_id
 from .sandbox import StagingSandbox
 from .vault import (
     Vault,
+    read_preferred_language,
     read_vault_config,
     record_local_metric,
     sha256_file,
@@ -32,6 +36,27 @@ from .vault import (
 
 TRIAGE_SCHEMA_VERSION = 1
 TRIAGE_PROMPT_VERSION = "triage-v1"
+_SCORE_KEYS = ("relevance", "novelty", "rigor_utility")
+_ASSESSMENT_FIELDS = (
+    "interests_fingerprint", "evidence_cue", "scores", "overall_score", "decision",
+    "section_id", "matched_focus_questions", "one_liner", "archive_reason", "provenance",
+)
+_TRIAGE_SCHEMA = {
+    "type": "object",
+    "required": [
+        "evidence_cue", *_SCORE_KEYS, "section_id",
+        "matched_focus_questions", "one_liner", "archive_reason",
+    ],
+    "additionalProperties": False,
+    "properties": {
+        "evidence_cue": {"type": "string"},
+        **{key: {"type": "integer", "minimum": 1, "maximum": 5} for key in _SCORE_KEYS},
+        "section_id": {"type": ["string", "null"]},
+        "matched_focus_questions": {"type": "array", "items": {"type": "string"}},
+        "one_liner": {"type": "string"},
+        "archive_reason": {"type": ["string", "null"]},
+    },
+}
 DEFAULT_INTERESTS_CONFIG = {"topics": [], "focus_questions": [], "exclude_keywords": [], "skim_score_threshold": 3.0, "deep_score_threshold": 4.0}
 
 
@@ -78,7 +103,7 @@ def _match_exclude_keyword(texts: list[str], exclude_keywords: list[Any]) -> str
 
 def _valid_response(data: dict[str, Any]) -> list[str]:
     errors = []
-    for key in ("relevance", "novelty", "rigor_utility"):
+    for key in _SCORE_KEYS:
         val = data.get(key)
         if isinstance(val, bool) or not isinstance(val, int) or val not in range(1, 6):
             errors.append(f"{key} must be an integer from 1 to 5")
@@ -97,32 +122,47 @@ def _write(vault: Vault, ctx: dict[str, Any], report: dict[str, Any]) -> str:
     return vault.relpath(ctx["out_dir"] / "triage.json")
 
 
-def run_triage(vault: Vault, source_id: str, *, version: str | None = None, force: bool = False, matched_sub_ids: list[str] | None = None, client: Any = None, hardware_override: Any = None) -> dict[str, Any]:
-    ctx = _context(vault, source_id, version)
-    privacy = effective_source_privacy_by_id(vault, source_id)
-    interests, sections = read_interests_config(vault)
-    fingerprint = interests_fingerprint(interests, sections)
-    visuals_path = ctx["evidence_path"].parent / "visuals.md"
-    visuals_hash = sha256_file(visuals_path) if visuals_path.is_file() else ctx["metadata"].get("visuals_sha256")
-    existing_path = ctx["out_dir"] / "triage.json"
-    existing = {}
-    if existing_path.is_file():
-        try:
-            existing = json.loads(existing_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            existing = {}
-    if not force and isinstance(existing.get("scores"), dict) and "overall_score" in existing and isinstance(existing.get("decision"), str) and existing.get("evidence_sha256") == ctx["evidence_hash"] and existing.get("visuals_sha256") == visuals_hash:
-        return {"ok": True, "reused": True, "source_id": source_id, "title": ctx["title"], "version": ctx["version"], "privacy_scope": privacy, "path": vault.relpath(existing_path), "overall_score": existing["overall_score"], "decision": existing["decision"], "scores": existing["scores"], "section_id": existing.get("section_id"), "matched_focus_questions": existing.get("matched_focus_questions", []), "one_liner": existing.get("one_liner", ""), "archive_reason": existing.get("archive_reason"), "interests_stale": existing.get("interests_fingerprint") != fingerprint, "window_tokens": 0, "triage": existing}
-    visuals_headings = [line for line in visuals_path.read_text(encoding="utf-8").splitlines() if re.match(r"^#{1,6}\s+", line)] if visuals_path.is_file() else []
-    preview_window = build_triage_window(ctx["evidence_text"], kind=ctx["kind"], metadata=ctx["metadata"], transcript_data=ctx["transcript_data"], visuals_headings=visuals_headings, max_input_tokens=2500)
-    summary = " ".join(str(ctx["metadata"].get(k, "")) for k in ("summary", "description", "show_notes"))
-    excluded = _match_exclude_keyword([ctx["title"], summary, preview_window], interests.get("exclude_keywords", []))
+def _triage_scores(
+    vault: Vault,
+    source_id: str,
+    *,
+    title: str,
+    target_language: str,
+    privacy: str,
+    interests: dict[str, Any],
+    sections: list[dict[str, Any]],
+    excluded: str | None,
+    build_window: Callable[[int], str],
+    client: Any,
+    hardware_override: Any,
+) -> tuple[dict[str, Any], int]:
+    report = {
+        "interests_fingerprint": interests_fingerprint(interests, sections),
+        "provenance": {
+            "folio_version": __version__,
+            "prompt_version": TRIAGE_PROMPT_VERSION,
+            "generated_at": utc_now_iso(),
+        },
+    }
     if excluded:
-        scores = {"relevance": 1, "novelty": 1, "rigor_utility": 1}
-        report = {"schema_version": TRIAGE_SCHEMA_VERSION, "contract_version": CONTRACT_VERSION, "source_id": source_id, "source_version": ctx["version"], "evidence_sha256": ctx["evidence_hash"], "visuals_sha256": visuals_hash, "category": ctx["category"], "privacy_scope": privacy, "matched_sub_ids": list(matched_sub_ids or []), "interests_fingerprint": fingerprint, "evidence_cue": "Matched configured exclusion keyword.", "scores": scores, "overall_score": 1.0, "decision": "skip", "section_id": None, "matched_focus_questions": [], "one_liner": "Excluded by configured keyword.", "archive_reason": f"Matched exclude keyword: {excluded}"[:160], "provenance": {"folio_version": __version__, "prompt_version": TRIAGE_PROMPT_VERSION, "model_id": "deterministic_filter", "generated_at": utc_now_iso()}}
-        path = _write(vault, ctx, report)
-        record_local_metric(vault, {"task": "triage", "slot": "deterministic", "provider": "local", "model": "deterministic_filter", "duration_ms": 0, "chunks": 1, "validation_passed": True, "retries": 0, "is_local": True})
-        return {"ok": True, "reused": False, "source_id": source_id, "title": ctx["title"], "version": ctx["version"], "privacy_scope": privacy, "path": path, "overall_score": 1.0, "decision": "skip", "scores": scores, "section_id": None, "matched_focus_questions": [], "one_liner": report["one_liner"], "archive_reason": report["archive_reason"], "interests_stale": False, "window_tokens": 0, "triage": report}
+        report.update({
+            "evidence_cue": "Matched configured exclusion keyword.",
+            "scores": dict.fromkeys(_SCORE_KEYS, 1),
+            "overall_score": 1.0,
+            "decision": "skip",
+            "section_id": None,
+            "matched_focus_questions": [],
+            "one_liner": "Excluded by configured keyword.",
+            "archive_reason": f"Matched exclude keyword: {excluded}"[:160],
+        })
+        report["provenance"]["model_id"] = "deterministic_filter"
+        record_local_metric(vault, {
+            "task": "triage", "slot": "deterministic", "provider": "local",
+            "model": "deterministic_filter", "duration_ms": 0, "chunks": 1,
+            "validation_passed": True, "retries": 0, "is_local": True,
+        })
+        return report, 0
+
     route = None
     model_id = "unknown"
     passed, retries = False, 0
@@ -132,40 +172,238 @@ def run_triage(vault: Vault, source_id: str, *, version: str | None = None, forc
         route, model, lease = _route_client(vault, "triage", privacy, source_id, client, hardware_override)
         model_id = getattr(model, "model", None) or route.model
         budgets = compute_operator_budgets(route.max_context_tokens)["triage"]
-        window = preview_window if budgets["input"] >= 2500 else build_triage_window(ctx["evidence_text"], kind=ctx["kind"], metadata=ctx["metadata"], transcript_data=ctx["transcript_data"], visuals_headings=visuals_headings, max_input_tokens=budgets["input"])
-        window_tokens = estimate_tokens(window)
-        schema = {"type": "object", "required": ["evidence_cue", "relevance", "novelty", "rigor_utility", "section_id", "matched_focus_questions", "one_liner", "archive_reason"], "additionalProperties": False, "properties": {"evidence_cue": {"type": "string"}, "relevance": {"type": "integer", "minimum": 1, "maximum": 5}, "novelty": {"type": "integer", "minimum": 1, "maximum": 5}, "rigor_utility": {"type": "integer", "minimum": 1, "maximum": 5}, "section_id": {"type": ["string", "null"]}, "matched_focus_questions": {"type": "array", "items": {"type": "string"}}, "one_liner": {"type": "string"}, "archive_reason": {"type": ["string", "null"]}}}
-        prompt = f"Score each dimension 1/3/5 anchored: 1 weak, 3 ordinary/useful, 5 exceptional. Reserve 5 strictly for top 10% breakthroughs with reproducible evidence or open code; score strong standard work as 4. Provide evidence_cue first, then scores and remaining fields. Write one_liner (at most 60 characters) and evidence_cue in {ctx['target_language']}."
-        user = json.dumps({"topics": interests.get("topics", []), "focus_questions": interests.get("focus_questions", []), "sections": sections, "target_language": ctx["target_language"], "source_window": window}, ensure_ascii=False)
+        window = build_window(budgets["input"])
+        prompt = (
+            "Score each dimension 1/3/5 anchored: 1 weak, 3 ordinary/useful, 5 exceptional. "
+            "Reserve 5 strictly for top 10% breakthroughs with reproducible evidence or open code; "
+            "score strong standard work as 4. Provide evidence_cue first, then scores and remaining fields. "
+            f"Write one_liner (at most 60 characters) and evidence_cue in {target_language}."
+        )
+        user = json.dumps({
+            "topics": interests.get("topics", []),
+            "focus_questions": interests.get("focus_questions", []),
+            "sections": sections,
+            "target_language": target_language,
+            "source_window": window,
+        }, ensure_ascii=False)
         errors: list[str] = []
         response: dict[str, Any] = {}
         for attempt in range(3):
             retries = attempt
-            response = _chat_json(model, system_prompt=prompt + (" Fix these validation errors: " + "; ".join(errors) if errors else ""), user_prompt=user, json_schema=schema, privacy=privacy, max_tokens=budgets["output"], stage="triage", temperature=(0.0 if attempt == 0 else 0.1 if attempt == 1 else 0.0))
+            correction = " Fix these validation errors: " + "; ".join(errors) if errors else ""
+            response = _chat_json(
+                model, system_prompt=prompt + correction, user_prompt=user, json_schema=_TRIAGE_SCHEMA,
+                privacy=privacy, max_tokens=budgets["output"], stage="triage",
+                temperature=0.1 if attempt == 1 else 0.0,
+            )
             errors = _valid_response(response)
             if not errors:
                 break
         if errors:
-            raise WikiError(ErrorCode.MODEL_FAILED, "Model returned invalid triage data.", stage="triage", repair_hints={"stage": "triage", "validation_errors": errors})
-        scores = {key: response[key] for key in ("relevance", "novelty", "rigor_utility")}
+            raise WikiError(
+                ErrorCode.MODEL_FAILED, "Model returned invalid triage data.", stage="triage",
+                repair_hints={"stage": "triage", "validation_errors": errors},
+            )
+        scores = {key: response[key] for key in _SCORE_KEYS}
         overall = compute_overall_score(**scores)
-        decision = compute_triage_decision(overall, skim_threshold=float(interests["skim_score_threshold"]), deep_threshold=float(interests["deep_score_threshold"]))
+        decision = compute_triage_decision(
+            overall, skim_threshold=float(interests["skim_score_threshold"]),
+            deep_threshold=float(interests["deep_score_threshold"]),
+        )
         allowed = interests.get("focus_questions", [])
         raw_matched = response.get("matched_focus_questions")
         matched = list(dict.fromkeys(q for q in raw_matched if isinstance(q, str) and q in allowed)) if isinstance(raw_matched, list) and isinstance(allowed, list) else []
-        search_text = f"{ctx['title']} {window}"
-        section_id = _resolve_section_id(response.get("section_id"), sections, search_text)
-        one_liner = " ".join(response["one_liner"].split())[:60]
-        archive_reason = (str(response.get("archive_reason") or "").strip()[:160] or None) if decision == "skip" else None
+        report.update({
+            "evidence_cue": response["evidence_cue"],
+            "scores": scores,
+            "overall_score": overall,
+            "decision": decision,
+            "section_id": _resolve_section_id(response.get("section_id"), sections, f"{title} {window}"),
+            "matched_focus_questions": matched,
+            "one_liner": " ".join(response["one_liner"].split())[:60],
+            "archive_reason": (str(response.get("archive_reason") or "").strip()[:160] or None) if decision == "skip" else None,
+        })
+        report["provenance"]["model_id"] = model_id
         passed = True
-        report = {"schema_version": TRIAGE_SCHEMA_VERSION, "contract_version": CONTRACT_VERSION, "source_id": source_id, "source_version": ctx["version"], "evidence_sha256": ctx["evidence_hash"], "visuals_sha256": visuals_hash, "category": ctx["category"], "privacy_scope": privacy, "matched_sub_ids": list(matched_sub_ids or []), "interests_fingerprint": fingerprint, "evidence_cue": response["evidence_cue"], "scores": scores, "overall_score": overall, "decision": decision, "section_id": section_id, "matched_focus_questions": matched, "one_liner": one_liner, "archive_reason": archive_reason, "provenance": {"folio_version": __version__, "prompt_version": TRIAGE_PROMPT_VERSION, "model_id": model_id, "generated_at": utc_now_iso()}}
-        path = _write(vault, ctx, report)
-        return {"ok": True, "reused": False, "source_id": source_id, "title": ctx["title"], "version": ctx["version"], "privacy_scope": privacy, "path": path, "overall_score": overall, "decision": decision, "scores": scores, "section_id": section_id, "matched_focus_questions": matched, "one_liner": one_liner, "archive_reason": archive_reason, "interests_stale": False, "window_tokens": window_tokens, "triage": report}
+        return report, estimate_tokens(window)
     finally:
         if lease is not None:
             lease.__exit__(None, None, None)
         if route is not None:
-            record_local_metric(vault, {"task": "triage", "slot": route.slot, "provider": route.provider, "model": model_id, "duration_ms": round((time.monotonic() - started) * 1000), "chunks": 1, "validation_passed": passed, "retries": retries, "is_local": route.is_local})
+            record_local_metric(vault, {
+                "task": "triage", "slot": route.slot, "provider": route.provider, "model": model_id,
+                "duration_ms": round((time.monotonic() - started) * 1000), "chunks": 1,
+                "validation_passed": passed, "retries": retries, "is_local": route.is_local,
+            })
+
+
+def _visuals_hash(ctx: dict[str, Any]) -> str | None:
+    visuals = ctx["evidence_path"].parent / "visuals.md"
+    return sha256_file(visuals) if visuals.is_file() else ctx["metadata"].get("visuals_sha256")
+
+
+def _read_triage(path: Path, evidence_hash: str, visuals_hash: str | None) -> dict[str, Any] | None:
+    try:
+        report = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if (
+        isinstance(report, dict)
+        and isinstance(report.get("scores"), dict)
+        and "overall_score" in report
+        and isinstance(report.get("decision"), str)
+        and report.get("evidence_sha256") == evidence_hash
+        and report.get("visuals_sha256") == visuals_hash
+    ):
+        return report
+    return None
+
+
+def _bind_triage(
+    source_id: str, ctx: dict[str, Any], report: dict[str, Any], *,
+    privacy: str, visuals_hash: str | None, matched_sub_ids: list[str],
+) -> dict[str, Any]:
+    return {
+        "schema_version": TRIAGE_SCHEMA_VERSION,
+        "contract_version": CONTRACT_VERSION,
+        "source_id": source_id,
+        "source_version": ctx["version"],
+        "evidence_sha256": ctx["evidence_hash"],
+        "visuals_sha256": visuals_hash,
+        "category": ctx["category"],
+        "privacy_scope": privacy,
+        "matched_sub_ids": matched_sub_ids,
+        **report,
+    }
+
+
+def _triage_result(
+    vault: Vault, ctx: dict[str, Any], report: dict[str, Any], *,
+    source_id: str, privacy: str, reused: bool, fingerprint: str, window_tokens: int = 0,
+) -> dict[str, Any]:
+    return {
+        "ok": True, "reused": reused, "source_id": source_id, "title": ctx["title"],
+        "version": ctx["version"], "privacy_scope": privacy,
+        "path": vault.relpath(ctx["out_dir"] / "triage.json"),
+        "overall_score": report["overall_score"], "decision": report["decision"], "scores": report["scores"],
+        "section_id": report.get("section_id"), "matched_focus_questions": report.get("matched_focus_questions", []),
+        "one_liner": report.get("one_liner", ""), "archive_reason": report.get("archive_reason"),
+        "interests_stale": report.get("interests_fingerprint") != fingerprint,
+        "window_tokens": window_tokens, "triage": report,
+    }
+
+
+def run_triage(vault: Vault, source_id: str, *, version: str | None = None, force: bool = False, matched_sub_ids: list[str] | None = None, client: Any = None, hardware_override: Any = None) -> dict[str, Any]:
+    ctx = _context(vault, source_id, version)
+    privacy = effective_source_privacy_by_id(vault, source_id)
+    interests, sections = read_interests_config(vault)
+    fingerprint = interests_fingerprint(interests, sections)
+    visuals_path = ctx["evidence_path"].parent / "visuals.md"
+    visuals_hash = _visuals_hash(ctx)
+    existing_path = vault.checked_path(ctx["out_dir"] / "triage.json")
+    existing = None if force else _read_triage(existing_path, ctx["evidence_hash"], visuals_hash)
+    if existing:
+        return _triage_result(vault, ctx, existing, source_id=source_id, privacy=privacy, reused=True, fingerprint=fingerprint)
+
+    visuals_headings = [
+        line for line in visuals_path.read_text(encoding="utf-8").splitlines()
+        if re.match(r"^#{1,6}\s+", line)
+    ] if visuals_path.is_file() else []
+
+    def build_window(budget: int) -> str:
+        return build_triage_window(
+            ctx["evidence_text"], kind=ctx["kind"], metadata=ctx["metadata"],
+            transcript_data=ctx["transcript_data"], visuals_headings=visuals_headings,
+            max_input_tokens=budget,
+        )
+
+    preview_window = build_window(2500)
+    summary = " ".join(str(ctx["metadata"].get(key, "")) for key in ("summary", "description", "show_notes"))
+    excluded = _match_exclude_keyword([ctx["title"], summary, preview_window], interests.get("exclude_keywords", []))
+    assessment, window_tokens = _triage_scores(
+        vault, source_id, title=ctx["title"], target_language=ctx["target_language"], privacy=privacy,
+        interests=interests, sections=sections, excluded=excluded,
+        build_window=lambda budget: preview_window if budget >= 2500 else build_window(budget),
+        client=client, hardware_override=hardware_override,
+    )
+    report = _bind_triage(source_id, ctx, assessment, privacy=privacy, visuals_hash=visuals_hash, matched_sub_ids=list(matched_sub_ids or []))
+    _write(vault, ctx, report)
+    return _triage_result(vault, ctx, report, source_id=source_id, privacy=privacy, reused=False, fingerprint=fingerprint, window_tokens=window_tokens)
+
+
+def run_arxiv_abstract_triage(
+    vault: Vault, item: dict[str, Any], *, matched_sub_ids: list[str],
+    client: Any = None, hardware_override: Any = None,
+) -> dict[str, Any]:
+    """Score an arXiv abstract before creating any source or library artifact."""
+    source_id = item["source_id"]
+    title = item["title"]
+    abstract = " ".join((item.get("abstract") or "").split())
+    if not abstract:
+        raise WikiError(ErrorCode.INVALID_INPUT, "An arXiv abstract is required for preliminary triage.", stage="triage")
+    interests, sections = read_interests_config(vault)
+    authors = ", ".join(item.get("authors") or [])
+    categories = ", ".join(item.get("categories") or [])
+    window = wrap_untrusted_content(
+        f"Title: {title}\nAuthors: {authors}\nCategories: {categories}\n\n## Abstract\n{abstract}",
+        label="SOURCE_TRIAGE_WINDOW",
+    )
+
+    def build_window(budget: int) -> str:
+        if estimate_tokens(window) > budget:
+            raise WikiError(ErrorCode.INVALID_INPUT, "The complete arXiv abstract exceeds the local triage input budget.", stage="triage")
+        return window
+
+    excluded = _match_exclude_keyword([title, authors, categories, abstract], interests.get("exclude_keywords", []))
+    assessment, _ = _triage_scores(
+        vault, source_id, title=title, target_language=read_preferred_language(vault)[0],
+        privacy="local_only", interests=interests, sections=sections, excluded=excluded,
+        build_window=build_window, client=client, hardware_override=hardware_override,
+    )
+    return {
+        **assessment,
+        "source_id": source_id,
+        "abstract_sha256": hashlib.sha256(abstract.encode()).hexdigest(),
+        "privacy_scope": effective_source_privacy_by_id(vault, source_id),
+        "matched_sub_ids": sorted(set(matched_sub_ids)),
+    }
+
+
+def persist_arxiv_abstract_triage(
+    vault: Vault, source_id: str, version: str, report: dict[str, Any], *, matched_sub_ids: list[str],
+) -> dict[str, Any]:
+    """Bind an accepted abstract assessment to the exact captured evidence."""
+    ctx = _context(vault, source_id, version)
+    details = ctx["metadata"].get("details")
+    abstract = details.get("abstract") if isinstance(details, dict) else None
+    captured_abstract = " ".join(abstract.split()) if isinstance(abstract, str) else ""
+    if (
+        report.get("source_id") != source_id or ctx["kind"] != "paper"
+        or report.get("decision") not in {"skim_only", "recommend_deep"}
+        or not captured_abstract
+        or report.get("abstract_sha256") != hashlib.sha256(captured_abstract.encode()).hexdigest()
+    ):
+        raise WikiError(ErrorCode.INVALID_INPUT, "Preliminary triage does not match the captured arXiv abstract.", stage="triage")
+
+    privacy = effective_source_privacy_by_id(vault, source_id, version=version)
+    visuals_hash = _visuals_hash(ctx)
+    existing = _read_triage(vault.checked_path(ctx["out_dir"] / "triage.json"), ctx["evidence_hash"], visuals_hash)
+    if existing:
+        prior_ids = existing.get("matched_sub_ids") or []
+        artifact = {**existing, "matched_sub_ids": sorted(set(prior_ids) | set(matched_sub_ids))}
+    else:
+        assessment = {key: report[key] for key in _ASSESSMENT_FIELDS}
+        artifact = _bind_triage(
+            source_id, ctx, assessment, privacy=privacy, visuals_hash=visuals_hash,
+            matched_sub_ids=sorted(set(matched_sub_ids)),
+        )
+    if artifact != existing:
+        _write(vault, ctx, artifact)
+    interests, sections = read_interests_config(vault)
+    return _triage_result(
+        vault, ctx, artifact, source_id=source_id, privacy=privacy,
+        reused=existing is not None, fingerprint=interests_fingerprint(interests, sections),
+    )
 
 
 def rerank_triage_ties(vault: Vault, triage_items: list[dict[str, Any]], *, top_k: int = 5, tie_threshold: float = 4.7, min_ties: int = 6, client: Any = None, hardware_override: Any = None) -> dict[str, Any]:

@@ -43,11 +43,16 @@ from .earnings import extract_earnings_context
 from .errors import ErrorCode, WikiError
 from .evidence import source_evidence_path
 from .feeds import (
+    _episode_public_url,
     episode_display_fields,
     format_duration_display,
     is_short_clip_duration,
 )
-from .privacy import effective_source_privacy, infer_source_privacy_scope
+from .privacy import (
+    effective_source_privacy,
+    effective_source_privacy_by_id,
+    infer_source_privacy_scope,
+)
 from .vault import (
     Vault,
     atomic_write_bytes,
@@ -199,6 +204,62 @@ def _load_registry(vault: Vault, source_id: str) -> dict[str, Any]:
         "source_id": source_id,
         "versions": [],
     }
+
+
+def safe_alternate_url(url: object) -> str | None:
+    """Validate a display-only, public episode link without resolving DNS."""
+    if not isinstance(url, str) or not url or any(
+        ch.isspace() or ord(ch) < 32 or ch in "<>\\" for ch in url
+    ):
+        return None
+    return _episode_public_url(url)
+
+
+def ready_capture(vault: Vault, source_id: str) -> tuple[str, str] | None:
+    """Return the version and first capture time of an intact ready source."""
+    try:
+        record = _load_registry(vault, source_id)
+        if not isinstance(record, dict):
+            return None
+        version = record.get("current_version")
+        if record.get("status") != "ready" or not isinstance(version, str):
+            return None
+        evidence = source_evidence_path(vault, source_id, version)
+        if not evidence.is_file() or not vault.checked_path(evidence.with_name("metadata.json")).is_file():
+            return None
+        times = [
+            row["retrieved_at"] for row in record.get("versions", [])
+            if isinstance(row, dict) and isinstance(row.get("retrieved_at"), str)
+        ]
+        return version, min(times, default=str(record.get("last_captured_at") or ""))
+    except (OSError, TypeError, ValueError, WikiError):
+        return None
+
+
+def record_alternate_url(vault: Vault, source_id: str, alternate_id: str, url: object) -> bool:
+    """Append a safe mirror link to ready evidence metadata while holding the Vault lock."""
+    safe = safe_alternate_url(url)
+    with vault.write_lock():
+        primary = ready_capture(vault, source_id)
+        if primary is None or safe is None:
+            return False
+        if (
+            effective_source_privacy_by_id(vault, alternate_id) == "local_only"
+            and effective_source_privacy_by_id(vault, source_id) == "public"
+        ):
+            return False
+        path = vault.checked_path(
+            source_evidence_path(vault, source_id, primary[0]).with_name("metadata.json")
+        )
+        metadata = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(metadata, dict):
+            return False
+        stored = metadata.get("alternate_urls")
+        urls = stored if isinstance(stored, list) else []
+        if safe not in urls and safe != metadata.get("canonical_url"):
+            metadata["alternate_urls"] = [*urls, safe]
+            atomic_write_json(path, metadata)
+        return True
 
 
 def _persist_capture_payload(vault: Vault, payload: CapturePayload, *, language: str, local_only: bool = False) -> dict[str, Any]:
@@ -361,6 +422,7 @@ def capture_url(
     download_media: bool = False,
     episode_hint: str | None = None,
     episode_guid: str | None = None,
+    arxiv_metadata: dict[str, Any] | None = None,
     adapters: tuple[SourceAdapter, ...] = DEFAULT_ADAPTERS,
     fetcher: HttpFetcher | None = None,
     progress_fn: Callable[[str], None] | None = None,
@@ -393,6 +455,8 @@ def capture_url(
         progress_fn("[transfolio] [2/3] Fetching and extracting evidence...")
 
     selection = {"episode_guid": episode_guid} if episode_guid is not None else {}
+    if arxiv_metadata is not None and isinstance(selected, ArxivAdapter):
+        selection["arxiv_metadata"] = arxiv_metadata
     if isinstance(selected, RssPodcastAdapter) and parse_apple_podcast_url(url) is not None:
         from .feeds import find_apple_subscription
 

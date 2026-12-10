@@ -5,13 +5,14 @@ from __future__ import annotations
 import html
 import json
 import re
+import threading
 import time
 import xml.etree.ElementTree as ET
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
 from ..asr import ASRAdapter
 from ..errors import ErrorCode, WikiError
@@ -23,8 +24,11 @@ from .base import (
     is_network_restricted_error,
     safe_http_get,
 )
+from .pdf import STDLIB_PDF_WARNING, extract_pdf_bytes
 
 ARXIV_API = "https://export.arxiv.org/api/query"
+_ATOM_REQUEST_LOCK = threading.Lock()
+_last_atom_request: float | None = None
 ARXIV_NS = {
     "atom": "http://www.w3.org/2005/Atom",
     "arxiv": "http://arxiv.org/schemas/atom",
@@ -47,6 +51,67 @@ def extract_arxiv_id(url: str) -> tuple[str, str] | None:
         full_id = full_id[:-4]
     base_id = re.sub(r"v\d+$", "", full_id)
     return base_id, full_id
+
+
+def _atom_entry_metadata(entry: ET.Element, resolved_id: str) -> dict[str, Any]:
+    authors = [
+        " ".join((author.findtext("atom:name", "", ARXIV_NS) or "").split())
+        for author in entry.findall("atom:author", ARXIV_NS)
+    ]
+    pdf_url = next(
+        (link.attrib["href"] for link in entry.findall("atom:link", ARXIV_NS)
+         if link.get("title") == "pdf" and link.get("href")),
+        f"https://arxiv.org/pdf/{resolved_id}.pdf",
+    )
+    return {
+        "resolved_id": resolved_id,
+        "title": " ".join((entry.findtext("atom:title", "", ARXIV_NS) or "").split()),
+        "abstract": " ".join((entry.findtext("atom:summary", "", ARXIV_NS) or "").split()),
+        "authors": [author for author in authors if author],
+        "categories": [
+            category.attrib["term"] for category in entry.findall("atom:category", ARXIV_NS)
+            if category.get("term")
+        ],
+        "published": (entry.findtext("atom:published", "", ARXIV_NS) or "")[:10],
+        "updated": (entry.findtext("atom:updated", "", ARXIV_NS) or "")[:10],
+        "pdf_url": pdf_url,
+    }
+
+
+def parse_arxiv_atom_entries(xml_bytes: bytes) -> list[dict[str, Any]]:
+    """Extract canonical paper identities and complete metadata from an arXiv Atom feed."""
+    root = ET.fromstring(xml_bytes)
+    if root.tag != f"{{{ARXIV_NS['atom']}}}feed":
+        raise ValueError("arXiv lookup did not return an Atom feed.")
+    papers = []
+    for entry in root.findall("atom:entry", ARXIV_NS):
+        identifier = (entry.findtext("atom:id", "", ARXIV_NS) or "").strip()
+        try:
+            parsed_url = urlsplit(identifier)
+        except ValueError:
+            continue
+        if parsed_url.path == "/api/errors":
+            raise ValueError("arXiv returned an Atom lookup error.")
+        if (
+            parsed_url.scheme not in {"http", "https"}
+            or parsed_url.netloc not in {"arxiv.org", "www.arxiv.org", "export.arxiv.org"}
+            or not parsed_url.path.startswith("/abs/")
+        ):
+            continue
+        resolved = _ARXIV_ID_RE.fullmatch(f"arxiv:{parsed_url.path.removeprefix('/abs/')}")
+        if resolved is None:
+            continue
+        resolved_id = resolved.group("id")
+        base_id = re.sub(r"v\d+$", "", resolved_id, flags=re.IGNORECASE)
+        item = _atom_entry_metadata(entry, resolved_id)
+        if item["title"]:
+            papers.append({
+                **item,
+                "source_id": f"arxiv-{base_id.replace('/', '-')}",
+                "arxiv_id": base_id,
+                "url": f"https://arxiv.org/abs/{base_id}",
+            })
+    return papers
 
 
 def default_http_get(url: str, timeout: int = 30, *, max_attempts: int = 3) -> bytes:
@@ -72,6 +137,20 @@ def default_http_get(url: str, timeout: int = 30, *, max_attempts: int = 3) -> b
             if attempt < attempts - 1:
                 time.sleep(1.5 * (attempt + 1))
     raise RuntimeError(f"GET {url} failed: {last_err}") from last_err
+
+
+def fetch_arxiv_atom(url: str, timeout: int, *, fetcher: HttpFetcher | None = None) -> bytes:
+    """Serialize legacy API calls and space their starts by at least three seconds."""
+    global _last_atom_request
+    with _ATOM_REQUEST_LOCK:
+        if _last_atom_request is not None:
+            delay = 3.0 - (time.monotonic() - _last_atom_request)
+            if delay > 0:
+                time.sleep(delay)
+        _last_atom_request = time.monotonic()
+        if fetcher is None:
+            return default_http_get(url, timeout, max_attempts=1)
+        return fetcher(url, timeout)
 
 
 class _ArxivHtmlExtractor(HTMLParser):
@@ -216,6 +295,7 @@ class ArxivAdapter:
         download_media: bool = False,
         episode_hint: str | None = None,
         fetcher: HttpFetcher | None = None,
+        arxiv_metadata: dict[str, Any] | None = None,
     ) -> CapturePayload:
         parsed = extract_arxiv_id(url)
         if not parsed:
@@ -233,89 +313,86 @@ class ArxivAdapter:
             return http_get(target_url, timeout_s)
 
         warnings: list[str] = []
-        api_url = f"{ARXIV_API}?{urlencode({'id_list': requested_id})}"
-        atom_err: Exception | None = None
-        xml_bytes: bytes | None = None
-        try:
-            # Fail fast on Atom API timeout/403 so official /abs/ fallback runs within seconds.
-            xml_bytes = _fetch_fast(api_url, 8)
-        except Exception as exc:
-            atom_err = exc
-
-        if xml_bytes is not None:
-            try:
-                root = ET.fromstring(xml_bytes)
-                entry = root.find("atom:entry", ARXIV_NS)
-            except ET.ParseError as exc:
-                raise WikiError(
-                    ErrorCode.FETCH_FAILED,
-                    f"Failed to parse arXiv Atom XML for {requested_id}: {exc}",
-                    stage="parse_metadata",
-                ) from exc
-
-            if entry is None:
-                raise WikiError(
-                    ErrorCode.FETCH_FAILED,
-                    f"arXiv returned no entry for {requested_id}.",
-                    stage="parse_metadata",
-                    repair_hints={"arxiv_id": requested_id},
-                )
-
-            abs_url = (entry.findtext("atom:id", "", ARXIV_NS) or "").strip()
-            resolved_id = abs_url.rsplit("/abs/", 1)[-1] if "/abs/" in abs_url else requested_id
-            title = " ".join((entry.findtext("atom:title", "", ARXIV_NS) or "").split())
-            abstract = " ".join((entry.findtext("atom:summary", "", ARXIV_NS) or "").split())
-            if not title:
-                raise WikiError(
-                    ErrorCode.FETCH_FAILED,
-                    f"arXiv entry for {requested_id} had empty title (invalid paper ID).",
-                    stage="parse_metadata",
-                    repair_hints={"arxiv_id": requested_id},
-                )
-
-            authors = [
-                " ".join((a.findtext("atom:name", "", ARXIV_NS) or "").split())
-                for a in entry.findall("atom:author", ARXIV_NS)
-            ]
-            authors = [a for a in authors if a]
-            categories = [
-                c.attrib.get("term", "") for c in entry.findall("atom:category", ARXIV_NS) if c.attrib.get("term")
-            ]
-            published = (entry.findtext("atom:published", "", ARXIV_NS) or "")[:10]
-            updated = (entry.findtext("atom:updated", "", ARXIV_NS) or "")[:10]
-
-            pdf_url = f"https://arxiv.org/pdf/{resolved_id}.pdf"
-            for link in entry.findall("atom:link", ARXIV_NS):
-                if link.attrib.get("title") == "pdf" and link.attrib.get("href"):
-                    pdf_url = link.attrib["href"]
-                    break
+        if arxiv_metadata is not None:
+            resolved = str(arxiv_metadata.get("resolved_id") or "")
+            identity = extract_arxiv_id(f"arXiv:{resolved}")
+            if (
+                identity != (base_id, resolved)
+                or requested_id not in {base_id, resolved}
+                or not arxiv_metadata.get("title") or not arxiv_metadata.get("abstract")
+            ):
+                raise WikiError(ErrorCode.INVALID_INPUT, "arXiv metadata does not match the requested paper.", stage="parse_metadata")
+            meta = arxiv_metadata
         else:
-            # Official /abs/ HTML fallback when export.arxiv.org API is unavailable (e.g. HTTP 403/429).
-            abs_fallback_url = f"https://arxiv.org/abs/{requested_id}"
+            api_url = f"{ARXIV_API}?{urlencode({'id_list': requested_id})}"
+            atom_err: Exception | None = None
+            xml_bytes: bytes | None = None
             try:
-                abs_html = http_get(abs_fallback_url, 30).decode("utf-8", errors="replace")
-                meta = _parse_abs_page_metadata(abs_html, requested_id)
-            except Exception as fallback_exc:
-                hints = enrich_network_repair_hints(
-                    {"api_url": api_url, "abs_url": abs_fallback_url, "arxiv_id": requested_id},
-                    fallback_exc if is_network_restricted_error(fallback_exc) else atom_err,
-                    target_url=url,
-                )
-                raise WikiError(
-                    ErrorCode.FETCH_FAILED,
-                    f"Failed to fetch arXiv metadata for {requested_id}: {atom_err} (abs fallback failed: {fallback_exc})",
-                    stage="fetch_metadata",
-                    repair_hints=hints,
-                ) from fallback_exc
-            resolved_id = str(meta["resolved_id"])
-            title = str(meta["title"])
-            abstract = str(meta["abstract"])
-            authors = list(meta["authors"])  # type: ignore[arg-type]
-            categories = list(meta["categories"])  # type: ignore[arg-type]
-            published = str(meta["published"])
-            updated = str(meta["updated"])
-            pdf_url = str(meta["pdf_url"])
-            warnings.append(f"arXiv Atom API unavailable ({atom_err}); resolved metadata from official /abs/ page.")
+                # Fail fast on Atom API timeout/403 so official /abs/ fallback runs within seconds.
+                xml_bytes = fetcher(api_url, 8) if fetcher is not None else fetch_arxiv_atom(api_url, 8)
+            except Exception as exc:
+                atom_err = exc
+
+            if xml_bytes is not None:
+                try:
+                    root = ET.fromstring(xml_bytes)
+                    entry = root.find("atom:entry", ARXIV_NS)
+                except ET.ParseError as exc:
+                    raise WikiError(
+                        ErrorCode.FETCH_FAILED,
+                        f"Failed to parse arXiv Atom XML for {requested_id}: {exc}",
+                        stage="parse_metadata",
+                    ) from exc
+
+                if entry is None:
+                    raise WikiError(
+                        ErrorCode.FETCH_FAILED,
+                        f"arXiv returned no entry for {requested_id}.",
+                        stage="parse_metadata",
+                        repair_hints={"arxiv_id": requested_id},
+                    )
+
+                abs_url = (entry.findtext("atom:id", "", ARXIV_NS) or "").strip()
+                resolved_id = abs_url.rsplit("/abs/", 1)[-1] if "/abs/" in abs_url else requested_id
+                meta = _atom_entry_metadata(entry, resolved_id)
+                if not meta["title"]:
+                    raise WikiError(
+                        ErrorCode.FETCH_FAILED,
+                        f"arXiv entry for {requested_id} had empty title (invalid paper ID).",
+                        stage="parse_metadata",
+                        repair_hints={"arxiv_id": requested_id},
+                    )
+            else:
+                # Official /abs/ HTML fallback when export.arxiv.org API is unavailable (e.g. HTTP 403/429).
+                abs_fallback_url = f"https://arxiv.org/abs/{requested_id}"
+                try:
+                    abs_html = http_get(abs_fallback_url, 30).decode("utf-8", errors="replace")
+                    meta = _parse_abs_page_metadata(abs_html, requested_id)
+                except Exception as fallback_exc:
+                    hints = enrich_network_repair_hints(
+                        {"api_url": api_url, "abs_url": abs_fallback_url, "arxiv_id": requested_id},
+                        fallback_exc if is_network_restricted_error(fallback_exc) else atom_err,
+                        target_url=url,
+                    )
+                    raise WikiError(
+                        ErrorCode.FETCH_FAILED,
+                        f"Failed to fetch arXiv metadata for {requested_id}: {atom_err} (abs fallback failed: {fallback_exc})",
+                        stage="fetch_metadata",
+                        repair_hints=hints,
+                    ) from fallback_exc
+                warnings.append(f"arXiv Atom API unavailable ({atom_err}); resolved metadata from official /abs/ page.")
+
+        resolved_id = str(meta["resolved_id"])
+        title = str(meta["title"])
+        abstract = str(meta["abstract"])
+        authors = list(meta["authors"])  # type: ignore[arg-type]
+        categories = list(meta["categories"])  # type: ignore[arg-type]
+        published = str(meta["published"])
+        updated = str(meta["updated"])
+        pdf_url = (
+            f"https://arxiv.org/pdf/{resolved_id}"
+            if arxiv_metadata is not None else str(meta["pdf_url"])
+        )
 
         body_mode = "abstract_only"
         html_blocks: list[str] = []
@@ -331,9 +408,13 @@ class ArxivAdapter:
             warnings.append(f"arXiv HTML full text unavailable ({exc}); stored abstract and metadata.")
 
         attachments: list[dict[str, Any]] = []
-        if download_media:
+        pdf_fallback = arxiv_metadata is not None and body_mode == "abstract_only"
+        pdf_info: dict[str, Any] | None = None
+        if download_media or pdf_fallback:
             try:
-                pdf_bytes = http_get(pdf_url, 60)
+                pdf_bytes = _fetch_fast(pdf_url, 60) if arxiv_metadata is not None else http_get(pdf_url, 60)
+                if arxiv_metadata is not None and not pdf_bytes.startswith(b"%PDF-"):
+                    raise ValueError("arXiv did not return a PDF.")
                 safe_name = resolved_id.replace("/", "_") + ".pdf"
                 pdf_dest = attachments_dir / "arxiv" / safe_name
                 pdf_dest.parent.mkdir(parents=True, exist_ok=True)
@@ -348,7 +429,27 @@ class ArxivAdapter:
                     }
                 )
             except Exception as exc:
+                if pdf_fallback:
+                    raise WikiError(
+                        ErrorCode.FETCH_FAILED, "arXiv full text is unavailable in HTML and PDF.",
+                        stage="fetch_full_text",
+                        repair_hints=enrich_network_repair_hints(
+                            {"arxiv_id": resolved_id, "html_url": html_url, "pdf_url": pdf_url}, exc,
+                            target_url=pdf_url,
+                        ),
+                    ) from exc
                 warnings.append(f"PDF download skipped due to error: {exc}")
+            else:
+                if pdf_fallback:
+                    html_blocks = []
+                    body_mode = "pdf_attachment"
+                    try:
+                        pdf_info = extract_pdf_bytes(pdf_bytes, filename_hint=safe_name)
+                        body_mode = "pdf"
+                        if pdf_info["extractor"] == "stdlib":
+                            warnings.append(STDLIB_PDF_WARNING)
+                    except WikiError:
+                        warnings.append("Full arXiv PDF was saved, but no text could be extracted.")
 
         stable_slug = base_id.replace("/", "-")
         source_id = f"arxiv-{stable_slug}"
@@ -389,6 +490,10 @@ class ArxivAdapter:
             for block in html_blocks:
                 md_lines.append(block)
                 md_lines.append("")
+        if pdf_info:
+            md_lines.extend(["## Full Text (arXiv PDF)", ""])
+            for page, page_text in pdf_info["pages"]:
+                md_lines.extend([f"### Page {page}", "", page_text, ""])
 
         return CapturePayload(
             source_id=source_id,

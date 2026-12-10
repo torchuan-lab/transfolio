@@ -379,6 +379,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_fadd.add_argument("--backfill-limit", type=int, default=None)
     p_fadd.add_argument("--region", metavar="CC", help="Fallback Apple Podcasts storefront.")
     p_fadd.add_argument("--rss-fallback", metavar="URL", help="Public RSS fallback for a Bilibili channel.")
+    p_fadd.add_argument("--show-group", metavar="ID", help="Associate video and podcast subscriptions for one show.")
 
     p_flist = feed_sub.add_parser("list", help="List all subscriptions in the Vault (read-only).")
     _add_human_option(p_flist)
@@ -424,6 +425,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_policy.add_argument("--backfill-limit", type=int, default=None)
     p_policy.add_argument("--region", metavar="CC", help="Fallback Apple Podcasts storefront.")
     p_policy.add_argument("--rss-fallback", metavar="URL", help="Public RSS fallback for a Bilibili channel.")
+    p_policy.add_argument("--show-group", metavar="ID", help="Associate video and podcast subscriptions for one show.")
 
     p_sync = feed_sub.add_parser(
         "sync", help="Discover and capture eligible subscription updates."
@@ -1280,6 +1282,7 @@ def main(argv: list[str] | None = None) -> int:
                     backfill_limit=args.backfill_limit,
                     region=args.region,
                     rss_fallback=args.rss_fallback,
+                    canonical_show_group=args.show_group,
                 )
             elif action == "list":
                 subs = list_subscriptions(vault)
@@ -1317,6 +1320,7 @@ def main(argv: list[str] | None = None) -> int:
                     backfill_limit=args.backfill_limit,
                     region=args.region,
                     rss_fallback=args.rss_fallback,
+                    canonical_show_group=args.show_group,
                 )
             elif action == "sync":
                 data = sync_subscriptions(

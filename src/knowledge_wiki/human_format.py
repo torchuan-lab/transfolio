@@ -821,6 +821,15 @@ def render_human_response(
         return _render_asr_setup(data)
     if command == "asr-status":
         return format_asr_status_panel(data)
+    if command == "feed-add" and (suggestions := data.get("show_group_suggestions")):
+        details = {key: value for key, value in data.items() if key != "show_group_suggestions"}
+        lines = [_render_generic(command, details), _section("Possible show associations")]
+        for suggestion in suggestions:
+            peer, group = suggestion["sub_id"], suggestion["canonical_show_group"]
+            lines.append(f"  {suggestion['name']} ({peer})")
+            for sub_id in (data["subscription"]["sub_id"], peer):
+                lines.append(f"    folio feed policy {sub_id} --show-group {group}")
+        return "\n".join(lines)
     if command == "feed-sync" and ("clippings" in data or "discovery" in data):
         return _render_feed_sync(data)
     if command == "feed-schedule" and "snippet" in data:

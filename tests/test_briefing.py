@@ -173,6 +173,46 @@ class BriefingTest(unittest.TestCase):
         self.assertEqual(before, self.snapshot())
         self.assertEqual(head, self.vault.git_head())
 
+
+    def test_grouped_media_and_metadata_only_rejected_arxiv_render_once(self):
+        day = "2026-01-02"
+        stamp = f"{day}T13:00:00+00:00"
+        primary = self.source("primary", stamp)
+        self.source("mirror", stamp)
+        path = primary / "metadata.json"
+        metadata = json.loads(path.read_text())
+        metadata["alternate_urls"] = ["https://www.youtube.com/watch?v=ABcd0001234", "javascript:bad()"]
+        atomic_write_json(path, metadata)
+        atomic_write_json(self.vault.state_dir / "sync-state.json", {
+            "deduped_to": {"mirror": "primary"},
+            "arxiv_triage": {
+                "arxiv-2601.01234": {
+                    "verdict": {"decision": "skip", "archive_reason": "Outside the research scope."},
+                    "title": "Paper excluded before downloading",
+                    "reviewed_at": stamp,
+                    "privacy_scope": "public",
+                },
+            },
+        })
+        result = build_briefing(self.vault, date_value=day)
+        self.assertEqual(result["collection_summary"]["sources_discovered"], 2)
+        self.assertEqual([item["source_id"] for item in result["featured_items"]], ["primary"])
+        content = self.issue(day).read_text()
+        self.assertIn("https://www.youtube.com/watch?v=ABcd0001234", content)
+        self.assertNotIn("javascript:", content)
+        self.assertIn("Paper excluded before downloading · Outside the research scope.", content)
+        shown = show_briefing(self.vault, date_value=day, show_skipped=True)
+        archived, = shown["skipped_items"]
+        self.assertEqual(archived["source_id"], "arxiv-2601.01234")
+        self.assertNotIn("evidence_path", archived)
+
+        state_path = self.vault.state_dir / "sync-state.json"
+        broken = json.loads(state_path.read_text())
+        broken["deduped_to"]["primary"] = "mirror"
+        atomic_write_json(state_path, broken)
+        recovered = build_briefing(self.vault, date_value=day, force=True)
+        self.assertEqual({row["source_id"] for row in recovered["featured_items"]}, {"primary", "mirror"})
+
     def test_rerender_only_is_pinned_and_strips_unverified_quotes(self):
         ready = self.source(
             "alpha",

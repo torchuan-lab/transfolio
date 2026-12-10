@@ -18,7 +18,7 @@ from urllib.error import HTTPError
 from urllib.parse import urlsplit
 
 from knowledge_wiki.auto_digest import configure_auto_digest
-from knowledge_wiki.capture import capture_url
+from knowledge_wiki.capture import capture_url, import_local_file
 from knowledge_wiki.cli import main
 from knowledge_wiki.errors import ErrorCode, WikiError
 from knowledge_wiki.feed_scheduler import (
@@ -274,6 +274,199 @@ class TestFeedSync(unittest.TestCase):
         self.assertEqual(sum(call.args[0].startswith(native) for call in responses.call_args_list), 2)
         self.assertTrue(all(row["discovery_route"] == "native" for row in later["discovery"]))
         self.assertEqual(json.loads(sync_state_file(self.vault).read_text(encoding="utf-8"))["discovery_cooldowns"], {})
+
+
+    def test_grouped_bilibili_uses_exact_rss_fallback_and_records_mirror(self):
+        video = "https://www.bilibili.com/video/BV1abcdefghi/"
+        rss = "https://publisher.example/show.rss"
+        guid = "episode-full"
+        per_episode = "https://publisher.example/episode/full"
+        page = b'<script>window.__INITIAL_STATE__ = {"data":{"list":{"vlist":[{"bvid":"BV1abcdefghi","title":"The Full Interview","created":1796784000,"length":"10:00"}]}}};</script>'
+        feed = f'''<rss xmlns:podcast="https://podcastindex.org/namespace/1.0" xmlns:itunes="x"><channel>
+          <title>Public Show</title><item><title>159. The Full Interview</title>
+          <guid>{guid}</guid><link>{per_episode}</link>
+          <pubDate>Wed, 09 Dec 2026 00:00:00 GMT</pubDate><itunes:duration>10:00</itunes:duration>
+          <podcast:transcript url="https://publisher.example/full.vtt" type="text/vtt"/>
+          </item></channel></rss>'''.encode()
+        responses = {
+            "https://space.bilibili.com/701/upload/video": page,
+            rss: feed,
+            "https://publisher.example/full.vtt": b"WEBVTT\n\n00:00.000 --> 00:01.000\nThe full interview.\n",
+        }
+
+        def fetch(url, _timeout):
+            return responses[url]
+
+        options = dict(mode="capture", auto_since="2026-12-01", canonical_show_group="public-show", fetcher=fetch)
+        bid = add_subscription(self.vault, url="https://space.bilibili.com/701", **options)["subscription"]["sub_id"]
+        added = add_subscription(self.vault, url=rss, **options)
+        aid = added["recent_items"][0]["source_id"]
+
+        def capture(vault, url, **kwargs):
+            if url == video:
+                self.assertIsNone(kwargs["asr_adapter"])
+                raise WikiError(
+                    ErrorCode.ASR_UNAVAILABLE, "Subtitles unavailable.", stage="asr",
+                    repair_hints={"failure_category": "subtitle_login_required"},
+                )
+            self.assertEqual(kwargs["episode_guid"], guid)
+            return capture_url(vault, url, **kwargs)
+
+        capture_mock = Mock(side_effect=capture)
+        sync_options = dict(fetcher=fetch, asr_name="none", capture_fn=capture_mock, max_items=1)
+        snapshot = self._snapshot(self.vault.root)
+        review = sync_subscriptions(self.vault, dry_run=True, **sync_options)
+        self.assertEqual(len(review["planned_captures"]), 1)
+        self.assertEqual(self._snapshot(self.vault.root), snapshot)
+        capture_mock.assert_not_called()
+
+        failed_capture = Mock(side_effect=[
+            WikiError(ErrorCode.ASR_UNAVAILABLE, "Captions require login.", stage="asr",
+                      repair_hints={"failure_category": "subtitle_login_required"}),
+            WikiError(ErrorCode.FETCH_FAILED, "Temporary RSS fetch error.", stage="fetch_audio"),
+        ])
+        failed = sync_subscriptions(self.vault, **{**sync_options, "capture_fn": failed_capture})
+        self.assertEqual(failed["captured"], [])
+        self.assertEqual(len(failed["failed"]), 1)
+        self.assertNotIn("deduped_to", json.loads(sync_state_file(self.vault).read_text()))
+        self.assertTrue(all(not sub["seen_item_ids"] for sub in list_subscriptions(self.vault)))
+        report = sync_subscriptions(self.vault, retry_failed=True, **sync_options)
+        self.assertEqual([call.args[1] for call in capture_mock.call_args_list], [video, rss])
+        self.assertEqual(report["failed"], [])
+        self.assertEqual(report["captured"][0]["source_id"], aid)
+        state = json.loads(sync_state_file(self.vault).read_text())
+        self.assertEqual(state["deduped_to"], {"bilibili-BV1abcdefghi": aid})
+        evidence = self.vault.root / report["captured"][0]["evidence_path"]
+        metadata = evidence.with_name("metadata.json")
+        self.assertEqual(json.loads(metadata.read_text())["alternate_urls"], [video])
+        original = evidence.read_bytes()
+        capture_mock.reset_mock()
+        again = sync_subscriptions(self.vault, sub_id=bid, **sync_options)
+        self.assertEqual(again["captured"], [])
+        capture_mock.assert_not_called()
+        self.assertEqual(evidence.read_bytes(), original)
+
+        # A fresh video discovery can reuse an already-ready podcast's evidence.
+        sync_state_file(self.vault).unlink()
+        subs_path = self.vault.state_dir / "subscriptions.json"
+        stored = json.loads(subs_path.read_text())
+        for sub in stored["subscriptions"]:
+            sub["seen_item_ids"] = []
+        subs_path.write_text(json.dumps(stored))
+        reused = sync_subscriptions(self.vault, **sync_options)
+        self.assertEqual(reused["captured"], [])
+        self.assertEqual([item["reason"] for item in reused["skipped"]], ["already_captured_mirror"])
+        capture_mock.assert_not_called()
+        self.assertEqual(evidence.read_bytes(), original)
+        self.assertEqual(json.loads(metadata.read_text())["alternate_urls"], [video])
+
+        update_subscription_policy(self.vault, bid, mode="notify")
+        update_subscription_policy(self.vault, added["subscription"]["sub_id"], mode="notify")
+        sync_state_file(self.vault).unlink()
+        clean_metadata = json.loads(metadata.read_text())
+        clean_metadata.pop("alternate_urls")
+        metadata.write_text(json.dumps(clean_metadata))
+        sync_subscriptions(self.vault, **sync_options)
+        self.assertNotIn("alternate_urls", json.loads(metadata.read_text()))
+        capture_mock.assert_not_called()
+
+        # Both media variants can predate the association. Digest only the first ready one.
+        raw_video = self.root / "video.md"
+        raw_video.write_text("Local fixture transcript.\n")
+        with patch("knowledge_wiki.capture.utc_now_iso", return_value="2099-01-01T00:00:00Z"):
+            import_local_file(
+                self.vault, raw_video, kind="transcript", source_id="bilibili-BV1abcdefghi",
+                original_url=video, public_safe=True,
+            )
+        update_subscription_policy(self.vault, bid, mode="digest")
+        update_subscription_policy(self.vault, added["subscription"]["sub_id"], mode="digest")
+        configure_auto_digest(self.vault, enabled=True)
+        digest_mock = Mock(return_value={"ok": False, "message": "Transient digest error"})
+        digest_options = {**sync_options, "with_digest": True, "digest_fn": digest_mock}
+        snap = self._snapshot(self.vault.root)
+        planned = sync_subscriptions(self.vault, dry_run=True, **digest_options)
+        self.assertEqual([row["source_id"] for row in planned["planned_digests"]], [aid])
+        self.assertEqual(self._snapshot(self.vault.root), snap)
+        sync_subscriptions(self.vault, **digest_options)
+        sync_subscriptions(self.vault, retry_failed=True, **digest_options)
+        self.assertEqual([call.args[1] for call in digest_mock.call_args_list], [aid, aid])
+        capture_mock.assert_not_called()
+        digest_mock.reset_mock()
+        update_subscription_policy(self.vault, added["subscription"]["sub_id"], mode="capture")
+        sync_subscriptions(self.vault, retry_failed=True, **digest_options)
+        digest_mock.assert_not_called()
+
+    def test_arxiv_dedup_screen_skip_and_retry_reuse_one_verdict(self):
+        def fetch(url, _timeout):
+            self.assertTrue(url.startswith("https://arxiv.org/api/query?"), url)
+            version = "v2" if "second" in url else "v1"
+            return f"""<feed xmlns="http://www.w3.org/2005/Atom">
+              <entry><id>https://arxiv.org/abs/2612.12345{version}</id>
+                <title>One paper</title><summary>A complete abstract about reproducible systems.</summary>
+                <author><name>Alex Example</name></author><category term="cs.AI"/>
+                <published>2026-12-09T00:00:00Z</published><updated>2026-12-09T00:00:00Z</updated>
+              </entry></feed>""".encode()
+
+        ids = [
+            add_subscription(self.vault, query=query, mode="digest", auto_since="2026-12-01", fetcher=fetch)["subscription"]["sub_id"]
+            for query in ("first", "second")
+        ]
+        capture_mock = Mock()
+        digest_mock = Mock()
+        opts = dict(fetcher=fetch, capture_fn=capture_mock, digest_fn=digest_mock, max_items=1)
+        with patch("knowledge_wiki.triage.run_arxiv_abstract_triage", return_value={
+            "decision": "skip", "archive_reason": "Outside the selected research scope.",
+        }) as scan:
+            locked = sync_subscriptions(self.vault, dry_run=True, with_digest=True, **opts)
+            self.assertEqual(len(locked["planned_captures"]), 1)
+            self.assertNotIn("arxiv_triage_pending", locked["planned_captures"][0])
+            scan.assert_not_called()
+            configure_auto_digest(self.vault, enabled=True)
+            snapshot = self._snapshot(self.vault.root)
+            plan = sync_subscriptions(self.vault, dry_run=True, with_digest=True, **opts)
+            self.assertEqual(plan["planned_captures"][0]["matched_sub_ids"], sorted(ids))
+            self.assertTrue(plan["planned_captures"][0]["arxiv_triage_pending"])
+            self.assertEqual(snapshot, self._snapshot(self.vault.root))
+            scan.assert_not_called()
+            skipped = sync_subscriptions(self.vault, with_digest=True, **opts)
+            self.assertEqual(skipped["captured"], [])
+            self.assertEqual(skipped["skipped"][0]["reason"], "arxiv_triage_skip")
+            self.assertEqual(scan.call_args.args[1]["resolved_id"], "2612.12345v2")
+            self.assertEqual(scan.call_args.kwargs["matched_sub_ids"], sorted(ids))
+            sync_subscriptions(self.vault, with_digest=True, **opts)
+            scan.assert_called_once()
+        capture_mock.assert_not_called()
+        digest_mock.assert_not_called()
+        self.assertFalse((self.vault.sources_dir / "arxiv-2612.12345").exists())
+        archive_file = sync_state_file(self.vault)
+        archive = json.loads(archive_file.read_text())
+        rejection = archive["arxiv_triage"]["arxiv-2612.12345"]
+        self.assertEqual(rejection["verdict"]["decision"], "skip")
+        self.assertEqual(rejection["title"], "One paper")
+
+        archive.pop("arxiv_triage")
+        archive_file.write_text(json.dumps(archive))
+        capture_mock.side_effect = [
+            WikiError(ErrorCode.FETCH_FAILED, "Temporary full text error."),
+            {"source_id": "arxiv-2612.12345", "version": "v2"},
+        ]
+        with (
+            patch("knowledge_wiki.triage.run_arxiv_abstract_triage", return_value={"decision": "skim_only"}) as scan,
+            patch("knowledge_wiki.triage.persist_arxiv_abstract_triage") as persist,
+        ):
+            failed = sync_subscriptions(self.vault, with_digest=True, **opts)
+            self.assertEqual(len(failed["failed"]), 1)
+            succeeded = sync_subscriptions(self.vault, with_digest=True, retry_failed=True, **opts)
+            self.assertEqual(len(succeeded["captured"]), 1)
+            self.assertFalse(succeeded["captured"][0]["pending_digest"])
+            scan.assert_called_once()
+            persist.assert_called_once()
+            self.assertEqual(persist.call_args.kwargs["matched_sub_ids"], sorted(ids))
+        self.assertEqual(
+            [call.args[1] for call in capture_mock.call_args_list],
+            ["https://arxiv.org/abs/2612.12345v2", "https://arxiv.org/abs/2612.12345v2"],
+        )
+        digest_mock.assert_not_called()
 
     def _same_title_feed(self, feed_url):
         feed = b"""<rss xmlns:podcast="https://podcastindex.org/namespace/1.0">

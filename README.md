@@ -361,6 +361,10 @@ folio feed add "https://space.bilibili.com/<mid>" --rss-fallback "$PUBLIC_RSS_UR
 folio feed add "$APPLE_PODCAST_URL" --region jp
 ```
 
+Set the same `--show-group ID` on a YouTube or Bilibili channel and its podcast with `folio feed add` or `folio feed policy`. Same-name suggestions leave the association up to you. Sync reuses an existing capture and can use the matching podcast RSS if video captions are unavailable.
+
+Research topics use arXiv Atom abstracts. Automatic abstract screening uses your local model when the subscription is in `digest` mode, automatic digest is enabled, and sync receives `--with-digest`. Only selected papers proceed to full-text capture. The automated `skim` mode is planned for M2-S04.
+
 Save Markdown or HTML exports in `notes/clippings/`. An unscoped `folio feed sync` also imports new clippings as local-only evidence. `folio feed sync --clippings-only` imports them offline and leaves the original files in place. Identical bytes are imported once, including across renames. Add `--dry-run` to preview the import without writing to the Vault.
 
 Subscriptions support `notify`, `capture`, and `digest` modes. Automatic LLM digesting is protected by a triple lock: global `enabled=false` default, subscription `mode=digest`, and explicit `--with-digest`. Auto-digest never publishes to `wiki/`.

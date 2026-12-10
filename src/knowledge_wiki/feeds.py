@@ -9,13 +9,18 @@ import math
 import random
 import re
 import time
+import unicodedata
 import xml.etree.ElementTree as ET
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime
+from difflib import SequenceMatcher
+from html.parser import HTMLParser
 from http.client import HTTPException
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs, urlencode, urlparse
+from urllib.error import HTTPError
+from urllib.parse import parse_qs, urlencode, urlparse, urlunsplit
 
 from .adapters.base import (
     HttpFetcher,
@@ -58,11 +63,14 @@ _YT_CHANNEL_HTML_ID_RE = re.compile(
 _YT_ATOM_NS = {
     "atom": "http://www.w3.org/2005/Atom",
     "yt": "http://www.youtube.com/xml/schemas/2015",
+    "media": "http://search.yahoo.com/mrss/",
 }
 _ARXIV_RESULT_RE = re.compile(r'<li class="arxiv-result">(.*?)</li>', re.DOTALL)
 _ARXIV_ABS_LINK_RE = re.compile(r'href="https?://arxiv\.org/abs/(?P<id>(?:\d{4}\.\d{4,5}|[a-z\-]+/\d{7})(?:v\d+)?)"', re.IGNORECASE)
 _ARXIV_TITLE_RE = re.compile(r'<p class="title[^"]*">(.*?)</p>', re.DOTALL)
-_ARXIV_ABSTRACT_RE = re.compile(r'<span class="abstract-short[^"]*">(.*?)</span>', re.DOTALL)
+_ARXIV_ABSTRACT_FULL_RE = re.compile(r'<span class="abstract-full[^"]*"[^>]*>(.*?)</span>', re.DOTALL)
+_ARXIV_AUTHORS_RE = re.compile(r'<p class="authors[^"]*"[^>]*>(.*?)</p>', re.DOTALL)
+_ARXIV_AUTHOR_LINK_RE = re.compile(r'<a\b[^>]*>(.*?)</a>', re.DOTALL)
 _ARXIV_TAG_RE = re.compile(r'<span class="tag is-small[^"]*"[^>]*>(.*?)</span>', re.DOTALL)
 _ARXIV_SUBMITTED_RE = re.compile(r'Submitted</span>\s*([^;<]+)', re.IGNORECASE)
 _HTML_TAG_RE = re.compile(r"<[^>]+>")
@@ -74,6 +82,22 @@ _IR_FEED_RE = re.compile(
 VALID_SUBSCRIPTION_MODES = ("notify", "capture", "digest")
 DEFAULT_MIN_DURATION_SECONDS = 300
 DEFAULT_BACKFILL_LIMIT = 10
+_VIDEO_KINDS = {"youtube_channel", "bilibili_channel"}
+_SHOW_GROUP_KINDS = _VIDEO_KINDS | {"podcast_rss"}
+_SHOW_GROUP_ID = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
+_EPISODE_ORDINAL = re.compile(
+    r"^(?:(?:episode|ep)\s*\.?\s*#?\s*(\d+)\s*(?:[.:、|–—-]\s*|\s+)"
+    r"|#?(\d+)\s*[.:、|–—-]\s*|第\s*(\d+)\s*[期集]\s*[.:、|–—-]?\s*)"
+)
+_MEDIA_EDITION = re.compile(
+    r"^\s*[【\[(](?:完整版|完整视频|视频版|音频版|full episode)[】\])]\s*"
+    r"|\s*[【\[(](?:完整版|完整视频|视频版|音频版|full episode)[】\])]\s*$"
+)
+_SHOW_PLATFORM = re.compile(
+    r"(?:\s*(?:[-|:·]\s*)?(?:的\s*)?"
+    r"(?:bilibili\s*空间|哔哩哔哩|youtube\s*channel|official\s*channel|podcast|播客|官方频道))+$"
+)
+_LINK_IN_TEXT = re.compile(r"https?://[^\s<>\"'\[\](){}\u3000\uff0c\u3002\uff1b]+", re.I)
 _BILIBILI_RSS_MAX_BYTES = 2 * 1024 * 1024
 _RSS_CREDENTIAL_KEY = re.compile(
     r"(?:^|[_-])(?:api[_-]?key|(?:access|auth|oauth)[_-]?token|client[_-]?secret|"
@@ -108,6 +132,105 @@ def _public_rss_option(url: str) -> str:
         except ValueError:
             pass
     raise WikiError(ErrorCode.INVALID_INPUT, "Bilibili RSS fallback must be a public HTTP(S) URL without credentials.")
+
+
+def _show_group(group: str, kind: str | None = None) -> str:
+    if kind is not None and kind not in _SHOW_GROUP_KINDS:
+        raise WikiError(ErrorCode.INVALID_INPUT, "--show-group applies to video channels and podcasts.")
+    if not isinstance(group, str) or len(group) > 80 or not _SHOW_GROUP_ID.fullmatch(group):
+        raise WikiError(ErrorCode.INVALID_INPUT, "Show group IDs must be lowercase kebab-case.")
+    return group
+
+
+def _show_name(value: str) -> str:
+    name = _SHOW_PLATFORM.sub("", unicodedata.normalize("NFKC", value).strip().casefold())
+    # Some Chinese show names include the host's romanized name before a divider.
+    name = re.sub(r"(?<=[\u3400-\u9fff])[a-zà-ž]+\s*[|·]\s*(?=[\u3400-\u9fff])", "", name)
+    return "".join(char for char in name if char.isalnum())
+
+
+def _episode_title(value: str) -> tuple[str, int | None]:
+    title = _MEDIA_EDITION.sub("", unicodedata.normalize("NFKC", value[:512]).strip().casefold())
+    ordinal = None
+    if prefix := _EPISODE_ORDINAL.match(title):
+        ordinal = int(prefix[1] or prefix[2] or prefix[3])
+        title = _MEDIA_EDITION.sub("", title[prefix.end():])
+    return "".join(char for char in title if char.isalnum()), ordinal
+
+
+def _episode_public_url(value: object) -> str | None:
+    """Normalize public permalinks to stable episode URLs without tracking parameters."""
+    if not isinstance(value, str) or any(char.isspace() or ord(char) < 32 for char in value):
+        return None
+    try:
+        url = urlparse(value)
+        host = (url.hostname or "").rstrip(".")
+        if (
+            url.scheme not in {"https", "http"} or not host
+            or url.username is not None or url.port not in (None, 443 if url.scheme == "https" else 80)
+        ):
+            return None
+        query = parse_qs(url.query, keep_blank_values=True)
+    except ValueError:
+        return None
+    if video := extract_youtube_video_id(value):
+        return f"https://www.youtube.com/watch?v={video}" if len(set(query.get("v", []))) <= 1 else None
+    if host in {"bilibili.com", "www.bilibili.com", "m.bilibili.com"} and query.get("p", ["1"]) == ["1"]:
+        if item := bilibili_feed_item(value, "", "", None):
+            return item["url"]
+    if apple := parse_apple_podcast_url(value):
+        return f"https://podcasts.apple.com/podcast/id{apple[0]}?i={apple[1]}" if apple[1] else None
+    if (
+        not url.path.strip("/") or host.endswith((".localhost", ".local")) or "." not in host
+        or any(not key.startswith(("utm_", "mtm_")) and key not in {"fbclid", "gclid"} for key in query)
+    ):
+        return None
+    try:
+        address = ipaddress.ip_address(host)
+        if not address.is_global or address.is_multicast:
+            return None
+    except ValueError:
+        pass
+    return urlunsplit((url.scheme, host, url.path, "", ""))
+
+
+def _episode_peer_urls(description: str) -> list[str]:
+    return list(dict.fromkeys(
+        url for raw in _LINK_IN_TEXT.findall(html.unescape(description[:16384]))
+        if (url := _episode_public_url(raw.rstrip(".,;!，。；！"))) is not None
+    ))[:20]
+
+
+def same_show_episode(video: dict[str, Any], audio: dict[str, Any]) -> bool:
+    """Match video and podcast items within a user-associated show group."""
+    dates = [normalize_published_date(str(item.get("published") or "")) for item in (video, audio)]
+    if not all(dates) or abs((date.fromisoformat(dates[0]) - date.fromisoformat(dates[1])).days) > 7:
+        return False
+    durations = [item.get("duration_seconds") for item in (video, audio)]
+    if all(type(duration) in (int, float) and math.isfinite(duration) and duration > 0 for duration in durations):
+        if min(durations) / max(durations) < 0.70:
+            return False
+    video_title, video_ordinal = _episode_title(str(video.get("title") or ""))
+    audio_title, audio_ordinal = _episode_title(str(audio.get("title") or ""))
+    ordinal_conflict = (
+        video_ordinal is not None and audio_ordinal is not None and video_ordinal != audio_ordinal
+    )
+    if (
+        not ordinal_conflict and video_title and audio_title
+        and SequenceMatcher(None, video_title, audio_title, autojunk=False).ratio() >= 0.75
+    ):
+        return True
+    targets = [
+        _episode_public_url(video.get("episode_url") or video.get("url")),
+        _episode_public_url(audio.get("episode_url") or audio.get("guid")),
+    ]
+    for item, target in zip((audio, video), targets, strict=True):
+        if not target:
+            continue
+        links = item.get("peer_urls") or _episode_peer_urls(str(item.get("description") or ""))
+        if any((url := _episode_public_url(link)) and url.rstrip("/") == target.rstrip("/") for link in links):
+            return True
+    return False
 
 
 def normalize_subscription_policy(sub: dict[str, Any]) -> dict[str, Any]:
@@ -167,6 +290,8 @@ def normalize_subscription_policy(sub: dict[str, Any]) -> dict[str, Any]:
         if result.get("kind") != "bilibili_channel":
             raise WikiError(ErrorCode.INVALID_INPUT, "--rss-fallback applies to Bilibili channel subscriptions.")
         result["rss_fallback"] = _public_rss_option(result["rss_fallback"])
+    if result.get("canonical_show_group") is not None:
+        result["canonical_show_group"] = _show_group(result["canonical_show_group"], result.get("kind") or "")
     return result
 
 
@@ -240,30 +365,36 @@ def _parse_youtube_atom_feed(xml_bytes: bytes, *, limit: int) -> tuple[str, list
                 "duration_seconds": None,
             }
         )
+        if links := _episode_peer_urls(entry.findtext("media:group/media:description", "", _YT_ATOM_NS)):
+            items[-1]["peer_urls"] = links
         if len(items) >= limit:
             break
     return channel_name, items
 
 
 def _fill_youtube_durations(items: list[dict[str, Any]], http_get: HttpFetcher, *, live: bool) -> None:
-    def get_duration(item: dict[str, Any]) -> float | None:
+    def fill_metadata(item: dict[str, Any]) -> None:
         try:
             page = http_get(item["url"], 5).decode("utf-8", errors="replace")
-            return _player_duration(_player_from_watch_page(page) or {})
+            player = _player_from_watch_page(page) or {}
+            item["duration_seconds"] = _player_duration(player)
+            tracks = ((player.get("captions") or {}).get("playerCaptionsTracklistRenderer") or {}).get("captionTracks") or []
+            if any(isinstance(track, dict) and track.get("baseUrl") for track in tracks):
+                item["has_native_subtitles"] = True
+            description = str((player.get("videoDetails") or {}).get("shortDescription") or "")
+            if links := _episode_peer_urls(description):
+                item["peer_urls"] = list(dict.fromkeys([*item.get("peer_urls", []), *links]))[:20]
         except Exception:
-            # Discovery can still render an item when its duration is unavailable.
-            return None
+            # Discovery can still render an item when watch-page metadata is unavailable.
+            pass
 
     missing = [item for item in items if item.get("duration_seconds") is None]
-    if not missing:
-        return
-    if live:
+    if live and missing:
         with ThreadPoolExecutor(max_workers=4) as pool:
-            durations = list(pool.map(get_duration, missing))
+            list(pool.map(fill_metadata, missing))
     else:
-        durations = [get_duration(item) for item in missing]
-    for item, duration in zip(missing, durations, strict=True):
-        item["duration_seconds"] = duration
+        for item in missing:
+            fill_metadata(item)
 
 
 def _ytdlp_flat_playlist(url: str, *, limit: int) -> tuple[str, str | None, list[dict[str, Any]]] | None:
@@ -517,6 +648,8 @@ def _inspect_bilibili_feed(
         fields = (entry["title"], entry["pub_date"], entry["duration_seconds"])
         item = bilibili_feed_item(entry["link"], *fields) or bilibili_feed_item(entry["guid"], *fields)
         if item:
+            if links := _episode_peer_urls(entry["shownotes"]):
+                item["peer_urls"] = links
             items.setdefault(item["source_id"], item)
     return {"kind": "bilibili_channel", "name": name, "target": target,
             "resolved_feed_url": target, "items": list(items.values()), **markers}
@@ -564,7 +697,9 @@ def inspect_podcast_feed(
             "name": parsed_show["show_title"],
             "target": feed_url,
             "resolved_feed_url": feed_url,
-            "items": parsed_show["episodes"][:limit],
+            "items": [
+                {**item, "episode_url": item["url"]} for item in parsed_show["episodes"][:limit]
+            ],
         }
 
     apple = parse_apple_podcast_url(feed_url)
@@ -609,7 +744,13 @@ def inspect_podcast_feed(
     feed_hash = sha256_bytes(feed_url.encode("utf-8"))[:8]
     items: list[dict[str, Any]] = []
     direct_links: set[str] = set()
-    for ep in episodes:
+    episode_urls = [
+        _episode_public_url(ep["link"]) or (_episode_public_url(ep["guid"]) if ep.get("explicit_guid") else None)
+        for ep in episodes
+    ] if not is_ir else [None] * len(episodes)
+    url_counts = Counter(url.rstrip("/") for url in episode_urls if url)
+    normalized_feed_url = (_episode_public_url(feed_url) or "").rstrip("/")
+    for ep, episode_url in zip(episodes, episode_urls, strict=True):
         if len(items) >= limit:
             break
         if is_ir and not (ep["audio_url"] or ep["transcript_urls"]):
@@ -629,6 +770,14 @@ def inspect_podcast_feed(
         }
         if is_ir:
             item.update(_ir_item_details(ep, show_title, ep["link"] or feed_url))
+        else:
+            if (
+                episode_url and episode_url.rstrip("/") != normalized_feed_url
+                and url_counts[episode_url.rstrip("/")] == 1
+            ):
+                item["episode_url"] = episode_url
+            if links := _episode_peer_urls(ep["shownotes"]):
+                item["peer_urls"] = links
         items.append(item)
     return {
         "kind": "ir_rss" if is_ir else "podcast_rss",
@@ -638,6 +787,46 @@ def inspect_podcast_feed(
         "items": items,
         "_explicit_guids": [ep["guid"] for ep in episodes if ep.get("explicit_guid")],
     }
+
+
+class _ArxivSearchAbstract(HTMLParser):
+    """Collect complete search spans, including text inside highlighted terms."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.abstracts: dict[str, tuple[str, str]] = {}
+        self._kind = ""
+        self._element_id = ""
+        self._span_depth = 0
+        self._parts: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag != "span":
+            return
+        if self._span_depth:
+            self._span_depth += 1
+            return
+        attributes = dict(attrs)
+        classes = (attributes.get("class") or "").split()
+        for kind in ("abstract-full", "abstract-short"):
+            if kind in classes:
+                self._kind = kind
+                self._element_id = attributes.get("id") or ""
+                self._parts = []
+                self._span_depth = 1
+                break
+
+    def handle_data(self, data: str) -> None:
+        if self._span_depth:
+            self._parts.append(data)
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag == "span" and self._span_depth:
+            self._span_depth -= 1
+            if self._span_depth == 0:
+                raw = " ".join("".join(self._parts).split())
+                abstract = raw.removesuffix("▽ More").removesuffix("△ Less").strip()
+                self.abstracts[self._kind] = abstract, self._element_id
 
 
 def _parse_arxiv_search_html(raw_html: str, *, categories: list[str] | None, limit: int) -> list[dict[str, Any]]:
@@ -654,19 +843,38 @@ def _parse_arxiv_search_html(raw_html: str, *, categories: list[str] | None, lim
             continue
         title_m = _ARXIV_TITLE_RE.search(block)
         title = _strip_tags(title_m.group(1)) if title_m else f"arXiv:{base_id}"
-        abs_m = _ARXIV_ABSTRACT_RE.search(block)
-        abstract_preview = _strip_tags(abs_m.group(1)).removesuffix("▽ More").strip() if abs_m else ""
+        abstracts = _ArxivSearchAbstract()
+        abstracts.feed(block)
+        full, full_element_id = abstracts.abstracts.get("abstract-full", ("", ""))
+        preview = full or abstracts.abstracts.get("abstract-short", ("", ""))[0]
+        full_id = full_element_id.removesuffix("-abstract-full")
+        if raw_id == base_id and re.fullmatch(re.escape(base_id) + r"v[0-9]+", full_id):
+            raw_id = full_id
+        authors_block = _ARXIV_AUTHORS_RE.search(block)
+        authors = (
+            [_strip_tags(name) for name in _ARXIV_AUTHOR_LINK_RE.findall(authors_block.group(1))]
+            if authors_block else []
+        )
         sub_m = _ARXIV_SUBMITTED_RE.search(block)
         submitted = _strip_tags(sub_m.group(1)) if sub_m else ""
+        try:
+            submitted = datetime.strptime(submitted, "%d %B, %Y").date().isoformat()
+        except ValueError:
+            pass
         items.append(
             {
                 "source_id": f"arxiv-{base_id.replace('/', '-')}",
                 "arxiv_id": base_id,
+                "resolved_id": raw_id,
                 "title": title,
                 "url": f"https://arxiv.org/abs/{base_id}",
                 "published": submitted,
+                "updated": "",
                 "categories": tags,
-                "abstract_preview": abstract_preview[:240],
+                "authors": authors,
+                "abstract_preview": preview[:240],
+                "abstract_complete": bool(full),
+                **({"abstract": full} if full else {}),
             }
         )
         if len(items) >= limit:
@@ -699,9 +907,39 @@ def inspect_research_topic(
             }
         )
     )
+    from .adapters.arxiv import fetch_arxiv_atom, parse_arxiv_atom_entries
+
+    query_terms = cleaned_query.replace('"', "").replace("\\", "").split()
+    if not query_terms:
+        raise WikiError(ErrorCode.INVALID_INPUT, "Research topic query must contain search terms.")
+    atom_url = "https://arxiv.org/api/query?" + urlencode({
+        "search_query": " AND ".join(f'all:"{term}"' for term in query_terms if term),
+        "sortBy": "submittedDate",
+        "sortOrder": "descending",
+        "max_results": 50,
+    })
+    discovery_url = atom_url
     try:
-        raw_html = http_get(search_url, 25).decode("utf-8", errors="replace")
-        items = _parse_arxiv_search_html(raw_html, categories=cats, limit=limit)
+        try:
+            raw_atom = fetcher(atom_url, 8) if fetcher else fetch_arxiv_atom(atom_url, 8, fetcher=default_http_get)
+            atom_items = parse_arxiv_atom_entries(raw_atom)
+        except (OSError, HTTPException, ValueError, ET.ParseError) as exc:
+            if isinstance(exc, HTTPError) and exc.code in {401, 403, 429}:
+                raise
+            discovery_url = search_url
+            raw_html = http_get(search_url, 25).decode("utf-8", errors="replace")
+            items = _parse_arxiv_search_html(raw_html, categories=cats, limit=limit)
+        else:
+            wanted = {category.casefold() for category in cats}
+            items = [
+                {
+                    **item,
+                    "abstract_preview": item["abstract"][:240],
+                    "abstract_complete": bool(item["abstract"]),
+                }
+                for item in atom_items
+                if not wanted or wanted.intersection(tag.casefold() for tag in item["categories"])
+            ][:limit]
     except Exception as exc:
         raise WikiError(
             ErrorCode.FETCH_FAILED,
@@ -716,7 +954,7 @@ def inspect_research_topic(
         "query": cleaned_query,
         "categories": cats,
         "target": f"topic:{cleaned_query}",
-        "resolved_feed_url": search_url,
+        "resolved_feed_url": discovery_url,
         "items": items,
     }
 
@@ -943,6 +1181,25 @@ def list_subscriptions(vault: Vault) -> list[dict[str, Any]]:
     return [normalize_subscription_policy(sub) for sub in _load_subscriptions_raw(vault)]
 
 
+def _show_group_suggestions(sub: dict[str, Any], subscriptions: list[dict[str, Any]]) -> list[dict[str, str]]:
+    kind = sub["kind"]
+    if kind not in _SHOW_GROUP_KINDS or not (name := _show_name(sub["name"])):
+        return []
+    peer_kinds = _VIDEO_KINDS if kind == "podcast_rss" else {"podcast_rss"}
+    group = sub.get("canonical_show_group")
+    return [
+        {
+            "sub_id": peer["sub_id"],
+            "name": peer["name"],
+            "canonical_show_group": group or peer.get("canonical_show_group") or peer["sub_id"],
+        }
+        for peer in subscriptions
+        if peer.get("kind") in peer_kinds
+        and not (group and group == peer.get("canonical_show_group"))
+        and _show_name(str(peer.get("name") or "")) == name
+    ]
+
+
 def add_subscription(
     vault: Vault,
     *,
@@ -960,6 +1217,7 @@ def add_subscription(
     backfill_limit: int | None = None,
     region: str | None = None,
     rss_fallback: str | None = None,
+    canonical_show_group: str | None = None,
 ) -> dict[str, Any]:
     """Subscribe to a YouTube channel/playlist, RSS/Atom feed, Apple show, or research topic."""
     if bool(url) == bool(query):
@@ -977,6 +1235,8 @@ def add_subscription(
 
     if link_topic:
         validate_topic_id(link_topic)
+    if canonical_show_group is not None:
+        _show_group(canonical_show_group, "research_topic" if query else None)
 
     apple = parse_apple_podcast_url(url) if url else None
     mid = parse_bilibili_space_url(url) if url else None
@@ -1055,6 +1315,7 @@ def add_subscription(
                 ("exclude_keywords", exclude_keywords),
                 ("backfill_limit", backfill_limit),
                 ("rss_fallback", rss_fallback),
+                ("canonical_show_group", canonical_show_group),
             ):
                 if value is not None:
                     existing[key] = value
@@ -1106,6 +1367,8 @@ def add_subscription(
                 sub_record["region"] = region or detected_region
             if rss_fallback is not None:
                 sub_record["rss_fallback"] = rss_fallback
+            if canonical_show_group is not None:
+                sub_record["canonical_show_group"] = canonical_show_group
             sub_record = normalize_subscription_policy(sub_record)
             subs.append(sub_record)
             _save_subscriptions_raw(vault, subs)
@@ -1118,10 +1381,12 @@ def add_subscription(
         if captured_id != item["source_id"]:
             entry["captured_source_id"] = captured_id
         recent_items.append(entry)
+    suggestions = _show_group_suggestions(sub_record, subs)
     return {
         "created": created,
         "subscription": sub_record,
         "recent_items": recent_items,
+        **({"show_group_suggestions": suggestions} if suggestions else {}),
         **_discovery_fields(info),
     }
 
@@ -1138,6 +1403,7 @@ def update_subscription_policy(
     backfill_limit: int | None = None,
     region: str | None = None,
     rss_fallback: str | None = None,
+    canonical_show_group: str | None = None,
 ) -> dict[str, Any]:
     """Update explicitly supplied subscription policy fields."""
     with vault.write_lock():
@@ -1163,6 +1429,8 @@ def update_subscription_policy(
             target["region"] = region
         if rss_fallback is not None:
             target["rss_fallback"] = rss_fallback
+        if canonical_show_group is not None:
+            target["canonical_show_group"] = canonical_show_group
         target.update(normalize_subscription_policy(target))
         _save_subscriptions_raw(vault, subs)
         return dict(target)
@@ -1283,6 +1551,7 @@ def check_subscriptions(
                     "topic_id": sub.get("topic_id"),
                     "ask_subscribe": False,
                     "ok": True,
+                    **({"canonical_show_group": sub["canonical_show_group"]} if sub.get("canonical_show_group") else {}),
                     "new_count": len(new_items),
                     "new_items": new_items,
                     "items": items_out,
