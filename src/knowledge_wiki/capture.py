@@ -7,6 +7,7 @@ import math
 import re
 import shutil
 import subprocess
+from contextlib import ExitStack
 from http.client import HTTPException
 from pathlib import Path
 from typing import Any, Callable
@@ -268,6 +269,14 @@ def _persist_capture_payload(vault: Vault, payload: CapturePayload, *, language:
                     context["earnings_context"] = {**stored_earnings, **earnings}
             details = {**payload.metadata, **meta_doc.get("details", {})}
             refreshed = {**meta_doc, **context, "details": details}
+            audio_attachments = {
+                item["relative_path"]: item for item in payload.attachments
+                if item.get("kind") == "audio" and item.get("relative_path")
+            }
+            if audio_attachments:
+                refreshed["attachments"] = [
+                    audio_attachments.pop(item.get("relative_path"), item) for item in meta_doc.get("attachments", [])
+                ] + list(audio_attachments.values())
             refreshed["privacy_scope"] = privacy_scope
             if refreshed != meta_doc:
                 atomic_write_json(metadata_path, refreshed)
@@ -390,50 +399,59 @@ def capture_url(
         subscription = find_apple_subscription(vault, url)
         if subscription and subscription.get("region") is not None:
             selection["apple_region"] = subscription["region"]
-    try:
-        payload = selected.capture(
-            url,
-            attachments_dir=vault.attachments_dir,
-            asr_adapter=asr_adapter,
-            language=language,
-            download_media=download_media,
-            episode_hint=episode_hint,
-            fetcher=fetcher,
-            **selection,
-        )
-    except WikiError as exc:
-        if exc.stage == "select_episode" and exc.repair_hints.get("container_kind"):
-            from .feeds import (
-                _source_capture_statuses,
-                find_matching_subscription,
+    managed_media = type(selected) in (RssPodcastAdapter, YoutubeAdapter)
+    with ExitStack() as media_leases:
+        if managed_media:
+            selection.update(progress_fn=progress_fn, media_leases=media_leases)
+        try:
+            payload = selected.capture(
+                url,
+                attachments_dir=vault.attachments_dir,
+                asr_adapter=asr_adapter,
+                language=language,
+                download_media=download_media,
+                episode_hint=episode_hint,
+                fetcher=fetcher,
+                **selection,
             )
+        except WikiError as exc:
+            if exc.stage == "select_episode" and exc.repair_hints.get("container_kind"):
+                from .feeds import (
+                    _source_capture_statuses,
+                    find_matching_subscription,
+                )
 
-            statuses = _source_capture_statuses(vault)
-            target_url = str(exc.repair_hints.get("target") or url)
-            feed_url = str(exc.repair_hints.get("resolved_feed_url") or "")
-            existing_sub = find_matching_subscription(vault, target=target_url, resolved_feed_url=feed_url)
-            enriched_eps = []
-            for idx, ep in enumerate(exc.repair_hints.get("recent_episodes") or [], start=1):
-                if isinstance(ep, dict):
-                    enriched_eps.append(episode_display_fields(ep, idx, statuses.get(ep.get("source_id"), "uncaptured")))
-            exc.repair_hints["recent_episodes"] = enriched_eps
-            exc.repair_hints["already_subscribed"] = existing_sub is not None
-            exc.repair_hints["subscription_id"] = existing_sub["sub_id"] if existing_sub else None
-            exc.repair_hints["ask_subscribe"] = existing_sub is None
-            exc.repair_hints["subscribe_command"] = f'folio --vault "{vault.root}" feed add "{target_url}"'
-        if is_bilibili and exc.stage == "asr":
-            partial = exc.partial_artifacts
-            duration = partial["duration_seconds"]
-            partial.update(
-                duration_display=format_duration_display(duration),
-                is_short_clip=is_short_clip_duration(duration),
-                **_language_context(vault, partial["source_language"]),
-            )
-        _record_partial_failure(vault, url, exc)
-        raise
+                statuses = _source_capture_statuses(vault)
+                target_url = str(exc.repair_hints.get("target") or url)
+                feed_url = str(exc.repair_hints.get("resolved_feed_url") or "")
+                existing_sub = find_matching_subscription(vault, target=target_url, resolved_feed_url=feed_url)
+                enriched_eps = []
+                for idx, ep in enumerate(exc.repair_hints.get("recent_episodes") or [], start=1):
+                    if isinstance(ep, dict):
+                        enriched_eps.append(episode_display_fields(ep, idx, statuses.get(ep.get("source_id"), "uncaptured")))
+                exc.repair_hints["recent_episodes"] = enriched_eps
+                exc.repair_hints["already_subscribed"] = existing_sub is not None
+                exc.repair_hints["subscription_id"] = existing_sub["sub_id"] if existing_sub else None
+                exc.repair_hints["ask_subscribe"] = existing_sub is None
+                exc.repair_hints["subscribe_command"] = f'folio --vault "{vault.root}" feed add "{target_url}"'
+            if is_bilibili and exc.stage == "asr":
+                partial = exc.partial_artifacts
+                duration = partial["duration_seconds"]
+                partial.update(
+                    duration_display=format_duration_display(duration),
+                    is_short_clip=is_short_clip_duration(duration),
+                    **_language_context(vault, partial["source_language"]),
+                )
+            _record_partial_failure(vault, url, exc)
+            raise
 
-    cover_url = payload.metadata.pop("_cover_url", None)
-    result = _persist_capture_payload(vault, payload, language=language, local_only=local_only)
+        cover_url = payload.metadata.pop("_cover_url", None)
+        result = _persist_capture_payload(vault, payload, language=language, local_only=local_only)
+        if managed_media and payload.transient_audio is not None:
+            try:
+                payload.transient_audio.unlink(missing_ok=True)
+            except OSError:
+                result["warnings"].append("Could not remove the temporary ASR audio from the attachment cache.")
     if cover_url and effective_source_privacy(vault, result) == "public":
         _capture_cover(vault, result["source_id"], result["version"], cover_url, fetcher)
     result["adapter"] = selected.name

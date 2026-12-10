@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import errno
 import ipaddress
+import os
 import socket
+import tempfile
+from contextlib import ExitStack
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Protocol
@@ -96,6 +99,63 @@ def safe_http_get(
         return resp.read()
 
 
+def safe_http_download(
+    url: str,
+    destination: Path,
+    *,
+    timeout: int = 60,
+    max_bytes: int = 1024**3,
+    headers: dict[str, str] | None = None,
+    progress_fn: Callable[[str], None] | None = None,
+) -> Path:
+    """Stream public media to disk, publishing only a complete download."""
+    request = Request(validate_http_url(url), headers=headers or {})
+    with build_safe_http_opener().open(request, timeout=timeout) as response:
+        if response.status == 206 or response.headers.get("Content-Range") is not None:
+            raise OSError("Unexpected partial audio download.")
+        declared = response.headers.get("Content-Length")
+        expected = int(declared) if declared is not None else None
+        if expected is not None and not 0 < expected <= max_bytes:
+            raise OSError(f"Invalid audio download size: {expected} bytes (limit {max_bytes}).")
+
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        temporary = None
+        try:
+            with tempfile.NamedTemporaryFile(dir=destination.parent, suffix=".tmp", delete=False) as output:
+                temporary = Path(output.name)
+                size = 0
+                next_update = 16 * 1024**2
+                while chunk := response.read1(64 * 1024):
+                    size += len(chunk)
+                    if size > max_bytes:
+                        raise OSError(f"Audio download exceeds {max_bytes} bytes.")
+                    output.write(chunk)
+                    if progress_fn is not None and size >= next_update:
+                        progress_fn(f"[download] {size // 1024**2} MiB received")
+                        next_update += 16 * 1024**2
+                if not size or (expected is not None and size != expected):
+                    raise OSError("Audio download ended before the full response was received.")
+            if progress_fn is not None:
+                progress_fn(f"[download] {size:,} bytes received")
+            os.replace(temporary, destination)
+        finally:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
+    return destination
+
+
+def lock_audio_cache(attachments_dir: Path, collection: str, source_id: str, leases: ExitStack) -> Path:
+    from ..scheduler import acquire_compute_lock
+
+    cache = attachments_dir / ".asr-cache"
+    lock = cache / ".locks" / f"{source_id}.lock"
+    root = attachments_dir.resolve() / cache.name
+    if lock.resolve() != root / ".locks" / lock.name or (cache / collection).resolve() != root / collection:
+        raise OSError("ASR audio cache or lock is redirected by a symlink.")
+    leases.enter_context(acquire_compute_lock(lock_path=lock))
+    return cache
+
+
 def is_network_restricted_error(exc: BaseException | None) -> bool:
     """Return True if an exception indicates DNS or outbound network is blocked (e.g. offline sandbox)."""
     visited: set[int] = set()
@@ -175,6 +235,7 @@ class CapturePayload:
     attachments: list[dict[str, Any]] = field(default_factory=list)
     metadata: dict[str, Any] = field(default_factory=dict)
     warnings: list[str] = field(default_factory=list)
+    transient_audio: Path | None = None
 
 
 class SourceAdapter(Protocol):

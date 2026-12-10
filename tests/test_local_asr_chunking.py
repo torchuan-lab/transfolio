@@ -25,7 +25,7 @@ from knowledge_wiki.errors import ErrorCode, WikiError
 from knowledge_wiki.hardware import HardwareProfile
 from knowledge_wiki.router import resolve_task_route
 from knowledge_wiki.scheduler import acquire_compute_lock
-from knowledge_wiki.vault import Vault, record_local_metric
+from knowledge_wiki.vault import Vault, record_local_metric, sha256_file
 
 
 class LocalASRChunkingTests(unittest.TestCase):
@@ -132,6 +132,68 @@ class LocalASRChunkingTests(unittest.TestCase):
         with patch("knowledge_wiki.asr.shutil.which", return_value=None):
             adapter.transcribe(audio, duration_seconds=40)
         self.assertEqual(len(calls), 1)
+
+    def test_chunk_checkpoint_resumes_only_unfinished_chunks(self):
+        audio = self.root / "episode.mp3"
+        audio.write_bytes(b"full recording")
+        adapter = OpenAIHttpASRAdapter(vault=self.vault)
+        uploads = []
+        progress = []
+        export_paths = []
+        fail = True
+
+        def export(args, **kwargs):
+            path = Path(args[-1])
+            self.assertEqual(list(path.parent.glob("*.wav")), [])
+            export_paths.append(path)
+            path.write_bytes(b"wav chunk")
+
+        def post(body, boundary):
+            name = export_paths[-1].name
+            uploads.append(name)
+            if fail and name == "chunk-0002.wav":
+                raise TimeoutError("test interruption")
+            return '{"language":"en","segments":[{"start":1,"end":44,"text":"Speech","speaker":"S1"}]}'
+
+        adapter._post_audio = post
+        with (patch("knowledge_wiki.asr.probe_audio_duration", return_value=225),
+              patch("knowledge_wiki.asr.detect_silence_points", return_value=[]),
+              patch("knowledge_wiki.asr.shutil.which", return_value="ffmpeg"),
+              patch("knowledge_wiki.asr.subprocess.run", side_effect=export)):
+            with self.assertRaises(WikiError) as caught:
+                adapter.transcribe(audio, progress_fn=progress.append)
+            self.assertEqual(caught.exception.stage, "asr")
+            self.assertTrue(all(not path.exists() for path in export_paths))
+            checkpoint = self.vault.state_dir / "asr-checkpoints" / f"{sha256_file(audio)}.json"
+            original_checkpoint = checkpoint.read_bytes()
+            self.assertEqual(len(json.loads(original_checkpoint)["completed"]), 2)
+
+            fail = False
+            uploads.clear()
+            doc = adapter.transcribe(audio, progress_fn=progress.append)
+            self.assertEqual(uploads, [f"chunk-{index:04d}.wav" for index in range(2, 5)])
+            self.assertIn("[ASR] Resuming with 2/5 chunks complete", progress)
+            self.assertFalse(checkpoint.exists())
+            self.assertEqual([seg.id for seg in doc.segments], list(range(1, 6)))
+            self.assertEqual([(seg.start, seg.end) for seg in doc.segments], [(1 + i * 45, 44 + i * 45) for i in range(5)])
+            self.assertTrue(all(seg.speaker == "S1" for seg in doc.segments))
+
+            audio.write_bytes(b"different recording with the same duration")
+            wrong_checkpoint = checkpoint.with_name(f"{sha256_file(audio)}.json")
+            wrong_checkpoint.write_bytes(original_checkpoint)
+            uploads.clear()
+            adapter.transcribe(audio)
+            self.assertEqual(len(uploads), 5)
+            self.assertFalse(wrong_checkpoint.exists())
+
+            audio.write_bytes(b"full recording")
+            corrupt = json.loads(original_checkpoint)
+            corrupt["completed"][1]["segments"][0]["end"] = 9999
+            checkpoint.write_text(json.dumps(corrupt))
+            uploads.clear()
+            adapter.transcribe(audio)
+            self.assertEqual(len(uploads), 5)
+            self.assertFalse(checkpoint.exists())
 
     def test_real_local_http_upload(self):
         class Handler(BaseHTTPRequestHandler):

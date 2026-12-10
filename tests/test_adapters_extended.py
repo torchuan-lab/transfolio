@@ -6,8 +6,12 @@ import json
 import os
 import tempfile
 import unittest
+from io import BytesIO
 from pathlib import Path
+from unittest.mock import Mock, patch
+from urllib.error import URLError
 
+from knowledge_wiki.adapters.base import safe_http_download
 from knowledge_wiki.adapters.pdf import extract_pdf_document
 from knowledge_wiki.adapters.rss_podcast import (
     _discover_rss_link,
@@ -23,7 +27,7 @@ from knowledge_wiki.adapters.youtube import (
 from knowledge_wiki.asr import TranscriptDocument, TranscriptSegment
 from knowledge_wiki.capture import capture_url, import_local_file
 from knowledge_wiki.errors import ErrorCode, WikiError
-from knowledge_wiki.vault import init_vault, load_vault
+from knowledge_wiki.vault import init_vault, load_vault, sha256_bytes
 
 
 def _build_minimal_pdf(text_lines: list[str]) -> bytes:
@@ -82,6 +86,18 @@ class _StubASR:
         )
 
 
+class _DownloadResponse(BytesIO):
+    def __init__(self, body: bytes, *, headers: dict[str, str], status: int = 200):
+        super().__init__(body)
+        self.headers = headers
+        self.status = status
+        self.read_sizes = []
+
+    def read1(self, size: int = -1) -> bytes:
+        self.read_sizes.append(size)
+        return super().read1(size)
+
+
 class TestExtendedAdapters(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
@@ -117,6 +133,125 @@ class TestExtendedAdapters(unittest.TestCase):
         _, episodes = _parse_rss_episodes(feed, base_url="https://pod.example/feed.xml")
         self.assertEqual(episodes[0]["transcript_urls"], [])
         self.assertEqual(episodes[0]["audio_url"], "")
+
+    def test_safe_audio_download_streams_and_publishes_only_complete_files(self) -> None:
+        path = self.root / "download" / "episode.mp3"
+        url = "https://8.8.8.8/episode.mp3"
+        data = b"audio" * 32_000
+        response = _DownloadResponse(data, headers={"Content-Length": str(len(data))})
+        opener = Mock()
+        opener.open.return_value = response
+        with patch("knowledge_wiki.adapters.base.build_safe_http_opener", return_value=opener):
+            self.assertEqual(safe_http_download(url, path, timeout=12), path)
+            self.assertEqual(path.read_bytes(), data)
+            self.assertEqual(response.read_sizes, [64 * 1024] * 4)
+            self.assertEqual(opener.open.call_args.kwargs["timeout"], 12)
+            for failed_response in (
+                _DownloadResponse(b"too much audio", headers={}),
+                _DownloadResponse(b"cut", headers={"Content-Length": "8"}),
+                _DownloadResponse(b"range", headers={"Content-Range": "bytes 0-4/80"}, status=206),
+            ):
+                opener.open.return_value = failed_response
+                with self.assertRaises(OSError):
+                    safe_http_download(url, path, max_bytes=8)
+                self.assertEqual(path.read_bytes(), data)
+                self.assertEqual(list(path.parent.iterdir()), [path])
+
+            def interrupt(_message):
+                raise KeyboardInterrupt
+
+            opener.open.return_value = _DownloadResponse(b"audio", headers={})
+            with self.assertRaises(KeyboardInterrupt):
+                safe_http_download(url, path, progress_fn=interrupt)
+            self.assertEqual(list(path.parent.iterdir()), [path])
+            self.assertEqual(path.read_bytes(), data)
+
+            opener.reset_mock()
+            for blocked in ("file:///etc/hosts", "http://127.0.0.1/episode.mp3"):
+                with self.subTest(blocked=blocked), self.assertRaises(URLError):
+                    safe_http_download(blocked, path)
+            opener.open.assert_not_called()
+
+    def test_podcast_audio_cache_survives_asr_and_persistence_failures(self) -> None:
+        url = "https://podcast.example.test/feed.xml"
+        feed = b'''<rss><channel><title>Podcast</title><item><title>Episode</title><guid>one</guid>
+          <enclosure url="https://media.example.test/audio.mp3" type="audio/mpeg"/>
+        </item></channel></rss>'''
+        data = b"downloaded podcast audio"
+
+        def download(_url, destination, **_options):
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            destination.write_bytes(data)
+            return destination
+
+        with (patch("knowledge_wiki.adapters.rss_podcast.default_http_get", return_value=feed),
+              patch("knowledge_wiki.adapters.rss_podcast.safe_http_download", side_effect=download) as download_mock):
+            adapter = _StubASR()
+            with (patch.object(adapter, "transcribe", side_effect=WikiError(ErrorCode.ASR_FAILED, "interrupted", stage="asr")),
+                  self.assertRaises(WikiError) as caught):
+                capture_url(self.vault, url, asr_adapter=adapter)
+            path = Path(caught.exception.partial_artifacts["audio_local_path"])
+            self.assertEqual(path.parent.parent, self.attach_dir.resolve() / ".asr-cache")
+            self.assertEqual(path.read_bytes(), data)
+
+            with (patch("knowledge_wiki.capture._persist_capture_payload", side_effect=OSError("disk full")),
+                  self.assertRaisesRegex(OSError, "disk full")):
+                capture_url(self.vault, url, asr_adapter=adapter)
+            self.assertEqual(path.read_bytes(), data)
+
+            result = capture_url(self.vault, url, asr_adapter=adapter)
+            self.assertFalse(path.exists())
+            download_mock.assert_called_once()
+            metadata_path = (self.vault_dir / result["evidence_path"]).with_name("metadata.json")
+            metadata = json.loads(metadata_path.read_text())
+            self.assertEqual(metadata["attachments"], [])
+            self.assertEqual(metadata["details"]["asr_input"], {
+                "kind": "audio", "retained": False, "sha256": sha256_bytes(data), "size_bytes": len(data),
+            })
+
+            retained = self.attach_dir / "podcasts" / path.name
+            self.assertTrue(capture_url(self.vault, url, asr_adapter=adapter, download_media=True)["reused"])
+            self.assertTrue(capture_url(self.vault, url, asr_adapter=adapter)["reused"])
+            self.assertEqual(retained.read_bytes(), data)
+            attachment, = json.loads(metadata_path.read_text())["attachments"]
+            self.assertEqual(attachment["relative_path"], f"podcasts/{path.name}")
+            self.assertEqual(download_mock.call_count, 2)
+
+    def test_youtube_audio_cache_reuses_failed_download_and_preserves_retained_audio(self) -> None:
+        url = "https://www.youtube.com/watch?v=noCap123456"
+        player = {"videoDetails": {"videoId": "noCap123456", "title": "Long video", "lengthSeconds": "3600"}}
+        data = b"downloaded YouTube audio"
+
+        def download(_url, video_id, directory):
+            path = directory / "youtube" / f"{video_id}.m4a"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+            return path
+
+        with (patch("knowledge_wiki.adapters.youtube._fetch_innertube_player", return_value=player),
+              patch("knowledge_wiki.adapters.youtube.default_http_get", return_value=b""),
+              patch("knowledge_wiki.adapters.youtube._ytdlp_py_extract_info", return_value=None),
+              patch("knowledge_wiki.adapters.youtube._ytdlp_py_download_audio", side_effect=download) as download_mock):
+            adapter = _StubASR()
+            with (patch.object(adapter, "transcribe", side_effect=WikiError(ErrorCode.ASR_FAILED, "interrupted", stage="asr")),
+                  self.assertRaises(WikiError) as caught):
+                capture_url(self.vault, url, asr_adapter=adapter)
+            path = Path(caught.exception.partial_artifacts["audio_local_path"])
+            self.assertEqual(path.read_bytes(), data)
+
+            result = capture_url(self.vault, url, asr_adapter=adapter)
+            download_mock.assert_called_once()
+            self.assertFalse(path.exists())
+            metadata_path = (self.vault_dir / result["evidence_path"]).with_name("metadata.json")
+            metadata = json.loads(metadata_path.read_text())
+            self.assertEqual(metadata["attachments"], [])
+            self.assertEqual(metadata["details"]["asr_input"]["sha256"], sha256_bytes(data))
+
+            retained = self.attach_dir / "youtube" / path.name
+            self.assertTrue(capture_url(self.vault, url, asr_adapter=adapter, download_media=True)["reused"])
+            self.assertTrue(capture_url(self.vault, url, asr_adapter=adapter)["reused"])
+            self.assertEqual(retained.read_bytes(), data)
+            self.assertEqual(download_mock.call_count, 2)
 
     def test_youtube_url_parsing_and_watch_page_json3_capture(self) -> None:
         self.assertEqual(extract_youtube_video_id("https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=42s"), "dQw4w9WgXcQ")

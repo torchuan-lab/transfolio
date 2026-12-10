@@ -7,9 +7,10 @@ import ipaddress
 import json
 import re
 import xml.etree.ElementTree as ET
+from contextlib import ExitStack
 from html.parser import HTMLParser
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 from urllib.parse import (
     SplitResult,
     parse_qs,
@@ -26,13 +27,16 @@ from ..asr import (
     parse_transcript_json,
     parse_vtt_or_srt,
     render_transcript_evidence_md,
+    transcribe_audio,
 )
 from ..errors import ErrorCode, WikiError
-from ..vault import sha256_bytes
+from ..vault import atomic_write_bytes, sha256_bytes, sha256_file
 from .base import (
     CapturePayload,
     HttpFetcher,
     enrich_network_repair_hints,
+    lock_audio_cache,
+    safe_http_download,
     safe_http_get,
     transcript_repair_hints,
 )
@@ -648,6 +652,8 @@ class RssPodcastAdapter:
         episode_guid: str | None = None,
         fetcher: HttpFetcher | None = None,
         apple_region: str | None = None,
+        progress_fn: Callable[[str], None] | None = None,
+        media_leases: ExitStack | None = None,
     ) -> CapturePayload:
         http_get = fetcher or default_http_get
         xyz_pid = parse_xiaoyuzhou_podcast_url(url)
@@ -685,6 +691,8 @@ class RssPodcastAdapter:
                     download_media=download_media,
                     episode_hint=None,
                     fetcher=fetcher,
+                    progress_fn=progress_fn,
+                    media_leases=media_leases,
                 )
                 payload.metadata["show_target"] = show["target"]
                 payload.metadata["show_title"] = show["name"]
@@ -755,6 +763,9 @@ class RssPodcastAdapter:
                 language=language,
                 download_media=download_media,
                 http_get=http_get,
+                fetcher=fetcher,
+                progress_fn=progress_fn,
+                media_leases=media_leases,
             )
 
         apple_info = parse_apple_podcast_url(url)
@@ -843,6 +854,9 @@ class RssPodcastAdapter:
             language=language,
             download_media=download_media,
             http_get=http_get,
+            fetcher=fetcher,
+            progress_fn=progress_fn,
+            media_leases=media_leases,
         )
 
     def _finalize_podcast_episode(
@@ -860,6 +874,9 @@ class RssPodcastAdapter:
         language: str,
         download_media: bool,
         http_get: HttpFetcher,
+        fetcher: HttpFetcher | None,
+        progress_fn: Callable[[str], None] | None,
+        media_leases: ExitStack | None,
     ) -> CapturePayload:
         warnings: list[str] = []
         repair = transcript_repair_hints(source_id)
@@ -870,38 +887,8 @@ class RssPodcastAdapter:
         }
         attachments: list[dict[str, Any]] = []
         audio_local_path: Path | None = None
-
-        if (download_media or asr_adapter is not None) and audio_url:
-            ext = Path(urlparse(audio_url).path).suffix or ".mp3"
-            if len(ext) > 6:
-                ext = ".mp3"
-            audio_local_path = attachments_dir / "podcasts" / f"{source_id}{ext}"
-            if not audio_local_path.is_file():
-                try:
-                    audio_bytes = http_get(audio_url, 120)
-                    audio_local_path.parent.mkdir(parents=True, exist_ok=True)
-                    audio_local_path.write_bytes(audio_bytes)
-                except Exception as exc:
-                    raise WikiError(
-                        ErrorCode.FETCH_FAILED,
-                        f"Failed to download podcast audio from {audio_url}: {exc}",
-                        stage="download_audio",
-                        partial_artifacts=partial,
-                        repair_hints=enrich_network_repair_hints(
-                            {**repair, "audio_url": audio_url},
-                            exc,
-                            target_url=url,
-                        ),
-                    ) from exc
-            attachments.append(
-                {
-                    "kind": "audio",
-                    "relative_path": f"podcasts/{audio_local_path.name}",
-                    "url": audio_url,
-                    "sha256": sha256_bytes(audio_local_path.read_bytes()),
-                    "size_bytes": audio_local_path.stat().st_size,
-                }
-            )
+        transient_audio: Path | None = None
+        audio_audit: dict[str, Any] = {}
 
         transcript: TranscriptDocument | None = None
         best_transcript = _pick_best_transcript(episode["transcript_urls"])
@@ -918,10 +905,57 @@ class RssPodcastAdapter:
             except Exception as exc:
                 warnings.append(f"Publisher transcript fetch failed ({exc}).")
 
-        if transcript is None and asr_adapter is not None and audio_local_path is not None:
+        needs_asr = not (transcript and transcript.segments) and asr_adapter is not None
+        if (download_media or needs_asr) and audio_url:
+            ext = Path(urlparse(audio_url).path).suffix or ".mp3"
+            if len(ext) > 6:
+                ext = ".mp3"
+            relative_path = Path("podcasts") / f"{source_id}{ext}"
+            audio_local_path = attachments_dir / relative_path
             try:
-                transcript = asr_adapter.transcribe(
-                    audio_local_path, language=language, duration_seconds=episode["duration_seconds"],
+                if media_leases is not None:
+                    cache = lock_audio_cache(attachments_dir, "podcasts", source_id, media_leases)
+                    cached = cache / relative_path
+                    if cached.is_symlink():
+                        raise OSError("ASR audio cache file is a symlink.")
+                    if not audio_local_path.is_file():
+                        if not download_media:
+                            audio_local_path = transient_audio = cached
+                        elif cached.is_file():
+                            audio_local_path.parent.mkdir(parents=True, exist_ok=True)
+                            cached.replace(audio_local_path)
+                if not audio_local_path.is_file():
+                    if fetcher is None:
+                        safe_http_download(
+                            audio_url, audio_local_path, progress_fn=progress_fn,
+                            headers={"User-Agent": "knowledge-wiki/0.1 (+local-research)"},
+                        )
+                    else:
+                        atomic_write_bytes(audio_local_path, fetcher(audio_url, 120))
+                audio_record = {
+                    "kind": "audio",
+                    "sha256": sha256_file(audio_local_path), "size_bytes": audio_local_path.stat().st_size,
+                }
+                if transient_audio is None:
+                    attachments.append({**audio_record, "url": audio_url, "relative_path": relative_path.as_posix()})
+                else:
+                    audio_audit["asr_input"] = {**audio_record, "retained": False}
+            except WikiError:
+                raise
+            except Exception as exc:
+                raise WikiError(
+                    ErrorCode.FETCH_FAILED,
+                    f"Failed to download podcast audio from {audio_url}: {exc}",
+                    stage="download_audio",
+                    partial_artifacts=partial,
+                    repair_hints=enrich_network_repair_hints({**repair, "audio_url": audio_url}, exc, target_url=url),
+                ) from exc
+
+        if needs_asr and asr_adapter is not None and audio_local_path is not None:
+            try:
+                transcript = transcribe_audio(
+                    asr_adapter, audio_local_path, language=language, duration_seconds=episode["duration_seconds"],
+                    progress_fn=progress_fn,
                 )
             except WikiError as exc:
                 exc.partial_artifacts.update(partial, audio_local_path=str(audio_local_path))
@@ -977,6 +1011,8 @@ class RssPodcastAdapter:
                 "asr_backend": transcript.backend,
                 "asr_model": transcript.model,
                 "_cover_url": episode.get("cover_url"),
+                **audio_audit,
             },
             warnings=warnings,
+            transient_audio=transient_audio,
         )

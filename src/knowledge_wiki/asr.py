@@ -3,14 +3,16 @@
 from __future__ import annotations
 
 import contextlib
+import inspect
 import json
+import math
 import os
 import re
 import shutil
 import subprocess
 import tempfile
 import time
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Protocol
 from urllib.error import HTTPError, URLError
@@ -365,6 +367,53 @@ class ASRAdapter(Protocol):
         """Transcribe local audio into canonical TranscriptDocument."""
 
 
+def transcribe_audio(
+    adapter: ASRAdapter, audio_path: Path, *, language: str, duration_seconds: float | None,
+    progress_fn: Callable[[str], None] | None,
+) -> TranscriptDocument:
+    options: dict[str, Any] = {"language": language, "duration_seconds": duration_seconds}
+    if progress_fn is not None:
+        try:
+            parameters = inspect.signature(adapter.transcribe).parameters
+        except (TypeError, ValueError):
+            parameters = {}
+        if any(
+            parameter.kind is inspect.Parameter.VAR_KEYWORD
+            or (name == "progress_fn" and parameter.kind in
+                (inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY))
+            for name, parameter in parameters.items()
+        ):
+            options["progress_fn"] = progress_fn
+    return adapter.transcribe(audio_path, **options)
+
+
+def _read_completed_asr_chunks(
+    checkpoint: Path, identity: str, chunks: list[tuple[float, float]],
+) -> list[tuple[str, list[TranscriptSegment]]]:
+    try:
+        payload = json.loads(checkpoint.read_text(encoding="utf-8"))
+        if payload["identity"] != identity:
+            return []
+        records = payload["completed"]
+        if not isinstance(records, list) or len(records) > len(chunks):
+            return []
+        completed = []
+        for record, (start, end) in zip(records, chunks, strict=False):
+            language, segments = record["language"], record["segments"]
+            if not isinstance(language, str) or not isinstance(segments, list):
+                return []
+            parsed = [TranscriptSegment(**segment) for segment in segments]
+            for segment in parsed:
+                if (not isinstance(segment.text, str) or not segment.text.strip()
+                        or not math.isfinite(segment.start) or not math.isfinite(segment.end)
+                        or not 0 <= segment.start <= segment.end <= end - start):
+                    return []
+            completed.append((language, parsed))
+        return completed
+    except (FileNotFoundError, KeyError, TypeError, ValueError, OverflowError):
+        return []
+
+
 DEFAULT_ASR_ENDPOINT = "http://127.0.0.1:8000/v1/audio/transcriptions"
 DEFAULT_QWEN_ASR_MODEL = "mlx-community/Qwen3-ASR-1.7B-8bit"
 DEFAULT_WHISPER_ASR_MODEL = "mlx-community/whisper-large-v3-turbo"
@@ -522,7 +571,79 @@ class OpenAIHttpASRAdapter:
             segments.append(TranscriptSegment(1, 0.0, min(end, effective) if effective else end, str(payload["text"]).strip()))
         return TranscriptDocument(self.name, self.model, str(payload.get("language") or language), segments, duration_seconds or payload.get("duration"))
 
-    def transcribe(self, audio_path: Path, *, language: str = "auto", duration_seconds: float | None = None) -> TranscriptDocument:
+    def _transcribe_chunks(
+        self, audio_path: Path, chunks: list[tuple[float, float]], *, language: str,
+        duration: float, progress_fn: Callable[[str], None] | None,
+    ) -> TranscriptDocument | None:
+        from .scheduler import acquire_compute_lock
+        from .vault import atomic_write_json, sha256_bytes, sha256_file
+
+        checkpoint = None
+        identity = ""
+        lease = contextlib.nullcontext()
+        if self.vault is not None:
+            digest = sha256_file(audio_path)
+            checkpoint = self.vault.checked_path(self.vault.state_dir / "asr-checkpoints" / f"{digest}.json")
+            identity = sha256_bytes(json.dumps([digest, self.name, self.model, self.endpoint, language, self.prompt, chunks]).encode())
+            lock_path = self.vault.checked_path(checkpoint.parent / ".locks" / f"{digest}.lock")
+            lease = acquire_compute_lock(lock_path=lock_path, timeout_seconds=self.compute_lock_timeout)
+
+        with lease, tempfile.TemporaryDirectory(prefix="folio-asr-chunk-") as temp_dir:
+            completed = _read_completed_asr_chunks(checkpoint, identity, chunks) if checkpoint is not None else []
+            if completed and progress_fn is not None:
+                progress_fn(f"[ASR] Resuming with {len(completed)}/{len(chunks)} chunks complete")
+            for index in range(len(completed), len(chunks)):
+                start, end = chunks[index]
+                if progress_fn is not None:
+                    progress_fn(f"[ASR] chunk {index + 1}/{len(chunks)} ({format_timestamp(start)}–{format_timestamp(end)})")
+                chunk_path = Path(temp_dir) / f"chunk-{index:04d}.wav"
+                try:
+                    subprocess.run(
+                        [
+                            "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+                            "-ss", f"{start:.3f}", "-i", str(audio_path),
+                            "-t", f"{end - start:.3f}", "-vn", "-ac", "1",
+                            "-ar", "16000", "-c:a", "pcm_s16le", str(chunk_path),
+                        ],
+                        capture_output=True, text=True, timeout=120, check=True,
+                    )
+                except (OSError, subprocess.SubprocessError) as exc:
+                    if not completed:
+                        return None
+                    raise WikiError(ErrorCode.ASR_FAILED, f"Failed to export ASR chunk {index + 1}/{len(chunks)}.", stage="asr") from exc
+                try:
+                    doc = self._transcribe_single_file(chunk_path, language=language, duration_seconds=end - start, prompt=self.prompt)
+                finally:
+                    chunk_path.unlink(missing_ok=True)
+                completed.append((doc.language, doc.segments))
+                if checkpoint is not None:
+                    atomic_write_json(checkpoint, {
+                        "audio_sha256": digest,
+                        "identity": identity,
+                        "completed": [
+                            {"language": chunk_language, "segments": [asdict(seg) for seg in segments]}
+                            for chunk_language, segments in completed
+                        ],
+                    })
+
+            merged: list[TranscriptSegment] = []
+            for (_, segments), (start, end) in zip(completed, chunks, strict=True):
+                for segment in segments:
+                    text = segment.text.strip()
+                    if text:
+                        merged.append(TranscriptSegment(
+                            len(merged) + 1, max(0.0, start + segment.start),
+                            min(end, duration, start + segment.end), text,
+                            segment.speaker, segment.confidence,
+                        ))
+            if checkpoint is not None:
+                checkpoint.unlink(missing_ok=True)
+            return TranscriptDocument(self.name, self.model, completed[-1][0], merged, duration)
+
+    def transcribe(
+        self, audio_path: Path, *, language: str = "auto", duration_seconds: float | None = None,
+        progress_fn: Callable[[str], None] | None = None,
+    ) -> TranscriptDocument:
         if not audio_path.is_file():
             raise WikiError(ErrorCode.ASR_FAILED, f"Audio file not found for ASR: {audio_path}", stage="asr", repair_hints={"audio_path": str(audio_path)})
         started = time.monotonic(); self._retries = 0
@@ -537,55 +658,16 @@ class OpenAIHttpASRAdapter:
         doc: TranscriptDocument | None = None
         try:
             with lock:
-                if should_chunk:
+                if should_chunk and effective is not None:
                     chunks = plan_pause_chunks(detect_silence_points(audio_path), effective)
                     if len(chunks) > 1:
-                        with tempfile.TemporaryDirectory(prefix="folio-asr-chunk-") as temp_dir:
-                            exported: list[tuple[Path, float, float]] = []
-                            export_ok = True
-                            try:
-                                for index, (start, end) in enumerate(chunks):
-                                    chunk_path = Path(temp_dir) / f"chunk-{index:04d}.wav"
-                                    subprocess.run(
-                                        [
-                                            "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
-                                            "-ss", f"{start:.3f}", "-i", str(audio_path),
-                                            "-t", f"{end - start:.3f}", "-vn", "-ac", "1",
-                                            "-ar", "16000", "-c:a", "pcm_s16le", str(chunk_path),
-                                        ],
-                                        capture_output=True, text=True, timeout=120, check=True,
-                                    )
-                                    exported.append((chunk_path, start, end))
-                            except (OSError, subprocess.SubprocessError):
-                                export_ok = False
-                            if export_ok:
-                                merged: list[TranscriptSegment] = []
-                                resolved_language = language
-                                for chunk_path, start, end in exported:
-                                    chunk_doc = self._transcribe_single_file(
-                                        chunk_path, language=language, duration_seconds=end - start, prompt=self.prompt,
-                                    )
-                                    resolved_language = chunk_doc.language
-                                    for segment in chunk_doc.segments:
-                                        text = segment.text.strip()
-                                        if text:
-                                            merged.append(
-                                                TranscriptSegment(
-                                                    len(merged) + 1,
-                                                    max(0.0, start + segment.start),
-                                                    min(end, effective, start + segment.end),
-                                                    text,
-                                                    segment.speaker,
-                                                    segment.confidence,
-                                                )
-                                            )
-                                count = len(chunks)
-                                doc = TranscriptDocument(self.name, self.model, resolved_language, merged, effective)
-                            else:
-                                doc = self._transcribe_single_file(audio_path, language=language, duration_seconds=effective, prompt=self.prompt)
-                    else:
-                        doc = self._transcribe_single_file(audio_path, language=language, duration_seconds=effective, prompt=self.prompt)
-                else:
+                        count = len(chunks)
+                        try:
+                            doc = self._transcribe_chunks(audio_path, chunks, language=language, duration=effective, progress_fn=progress_fn)
+                        except OSError as exc:
+                            raise WikiError(ErrorCode.ASR_FAILED, f"Failed to use local ASR chunk files: {exc}", stage="asr") from exc
+                if doc is None:
+                    count = 1
                     doc = self._transcribe_single_file(audio_path, language=language, duration_seconds=effective, prompt=self.prompt)
         finally:
             if self.vault is not None:

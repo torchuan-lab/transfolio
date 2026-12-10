@@ -8,8 +8,9 @@ import json
 import math
 import re
 import xml.etree.ElementTree as ET
+from contextlib import ExitStack
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 from urllib.parse import parse_qs, urlencode, urlparse, urlunparse
 from urllib.request import Request
 
@@ -20,14 +21,16 @@ from ..asr import (
     parse_json3,
     parse_vtt_or_srt,
     render_transcript_evidence_md,
+    transcribe_audio,
 )
 from ..errors import ErrorCode, WikiError
-from ..vault import sha256_bytes
+from ..vault import sha256_file
 from .base import (
     CapturePayload,
     HttpFetcher,
     build_safe_http_opener,
     enrich_network_repair_hints,
+    lock_audio_cache,
     safe_http_get,
     transcript_repair_hints,
 )
@@ -322,6 +325,14 @@ def _ytdlp_py_extract_info(canonical_url: str) -> dict[str, Any] | None:
         return None
 
 
+def _existing_youtube_audio(attachments_dir: Path, video_id: str) -> Path | None:
+    for path in sorted((attachments_dir / "youtube").glob(f"{video_id}.*")):
+        if (path.suffix not in {".part", ".ytdl", ".tmp"} and path.stem == video_id
+                and path.is_file() and path.stat().st_size > 0):
+            return path
+    return None
+
+
 def _ytdlp_py_download_audio(canonical_url: str, video_id: str, attachments_dir: Path) -> Path:
     """Download best audio via project-managed `yt_dlp` Python library (no host CLI)."""
     try:
@@ -333,9 +344,8 @@ def _ytdlp_py_download_audio(canonical_url: str, video_id: str, attachments_dir:
 
     out_dir = attachments_dir / "youtube"
     out_dir.mkdir(parents=True, exist_ok=True)
-    for existing in sorted(out_dir.glob(f"{video_id}.*")):
-        if existing.is_file() and existing.stat().st_size > 0 and not existing.name.endswith(".part"):
-            return existing
+    if existing := _existing_youtube_audio(attachments_dir, video_id):
+        return existing
 
     last_err: Exception | None = None
     for clients in (["android", "ios", "web"], ["tv", "web"]):
@@ -343,6 +353,7 @@ def _ytdlp_py_download_audio(canonical_url: str, video_id: str, attachments_dir:
             "quiet": True,
             "no_warnings": True,
             "noplaylist": True,
+            "socket_timeout": 60,
             "format": "bestaudio/best",
             "outtmpl": str(out_dir / f"{video_id}.%(ext)s"),
             "extractor_args": {"youtube": {"player_client": clients}},
@@ -350,11 +361,8 @@ def _ytdlp_py_download_audio(canonical_url: str, video_id: str, attachments_dir:
         try:
             with yt_dlp.YoutubeDL(opts) as ydl:
                 ydl.download([canonical_url])
-            matches = [
-                p for p in sorted(out_dir.glob(f"{video_id}.*")) if not p.name.endswith(".part") and p.stat().st_size > 0
-            ]
-            if matches:
-                return matches[0]
+            if existing := _existing_youtube_audio(attachments_dir, video_id):
+                return existing
         except Exception as exc:
             last_err = exc
     raise RuntimeError(f"yt_dlp audio download failed: {last_err}")
@@ -488,6 +496,8 @@ class YoutubeAdapter:
         download_media: bool = False,
         episode_hint: str | None = None,
         fetcher: HttpFetcher | None = None,
+        progress_fn: Callable[[str], None] | None = None,
+        media_leases: ExitStack | None = None,
     ) -> CapturePayload:
         from ..feeds import (
             inspect_youtube_channel,
@@ -525,6 +535,8 @@ class YoutubeAdapter:
                     download_media=download_media,
                     episode_hint=None,
                     fetcher=fetcher,
+                    progress_fn=progress_fn,
+                    media_leases=media_leases,
                 )
                 payload.metadata["channel_target"] = ch["target"]
                 payload.metadata["channel_feed_url"] = ch["resolved_feed_url"]
@@ -686,20 +698,41 @@ class YoutubeAdapter:
         # Optional audio download & local ASR fallback (via project-managed `yt_dlp` Python library).
         attachments: list[dict[str, Any]] = []
         audio_local_path: Path | None = None
-        if (download_media or (transcript is None and asr_adapter is not None)) and fetcher is None:
+        transient_audio: Path | None = None
+        audio_audit: dict[str, Any] = {}
+        needs_asr = not (transcript and transcript.segments) and asr_adapter is not None
+        if (download_media or needs_asr) and fetcher is None:
             try:
-                audio_local_path = _ytdlp_py_download_audio(canonical_url, video_id, attachments_dir)
-                attachments.append(
-                    {
-                        "kind": "audio",
-                        "relative_path": f"youtube/{audio_local_path.name}",
-                        "url": canonical_url,
-                        "sha256": sha256_bytes(audio_local_path.read_bytes()),
-                        "size_bytes": audio_local_path.stat().st_size,
-                    }
-                )
+                target_dir = attachments_dir
+                if media_leases is not None:
+                    cache = lock_audio_cache(attachments_dir, "youtube", source_id, media_leases)
+                    audio_local_path = _existing_youtube_audio(attachments_dir, video_id)
+                    if audio_local_path is None:
+                        cached = _existing_youtube_audio(cache, video_id)
+                        if cached is not None and cached.is_symlink():
+                            raise OSError("ASR audio cache file is a symlink.")
+                        if not download_media:
+                            target_dir = cache
+                            audio_local_path = cached
+                        elif cached is not None:
+                            audio_local_path = attachments_dir / "youtube" / cached.name
+                            audio_local_path.parent.mkdir(parents=True, exist_ok=True)
+                            cached.replace(audio_local_path)
+                if audio_local_path is None:
+                    audio_local_path = _ytdlp_py_download_audio(canonical_url, video_id, target_dir)
+                audio_record = {
+                    "kind": "audio",
+                    "sha256": sha256_file(audio_local_path), "size_bytes": audio_local_path.stat().st_size,
+                }
+                if target_dir != attachments_dir and audio_local_path.parent == target_dir / "youtube":
+                    transient_audio = audio_local_path
+                    audio_audit["asr_input"] = {**audio_record, "retained": False}
+                else:
+                    attachments.append({**audio_record, "url": canonical_url, "relative_path": f"youtube/{audio_local_path.name}"})
+            except WikiError:
+                raise
             except Exception as exc:
-                if transcript is None and asr_adapter is not None:
+                if needs_asr:
                     raise WikiError(
                         ErrorCode.FETCH_FAILED,
                         f"Failed to download YouTube audio for ASR: {exc}",
@@ -709,9 +742,12 @@ class YoutubeAdapter:
                     ) from exc
                 warnings.append(f"Audio download skipped: {exc}")
 
-        if transcript is None and asr_adapter is not None and audio_local_path is not None:
+        if needs_asr and asr_adapter is not None and audio_local_path is not None:
             try:
-                transcript = asr_adapter.transcribe(audio_local_path, language=language, duration_seconds=duration_seconds)
+                transcript = transcribe_audio(
+                    asr_adapter, audio_local_path, language=language, duration_seconds=duration_seconds,
+                    progress_fn=progress_fn,
+                )
             except WikiError as exc:
                 exc.partial_artifacts.update(partial, audio_local_path=str(audio_local_path))
                 exc.repair_hints = {**failure_hints, **exc.repair_hints}
@@ -764,6 +800,8 @@ class YoutubeAdapter:
                 "description": description,
                 "chapters": chapters,
                 "_cover_url": cover_url,
+                **audio_audit,
             },
             warnings=warnings,
+            transient_audio=transient_audio,
         )
