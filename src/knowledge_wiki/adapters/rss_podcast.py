@@ -3,13 +3,21 @@
 from __future__ import annotations
 
 import html
+import ipaddress
 import json
 import re
 import xml.etree.ElementTree as ET
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs, urljoin, urlparse, urlsplit
+from urllib.parse import (
+    SplitResult,
+    parse_qs,
+    urlencode,
+    urljoin,
+    urlparse,
+    urlsplit,
+)
 
 from ..asr import (
     ASRAdapter,
@@ -29,7 +37,10 @@ from .base import (
     transcript_repair_hints,
 )
 
-_APPLE_PODCAST_RE = re.compile(r"podcasts\.apple\.com/.+/id(?P<show_id>\d+)", re.IGNORECASE)
+_APPLE_PODCAST_PATH = re.compile(
+    r"/(?:(?P<storefront>[a-z]{2})/)?podcast/(?:[^/]+/)?id(?P<show_id>[0-9]+)/?",
+    re.IGNORECASE | re.ASCII,
+)
 _XIAOYUZHOU_RE = re.compile(r"xiaoyuzhoufm\.com/episode/(?P<eid>[a-zA-Z0-9]+)", re.IGNORECASE)
 _XIAOYUZHOU_PODCAST_RE = re.compile(r"xiaoyuzhoufm\.com/podcast/(?P<pid>[a-zA-Z0-9]+)", re.IGNORECASE)
 _RSS_HINT_RE = re.compile(
@@ -197,16 +208,158 @@ def default_http_get(url: str, timeout: int = 30) -> bytes:
     return safe_http_get(url, timeout, headers={"User-Agent": "knowledge-wiki/0.1 (+local-research)"})
 
 
+def _apple_podcast_link(url: str) -> tuple[re.Match[str], SplitResult] | None:
+    try:
+        parsed = urlsplit(url.strip())
+        if (
+            parsed.scheme not in {"http", "https"}
+            or parsed.hostname != "podcasts.apple.com"
+            or parsed.username is not None
+            or parsed.port not in (None, 443 if parsed.scheme == "https" else 80)
+        ):
+            return None
+    except ValueError:
+        return None
+    match = _APPLE_PODCAST_PATH.fullmatch(parsed.path)
+    return (match, parsed) if match else None
+
 
 def parse_apple_podcast_url(url: str) -> tuple[str, str | None] | None:
     """Return (show_id, episode_track_id) for an Apple Podcasts URL."""
-    match = _APPLE_PODCAST_RE.search(url)
-    if not match:
+    link = _apple_podcast_link(url)
+    if link is None:
         return None
-    parsed = urlparse(url)
-    query = parse_qs(parsed.query)
-    episode_id = query.get("i", [None])[0]
+    match, parsed = link
+    episode_ids = parse_qs(parsed.query, keep_blank_values=True).get("i")
+    episode_id = episode_ids[0] if episode_ids else None
+    if episode_ids and (
+        len(set(episode_ids)) != 1 or re.fullmatch(r"[0-9]+", episode_ids[0]) is None
+    ):
+        return None
     return match.group("show_id"), episode_id
+
+
+def parse_apple_storefront(url: str) -> str | None:
+    """Return the country code encoded in an Apple Podcasts URL."""
+    link = _apple_podcast_link(url)
+    if link and (country := link[0].group("storefront")):
+        return country.lower()
+    return None
+
+
+def _apple_feed_url(value: object) -> str | None:
+    if not isinstance(value, str):
+        return None
+    url = value.strip()
+    if any(char.isspace() or ord(char) < 32 for char in url):
+        return None
+    try:
+        parsed = urlsplit(url)
+        host = (parsed.hostname or "").rstrip(".")
+        if (
+            parsed.scheme not in {"http", "https"}
+            or not host
+            or parsed.username is not None
+            or host == "localhost"
+            or host.endswith(".localhost")
+            or parsed.port == 0
+        ):
+            return None
+        try:
+            address = ipaddress.ip_address(host)
+        except ValueError:
+            return url
+        return url if address.is_global and not address.is_multicast else None
+    except ValueError:
+        return None
+
+
+def lookup_apple_podcast(
+    url: str,
+    *,
+    fetcher: HttpFetcher,
+    region: str | None = None,
+    episodes: bool = False,
+) -> dict[str, Any]:
+    """Resolve a public Apple Podcasts feed without changing episode identity."""
+    apple = parse_apple_podcast_url(url)
+    if apple is None:
+        raise WikiError(ErrorCode.INVALID_INPUT, "Not a valid Apple Podcasts URL.", stage="apple_lookup")
+    show_id, episode_id = apple
+    if region is not None:
+        if not isinstance(region, str) or re.fullmatch(r"[A-Za-z]{2}", region.strip()) is None:
+            raise WikiError(ErrorCode.INVALID_INPUT, "Apple Podcasts region must be a two-letter country code.")
+        region = region.strip().lower()
+    regions = dict.fromkeys(filter(None, (parse_apple_storefront(url), region, "us")))
+    entity, limit = ("podcastEpisode", 200) if episodes else ("podcast", 1)
+    found_feed = False
+    for country in regions:
+        query = urlencode({"id": show_id, "entity": entity, "limit": limit, "country": country})
+        lookup_url = f"https://itunes.apple.com/lookup?{query}"
+        try:
+            payload = json.loads(fetcher(lookup_url, 25))
+            results = payload.get("results") if isinstance(payload, dict) else None
+            if not isinstance(results, list) or any(not isinstance(item, dict) for item in results):
+                raise ValueError("Apple Podcasts lookup returned malformed results.")
+        except Exception as exc:
+            raise WikiError(
+                ErrorCode.FETCH_FAILED,
+                f"Failed to resolve Apple Podcasts show id={show_id}: {exc}",
+                stage="apple_lookup",
+                repair_hints=enrich_network_repair_hints({"lookup_url": lookup_url}, exc, target_url=url),
+            ) from exc
+
+        for show in results:
+            if show.get("wrapperType") == "podcastEpisode" or show.get("kind") == "podcast-episode":
+                continue
+            identities = [
+                str(show[key]) for key in ("collectionId", "trackId")
+                if show.get(key) is not None
+            ]
+            if identities and show_id not in identities:
+                continue
+            feed_url = _apple_feed_url(show.get("feedUrl"))
+            if feed_url is None:
+                continue
+            found_feed = True
+            episode = None
+            if episodes and episode_id:
+                episode = next(
+                    (
+                        item for item in results
+                        if str(item.get("trackId")) == episode_id
+                        and str(item.get("collectionId", show_id)) == show_id
+                        and any(
+                            isinstance(item.get(key), str) and item[key].strip()
+                            for key in ("episodeGuid", "trackName")
+                        )
+                    ),
+                    None,
+                )
+                if episode is None:
+                    break
+            return {
+                "show_id": show_id,
+                "episode_id": episode_id,
+                "resolved_feed_url": feed_url,
+                "region": country,
+                "results": results,
+                "show": show,
+                "episode": episode,
+            }
+    if found_feed and episodes and episode_id:
+        raise WikiError(
+            ErrorCode.FETCH_FAILED,
+            f"Apple Podcasts lookup did not return the requested episode id={episode_id}.",
+            stage="apple_lookup",
+            repair_hints={"action": "Use the publisher RSS feed and select the exact episode."},
+        )
+    raise WikiError(
+        ErrorCode.FETCH_FAILED,
+        f"Apple Podcasts show id={show_id} does not expose a public RSS feedUrl.",
+        stage="apple_lookup",
+        repair_hints={"action": "Provide the public RSS feed URL or import transcript via `folio import`."},
+    )
 
 
 def _strip_html(raw: str) -> str:
@@ -343,6 +496,7 @@ def _parse_rss_episodes(
             {
                 "title": title,
                 "guid": guid or (link_reference if link else "") or audio_reference or pdf_url or title,
+                "explicit_guid": bool(guid),
                 "link": link or pdf_url,
                 "pub_date": pub_date,
                 "description": description,
@@ -386,10 +540,16 @@ def _select_episode(
             stage="parse_feed",
         )
     if apple_title:
-        norm = apple_title.lower().strip()
-        for ep in episodes:
-            if ep["title"].lower().strip() == norm:
-                return ep
+        norm = apple_title.casefold().strip()
+        matching = [ep for ep in episodes if ep["title"].casefold().strip() == norm]
+        if len(matching) == 1 and (not apple_guid or not matching[0]["explicit_guid"]):
+            return matching[0]
+    if apple_guid or apple_title:
+        raise WikiError(
+            ErrorCode.FETCH_FAILED,
+            "The requested Apple Podcasts episode could not be matched uniquely in the RSS feed.",
+            stage="select_episode",
+        )
     if episode_hint:
         hint = episode_hint.strip()
         for ep in episodes:
@@ -487,6 +647,7 @@ class RssPodcastAdapter:
         episode_hint: str | None = None,
         episode_guid: str | None = None,
         fetcher: HttpFetcher | None = None,
+        apple_region: str | None = None,
     ) -> CapturePayload:
         http_get = fetcher or default_http_get
         xyz_pid = parse_xiaoyuzhou_podcast_url(url)
@@ -597,6 +758,8 @@ class RssPodcastAdapter:
             )
 
         apple_info = parse_apple_podcast_url(url)
+        if apple_info is None and _apple_podcast_link(url) is not None:
+            raise WikiError(ErrorCode.INVALID_INPUT, "Invalid Apple Podcasts episode ID.", stage="route")
         feed_url = url
         apple_guid: str | None = None
         apple_title: str | None = None
@@ -607,43 +770,17 @@ class RssPodcastAdapter:
         apple_episode_id: str | None = None
 
         if apple_info is not None:
-            apple_show_id, apple_episode_id = apple_info
-            lookup_url = f"https://itunes.apple.com/lookup?id={apple_show_id}&entity=podcastEpisode&limit=200"
-            try:
-                lookup_raw = http_get(lookup_url, 25)
-                lookup_data = json.loads(lookup_raw.decode("utf-8", errors="replace"))
-            except Exception as exc:
-                raise WikiError(
-                    ErrorCode.FETCH_FAILED,
-                    f"Failed to resolve Apple Podcasts show id={apple_show_id}: {exc}",
-                    stage="apple_lookup",
-                    repair_hints=enrich_network_repair_hints({"lookup_url": lookup_url}, exc, target_url=url),
-                ) from exc
-
-            results = lookup_data.get("results") or []
-            if not results:
-                raise WikiError(
-                    ErrorCode.FETCH_FAILED,
-                    f"Apple Podcasts lookup returned no show for id={apple_show_id}.",
-                    stage="apple_lookup",
-                )
-            feed_url = str(results[0].get("feedUrl") or "")
-            apple_show_cover = results[0].get("artworkUrl600") or results[0].get("artworkUrl100")
-            if apple_episode_id:
-                for item in results[1:]:
-                    if str(item.get("trackId")) == apple_episode_id:
-                        apple_guid = item.get("episodeGuid")
-                        apple_title = item.get("trackName")
-                        apple_episode_audio = item.get("episodeUrl")
-                        apple_episode_cover = item.get("artworkUrl600") or item.get("artworkUrl160") or item.get("artworkUrl100")
-                        break
-            if not feed_url:
-                raise WikiError(
-                    ErrorCode.FETCH_FAILED,
-                    f"Apple Podcasts show id={apple_show_id} does not expose a public RSS feedUrl.",
-                    stage="apple_lookup",
-                    repair_hints={"action": "Provide the public RSS feed URL or import transcript via `folio import`."},
-                )
+            lookup = lookup_apple_podcast(url, fetcher=http_get, region=apple_region, episodes=True)
+            apple_show_id, apple_episode_id = lookup["show_id"], lookup["episode_id"]
+            feed_url = lookup["resolved_feed_url"]
+            show = lookup["show"]
+            apple_show_cover = show.get("artworkUrl600") or show.get("artworkUrl100")
+            if item := lookup["episode"]:
+                guid, title = item.get("episodeGuid"), item.get("trackName")
+                apple_guid = guid.strip() if isinstance(guid, str) else None
+                apple_title = title.strip() if isinstance(title, str) else None
+                apple_episode_audio = _apple_feed_url(item.get("episodeUrl"))
+                apple_episode_cover = item.get("artworkUrl600") or item.get("artworkUrl160") or item.get("artworkUrl100")
 
         try:
             feed_bytes = http_get(feed_url, 30)
@@ -672,11 +809,13 @@ class RssPodcastAdapter:
 
         episode = _select_episode(
             episodes,
-            episode_hint=episode_hint,
-            episode_guid=episode_guid,
+            episode_hint=None if apple_episode_id else episode_hint,
+            episode_guid=None if apple_episode_id else episode_guid,
             apple_guid=apple_guid,
             apple_title=apple_title,
         )
+        if apple_episode_id and episode_guid is not None and episode["guid"] != episode_guid:
+            raise WikiError(ErrorCode.INVALID_INPUT, "Apple Podcasts episode and RSS GUID do not match.", stage="select_episode")
         episode["cover_url"] = (
             episode.get("episode_cover") or apple_episode_cover or episode.get("show_cover") or apple_show_cover
         )

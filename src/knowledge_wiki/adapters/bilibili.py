@@ -7,7 +7,10 @@ import json
 import math
 import re
 import shlex
+import zlib
 from datetime import UTC, datetime
+from http.client import HTTPException
+from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
@@ -37,8 +40,11 @@ _API = "https://api.bilibili.com"
 _WATCH_HOSTS = {"bilibili.com", "www.bilibili.com", "m.bilibili.com"}
 _PUBLIC_DOMAINS = ("bilibili.com", "b23.tv", "bilivideo.com", "bilivideo.cn", "hdslb.com", "biliapi.net", "acgvideo.com")
 _VIDEO_PATH = re.compile(r"/video/(BV[a-zA-Z0-9]{10}|av[0-9]+)/?")
+_SPACE_PATH = re.compile(r"/([1-9][0-9]{0,19})(?:/(?:upload/)?video)?/?")
 _SHORT_PATH = re.compile(r"/[a-zA-Z0-9_-]+/?")
 _TIMEOUT = 20
+_CHANNEL_PAGE_SIZE = 30
+_CHANNEL_MAX_BYTES = 2 * 1024 * 1024
 _FAILURE_MESSAGES = {
     "subtitle_unavailable": "Bilibili reported no public subtitle tracks.",
     "subtitle_login_required": "Bilibili requires sign-in for subtitles.",
@@ -75,10 +81,20 @@ def _open_public(url: str, timeout: int, *, referer: str = "https://www.bilibili
     return build_opener(_PublicRedirect()).open(request, timeout=timeout)
 
 
-def _fetch(url: str, timeout: int, *, referer: str = "https://www.bilibili.com/") -> bytes:
+def _fetch(
+    url: str, timeout: int, *, referer: str = "https://www.bilibili.com/",
+    max_bytes: int | None = None,
+) -> bytes:
     with _open_public(url, timeout, referer=referer) as response:
-        raw = response.read()
-    return gzip.decompress(raw) if raw.startswith(b"\x1f\x8b") else raw
+        raw = response.read() if max_bytes is None else response.read(max_bytes + 1)
+    if max_bytes is None:
+        return gzip.decompress(raw) if raw.startswith(b"\x1f\x8b") else raw
+    if len(raw) <= max_bytes and raw.startswith(b"\x1f\x8b"):
+        with gzip.GzipFile(fileobj=BytesIO(raw)) as stream:
+            raw = stream.read(max_bytes + 1)
+    if len(raw) > max_bytes:
+        raise ValueError("Bilibili channel response exceeds the discovery size limit.")
+    return raw
 
 
 def _resolve_short_url(url: str) -> str:
@@ -95,6 +111,36 @@ def _url_parts(url: str) -> SplitResult | None:
     except ValueError:
         pass
     return None
+
+
+def parse_bilibili_space_url(url: str) -> str | None:
+    """Return the member ID for a public Bilibili space URL."""
+    parsed = _url_parts(url)
+    if parsed is not None and parsed.hostname == "space.bilibili.com":
+        if match := _SPACE_PATH.fullmatch(parsed.path):
+            return match.group(1)
+    return None
+
+
+def bilibili_feed_item(
+    video: Any, title: str, published: str, duration: float | None
+) -> dict[str, Any] | None:
+    """Normalize an uploaded video to the direct capture ID and URL."""
+    if not isinstance(video, str):
+        return None
+    if not re.fullmatch(r"BV[a-zA-Z0-9]{10}", video):
+        parsed = _url_parts(video)
+        match = _VIDEO_PATH.fullmatch(parsed.path) if parsed and parsed.hostname in _WATCH_HOSTS else None
+        if not match or not match.group(1).startswith("BV"):
+            return None
+        video = match.group(1)
+    return {
+        "source_id": _source_id(video, 1),
+        "url": _watch_url(video, 1),
+        "title": title.strip() or video,
+        "published": published,
+        "duration_seconds": _number(duration) or None,
+    }
 
 
 def _part_number(parsed: SplitResult) -> int | None:
@@ -133,6 +179,78 @@ def _api_data(get: HttpFetcher, path: str, **params: Any) -> dict[str, Any]:
     if response.get("code") != 0:
         raise _ResponseError(response.get("code") if isinstance(response.get("code"), int) else -1)
     return _object(response.get("data"))
+
+
+def inspect_bilibili_channel(
+    url: str, *, limit: int, fetcher: HttpFetcher | None = None
+) -> dict[str, Any]:
+    """Read the uploads collection when it is embedded in the public space page."""
+    mid = parse_bilibili_space_url(url)
+    if mid is None:
+        raise WikiError(ErrorCode.INVALID_INPUT, "Provide a Bilibili space URL.", stage="route")
+    target = f"https://space.bilibili.com/{mid}"
+    if fetcher is None:
+        def get(request_url: str, timeout: int) -> bytes:
+            return _fetch(request_url, timeout, referer=target, max_bytes=_CHANNEL_MAX_BYTES)
+    else:
+        get = fetcher
+    try:
+        raw = get(f"{target}/upload/video", _TIMEOUT)
+        if len(raw) > _CHANNEL_MAX_BYTES:
+            raise ValueError("Bilibili channel response exceeds the discovery size limit.")
+        page = raw.decode("utf-8", errors="replace")
+        state = re.search(r"(?:window\s*\.\s*)?__INITIAL_STATE__\s*=\s*", page)
+        if state:
+            payload = _object(json.JSONDecoder().raw_decode(page, state.end())[0])
+        elif page.lstrip().startswith("{"):
+            payload = _object(json.loads(page))
+        else:
+            payload = {}
+        if payload.get("code") == -352:
+            raise _ResponseError(-352)
+        data = _object(payload.get("data")) or payload
+        videos = _object(data.get("list")).get("vlist") if state else None
+        if not isinstance(videos, list):
+            raise ValueError("Bilibili did not embed a public uploads list.")
+    except (OSError, ValueError, EOFError, HTTPException, RecursionError, zlib.error) as exc:
+        blocked = (
+            isinstance(exc, _ResponseError) and exc.code == -352
+            or isinstance(exc, HTTPError) and exc.code == 412
+        )
+        hints = enrich_network_repair_hints(
+            {"failure_category": "blocked_access" if blocked else "channel_discovery_failed",
+             "action": "Configure a public RSS fallback with folio feed add --rss-fallback."},
+            exc, target_url=target,
+        )
+        if isinstance(exc, HTTPError) and exc.code == 412:
+            hints["http_status"] = 412
+        elif isinstance(exc, _ResponseError) and exc.code == -352:
+            hints["platform_code"] = -352
+        raise WikiError(
+            ErrorCode.FETCH_FAILED, "Could not discover public Bilibili uploads.",
+            stage="fetch_feed", repair_hints=hints,
+        ) from exc
+    items: dict[str, dict[str, Any]] = {}
+    name = f"Bilibili {mid}"
+    for video in _objects(videos):
+        if len(items) >= min(limit, _CHANNEL_PAGE_SIZE):
+            break
+        if video.get("mid") is not None and str(video["mid"]) != mid:
+            continue
+        raw_duration = video.get("length", video.get("duration"))
+        duration = _number(raw_duration)
+        if duration is None and isinstance(raw_duration, str) and re.fullmatch(r"\d{1,5}(?::[0-5]\d){1,2}", raw_duration):
+            duration = parse_timestamp(raw_duration)
+        item = bilibili_feed_item(
+            video.get("bvid"), str(video.get("title") or ""),
+            _publication_date({"pubdate": video.get("created") or video.get("pubdate")}) or "",
+            duration,
+        )
+        if item:
+            items.setdefault(item["source_id"], item)
+            name = str(video.get("author") or name)
+    return {"kind": "bilibili_channel", "name": name, "target": target,
+            "resolved_feed_url": target, "items": list(items.values())}
 
 
 def _watch_data(get: HttpFetcher, url: str) -> dict[str, Any]:

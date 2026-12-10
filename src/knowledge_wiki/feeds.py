@@ -3,25 +3,38 @@
 from __future__ import annotations
 
 import html
+import ipaddress
 import json
 import math
+import random
 import re
+import time
 import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
-from datetime import date
+from datetime import date, datetime
+from http.client import HTTPException
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlencode, urlparse
 
 from .adapters.base import (
     HttpFetcher,
+    build_safe_http_opener,
     enrich_network_repair_hints,
     safe_http_get,
+    validate_http_url,
+)
+from .adapters.bilibili import (
+    bilibili_feed_item,
+    inspect_bilibili_channel,
+    parse_bilibili_space_url,
 )
 from .adapters.rss_podcast import (
     _discover_rss_link,
     _parse_rss_episodes,
+    lookup_apple_podcast,
     parse_apple_podcast_url,
+    parse_apple_storefront,
     parse_xiaoyuzhou_podcast_show,
     parse_xiaoyuzhou_podcast_url,
     parse_xiaoyuzhou_url,
@@ -61,6 +74,40 @@ _IR_FEED_RE = re.compile(
 VALID_SUBSCRIPTION_MODES = ("notify", "capture", "digest")
 DEFAULT_MIN_DURATION_SECONDS = 300
 DEFAULT_BACKFILL_LIMIT = 10
+_BILIBILI_RSS_MAX_BYTES = 2 * 1024 * 1024
+_RSS_CREDENTIAL_KEY = re.compile(
+    r"(?:^|[_-])(?:api[_-]?key|(?:access|auth|oauth)[_-]?token|client[_-]?secret|"
+    r"authorization|key|token|secret|password|credential|signature|auth|cookie)(?:$|[_-])",
+    re.I,
+)
+
+
+def _storefront(region: str) -> str:
+    if not isinstance(region, str) or not re.fullmatch(r"[A-Za-z]{2}", region.strip()):
+        raise WikiError(ErrorCode.INVALID_INPUT, "Apple Podcasts region must be a two-letter country code.")
+    return region.strip().lower()
+
+
+def _public_rss_option(url: str) -> str:
+    if isinstance(url, str):
+        try:
+            normalized = url.strip()
+            parsed = urlparse(normalized)
+            host = (parsed.hostname or "").rstrip(".")
+            try:
+                address = ipaddress.ip_address(host)
+            except ValueError:
+                address = None
+            if (parsed.scheme in {"http", "https"} and host and parsed.username is None
+                    and not any(char.isspace() or ord(char) < 32 for char in normalized)
+                    and parsed.port != 0 and not parsed.fragment
+                    and host != "localhost" and not host.endswith(".localhost")
+                    and (address is None or address.is_global and not address.is_multicast)
+                    and not any(_RSS_CREDENTIAL_KEY.search(key) for key in parse_qs(parsed.query, keep_blank_values=True))):
+                return normalized
+        except ValueError:
+            pass
+    raise WikiError(ErrorCode.INVALID_INPUT, "Bilibili RSS fallback must be a public HTTP(S) URL without credentials.")
 
 
 def normalize_subscription_policy(sub: dict[str, Any]) -> dict[str, Any]:
@@ -112,6 +159,14 @@ def normalize_subscription_policy(sub: dict[str, Any]) -> dict[str, Any]:
             ErrorCode.INVALID_INPUT, "exclude_keywords must be a list of strings"
         )
     result["exclude_keywords"] = [value.strip() for value in keywords if value.strip()]
+    if result.get("region") is not None:
+        if result.get("kind") != "podcast_rss" or not parse_apple_podcast_url(str(result.get("target") or "")):
+            raise WikiError(ErrorCode.INVALID_INPUT, "--region applies to Apple Podcasts subscriptions.")
+        result["region"] = _storefront(result["region"])
+    if result.get("rss_fallback") is not None:
+        if result.get("kind") != "bilibili_channel":
+            raise WikiError(ErrorCode.INVALID_INPUT, "--rss-fallback applies to Bilibili channel subscriptions.")
+        result["rss_fallback"] = _public_rss_option(result["rss_fallback"])
     return result
 
 
@@ -389,6 +444,84 @@ def _ir_article_previews(
     return previews
 
 
+def _discovery_fields(data: dict[str, Any]) -> dict[str, Any]:
+    return {key: data[key] for key in ("discovery_route", "cooldown_until", "bilibili_blocked") if key in data}
+
+
+def _read_bilibili_cooldowns(vault: Vault) -> dict[str, str]:
+    from .feed_sync import sync_state_file
+
+    try:
+        state = json.loads(vault.checked_path(sync_state_file(vault)).read_text(encoding="utf-8"))
+        cooldowns = state.get("discovery_cooldowns") if isinstance(state, dict) else None
+        return cooldowns if isinstance(cooldowns, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _active_cooldown(cooldowns: dict[str, str], sub_id: str, now: str) -> str | None:
+    value = cooldowns.get(sub_id)
+    if isinstance(value, str):
+        try:
+            if datetime.fromisoformat(value) > datetime.fromisoformat(now):
+                return value
+        except (TypeError, ValueError):
+            pass
+    return None
+
+
+def _inspect_bilibili_feed(
+    url: str, *, limit: int, fetcher: HttpFetcher | None,
+    rss_fallback: str | None = None, cooldown_until: str | None = None,
+) -> dict[str, Any]:
+    mid = parse_bilibili_space_url(url)
+    if mid is None:
+        raise WikiError(ErrorCode.INVALID_INPUT, "Provide a Bilibili space URL.", stage="route")
+    target = f"https://space.bilibili.com/{mid}"
+    markers: dict[str, Any] = {"discovery_route": "cooldown" if cooldown_until else "native"}
+    if cooldown_until:
+        markers["cooldown_until"] = cooldown_until
+        if not rss_fallback:
+            return {"kind": "bilibili_channel", "name": f"Bilibili {mid}", "target": target,
+                    "resolved_feed_url": target, "items": [], **markers}
+    else:
+        try:
+            return {**inspect_bilibili_channel(target, limit=limit, fetcher=fetcher), **markers}
+        except WikiError as exc:
+            if exc.repair_hints.get("failure_category") == "blocked_access":
+                markers["bilibili_blocked"] = True
+            if not rss_fallback:
+                exc.repair_hints.update(markers)
+                raise
+
+    markers["discovery_route"] = "rss_fallback"
+    rss = _public_rss_option(rss_fallback)
+    try:
+        if fetcher is None:
+            with build_safe_http_opener().open(validate_http_url(rss), timeout=25) as response:
+                feed_bytes = response.read(_BILIBILI_RSS_MAX_BYTES + 1)
+        else:
+            feed_bytes = fetcher(rss, 25)
+        if len(feed_bytes) > _BILIBILI_RSS_MAX_BYTES:
+            raise ValueError("Bilibili RSS fallback exceeds the discovery size limit.")
+        name, entries = _parse_rss_episodes(feed_bytes, base_url=rss)
+    except (OSError, ValueError, HTTPException, ET.ParseError) as exc:
+        raise WikiError(
+            ErrorCode.FETCH_FAILED, "Could not read the public Bilibili RSS fallback.",
+            stage="fetch_feed", repair_hints=markers,
+        ) from exc
+    items: dict[str, dict[str, Any]] = {}
+    for entry in entries:
+        if len(items) >= limit:
+            break
+        fields = (entry["title"], entry["pub_date"], entry["duration_seconds"])
+        item = bilibili_feed_item(entry["link"], *fields) or bilibili_feed_item(entry["guid"], *fields)
+        if item:
+            items.setdefault(item["source_id"], item)
+    return {"kind": "bilibili_channel", "name": name, "target": target,
+            "resolved_feed_url": target, "items": list(items.values()), **markers}
+
+
 def _rss_entry_source_id(feed_hash: str, guid: str) -> str:
     return f"rss-{feed_hash}-{sha256_bytes(guid.encode('utf-8'))[:10]}"
 
@@ -399,6 +532,8 @@ def inspect_podcast_feed(
     limit: int = 15,
     fetcher: HttpFetcher | None = None,
     expect_ir: bool = False,
+    region: str | None = None,
+    apple_origin: bool = False,
 ) -> dict[str, Any]:
     """Resolve a public RSS/Atom feed, Xiaoyuzhou show, or Apple Podcasts show."""
     if parse_xiaoyuzhou_url(url) is not None:
@@ -432,29 +567,13 @@ def inspect_podcast_feed(
             "items": parsed_show["episodes"][:limit],
         }
 
-    apple_info = parse_apple_podcast_url(feed_url)
-    apple_show_id: str | None = None
-
-    if apple_info is not None:
-        apple_show_id, _ = apple_info
-        lookup_url = f"https://itunes.apple.com/lookup?id={apple_show_id}&entity=podcast&limit=1"
-        try:
-            lookup_data = json.loads(http_get(lookup_url, 25).decode("utf-8", errors="replace"))
-        except Exception as exc:
-            raise WikiError(
-                ErrorCode.FETCH_FAILED,
-                f"Failed to resolve Apple Podcasts show id={apple_show_id}: {exc}",
-                stage="apple_lookup",
-                repair_hints=enrich_network_repair_hints({"lookup_url": lookup_url}, exc, target_url=url),
-            ) from exc
-        results = lookup_data.get("results") or []
-        feed_url = str(results[0].get("feedUrl") or "") if results else ""
-        if not feed_url:
-            raise WikiError(
-                ErrorCode.FETCH_FAILED,
-                f"Apple Podcasts show id={apple_show_id} does not expose a public RSS feedUrl.",
-                stage="apple_lookup",
-            )
+    apple = parse_apple_podcast_url(feed_url)
+    if apple is None and parse_apple_podcast_url(feed_url.split("?", 1)[0]) is not None:
+        raise WikiError(ErrorCode.INVALID_INPUT, "Apple Podcasts selector must identify one numeric episode ID.", stage="route")
+    is_apple = apple_origin or apple is not None
+    if apple is not None:
+        lookup = lookup_apple_podcast(feed_url, fetcher=http_get, region=region)
+        feed_url = lookup["resolved_feed_url"]
 
     try:
         feed_bytes = http_get(feed_url, 25)
@@ -480,9 +599,9 @@ def inspect_podcast_feed(
             repair_hints=enrich_network_repair_hints({"feed_url": feed_url}, exc, target_url=url),
         ) from exc
 
-    previews = {} if apple_show_id else _ir_article_previews(episodes, show_title)
+    previews = {} if is_apple else _ir_article_previews(episodes, show_title)
     ir_feed_label = bool(_IR_FEED_RE.search(f"{show_title} {feed_url}"))
-    is_ir = not apple_show_id and (
+    is_ir = not is_apple and (
         expect_ir
         or (ir_feed_label and (not episodes or bool(previews)))
         or any("earnings_context" in item for item in previews.values())
@@ -498,13 +617,8 @@ def inspect_podcast_feed(
                 items.append(preview)
                 direct_links.add(ep["link"])
             continue
-        if apple_show_id:
-            guid_hash = sha256_bytes(ep["guid"].encode("utf-8"))[:10]
-            source_id = f"apple-{apple_show_id}-{guid_hash}"
-        else:
-            source_id = _rss_entry_source_id(feed_hash, ep["guid"])
         item = {
-            "source_id": source_id,
+            "source_id": _rss_entry_source_id(feed_hash, ep["guid"]),
             "guid": ep["guid"],
             "title": ep["title"],
             "url": feed_url,
@@ -522,6 +636,7 @@ def inspect_podcast_feed(
         "target": url.strip(),
         "resolved_feed_url": feed_url,
         "items": items,
+        "_explicit_guids": [ep["guid"] for ep in episodes if ep.get("explicit_guid")],
     }
 
 
@@ -654,8 +769,43 @@ def _source_capture_statuses(vault: Vault) -> dict[str, str]:
     return statuses
 
 
-def _captured_source_ids(vault: Vault) -> set[str]:
-    return {source_id for source_id, status in _source_capture_statuses(vault).items() if status == "captured"}
+def _apple_capture_aliases(vault: Vault) -> dict[tuple[str, str], str]:
+    """Index ready Apple captures by exact feed URL and episode GUID."""
+    aliases: dict[tuple[str, str], str] = {}
+    for path in sorted(vault.source_registry_dir.glob("apple-*.json")):
+        try:
+            record = json.loads(vault.checked_path(path).read_text(encoding="utf-8"))
+            if not isinstance(record, dict) or record.get("status") != "ready":
+                continue
+            version = record.get("current_version")
+            if not isinstance(version, str) or not re.fullmatch(r"[0-9a-f]{12}", version):
+                continue
+            metadata_path = vault.sources_dir / path.stem / version / "metadata.json"
+            metadata = json.loads(vault.checked_path(metadata_path).read_text(encoding="utf-8"))
+            details = metadata.get("details") if isinstance(metadata, dict) else None
+            if not isinstance(details, dict):
+                continue
+            feed_url = details.get("feed_url")
+            guid = details.get("guid") or metadata.get("source_revision")
+            if isinstance(feed_url, str) and feed_url and isinstance(guid, str) and guid:
+                aliases.setdefault((feed_url, guid), path.stem)
+        except (OSError, ValueError, WikiError):
+            continue
+    return aliases
+
+
+def _episode_capture(
+    item: dict[str, Any], statuses: dict[str, str],
+    apple_aliases: dict[tuple[str, str], str], explicit_guids: set[str],
+) -> tuple[str, str]:
+    source_id = item["source_id"]
+    status = statuses.get(source_id, "uncaptured")
+    guid = item.get("guid")
+    if status != "captured" and guid in explicit_guids:
+        apple_id = apple_aliases.get((item["url"], guid))
+        if apple_id:
+            return "captured", apple_id
+    return status, source_id
 
 
 def format_duration_display(duration_seconds: float | int | None) -> str:
@@ -704,6 +854,18 @@ def find_matching_subscription(
     return None
 
 
+def find_apple_subscription(vault: Vault, url: str) -> dict[str, Any] | None:
+    """Find a stored Apple subscription by its show ID across storefront URLs."""
+    apple = parse_apple_podcast_url(url)
+    if apple is None:
+        return None
+    for sub in _load_subscriptions_raw(vault):
+        target = parse_apple_podcast_url(str(sub.get("target") or ""))
+        if target and target[0] == apple[0]:
+            return sub
+    return None
+
+
 def list_episodes(
     vault: Vault,
     url: str,
@@ -712,27 +874,54 @@ def list_episodes(
     fetcher: HttpFetcher | None = None,
 ) -> dict[str, Any]:
     """Inspect recent YouTube videos or public RSS/Atom entries without writing to the Vault."""
-    existing_sub = find_matching_subscription(vault, target=url, resolved_feed_url=url)
-    if is_youtube_channel_or_playlist_url(url):
+    mid = parse_bilibili_space_url(url)
+    target = f"https://space.bilibili.com/{mid}" if mid else url
+    apple = parse_apple_podcast_url(url)
+    existing_sub = (
+        find_matching_subscription(vault, target=target, resolved_feed_url=target)
+        or (find_apple_subscription(vault, url) if apple else None)
+    )
+    if mid:
+        cooldown = _active_cooldown(
+            _read_bilibili_cooldowns(vault), existing_sub["sub_id"], utc_now_iso(),
+        ) if existing_sub else None
+        info = _inspect_bilibili_feed(
+            target, limit=limit, fetcher=fetcher,
+            rss_fallback=existing_sub.get("rss_fallback") if existing_sub else None,
+            cooldown_until=cooldown,
+        )
+    elif is_youtube_channel_or_playlist_url(url):
         info = inspect_youtube_channel(url, limit=limit, fetcher=fetcher)
     else:
         info = inspect_podcast_feed(
-            url,
+            (existing_sub.get("resolved_feed_url") or url) if apple and existing_sub else url,
             limit=limit,
             fetcher=fetcher,
             expect_ir=bool(existing_sub and existing_sub.get("kind") == "ir_rss"),
+            region=existing_sub.get("region") if apple and existing_sub else None,
+            apple_origin=apple is not None,
         )
+        if apple:
+            info["target"] = url.strip()
 
     statuses = _source_capture_statuses(vault)
+    aliases = _apple_capture_aliases(vault) if info["kind"] == "podcast_rss" else {}
+    explicit_guids = set(info.get("_explicit_guids", ()))
     existing_sub = existing_sub or find_matching_subscription(
         vault,
         target=info["target"],
         resolved_feed_url=info["resolved_feed_url"],
     )
-    enriched_items = [
-        episode_display_fields(item, idx, statuses.get(item["source_id"], "uncaptured"))
-        for idx, item in enumerate(info["items"], start=1)
-    ]
+    enriched_items = []
+    for idx, item in enumerate(info["items"], start=1):
+        status, captured_id = _episode_capture(item, statuses, aliases, explicit_guids)
+        entry = episode_display_fields(item, idx, status)
+        if apple and not existing_sub:
+            guid_hash = sha256_bytes(item["guid"].encode("utf-8"))[:10]
+            entry["source_id"] = f"apple-{apple[0]}-{guid_hash}"
+        if status == "captured" and captured_id != entry["source_id"]:
+            entry["captured_source_id"] = captured_id
+        enriched_items.append(entry)
 
     return {
         "kind": info["kind"],
@@ -745,6 +934,7 @@ def list_episodes(
         "subscribe_command": f'folio --vault "{vault.root}" feed add "{info["target"]}"',
         "count": len(enriched_items),
         "items": enriched_items,
+        **_discovery_fields(info),
     }
 
 
@@ -768,6 +958,8 @@ def add_subscription(
     min_duration_seconds: int | None = None,
     exclude_keywords: list[str] | None = None,
     backfill_limit: int | None = None,
+    region: str | None = None,
+    rss_fallback: str | None = None,
 ) -> dict[str, Any]:
     """Subscribe to a YouTube channel/playlist, RSS/Atom feed, Apple show, or research topic."""
     if bool(url) == bool(query):
@@ -786,6 +978,16 @@ def add_subscription(
     if link_topic:
         validate_topic_id(link_topic)
 
+    apple = parse_apple_podcast_url(url) if url else None
+    mid = parse_bilibili_space_url(url) if url else None
+    if region is not None:
+        if apple is None:
+            raise WikiError(ErrorCode.INVALID_INPUT, "--region applies to Apple Podcasts subscriptions.")
+        region = _storefront(region)
+    if rss_fallback is not None:
+        if mid is None:
+            raise WikiError(ErrorCode.INVALID_INPUT, "--rss-fallback applies to Bilibili channel subscriptions.")
+        rss_fallback = _public_rss_option(rss_fallback)
     if query:
         info = inspect_research_topic(
             query, categories=categories, limit=limit, fetcher=fetcher
@@ -794,16 +996,33 @@ def add_subscription(
         slug_base = query
     else:
         assert url is not None
-        if is_youtube_channel_or_playlist_url(url):
+        if mid:
+            target = f"https://space.bilibili.com/{mid}"
+            sub = find_matching_subscription(vault, target=target)
+            info = _inspect_bilibili_feed(
+                target, limit=limit, fetcher=fetcher,
+                rss_fallback=rss_fallback or (sub.get("rss_fallback") if sub else None),
+                cooldown_until=_active_cooldown(
+                    _read_bilibili_cooldowns(vault), sub["sub_id"], utc_now_iso(),
+                ) if sub else None,
+            )
+            prefix = "bili"
+        elif is_youtube_channel_or_playlist_url(url):
             info = inspect_youtube_channel(url, limit=limit, fetcher=fetcher)
             prefix = "yt"
-            slug_base = info["name"]
         else:
-            info = inspect_podcast_feed(url, limit=limit, fetcher=fetcher)
+            apple_sub = find_apple_subscription(vault, url) if apple else None
+            info = inspect_podcast_feed(
+                url, limit=limit, fetcher=fetcher,
+                region=region or (apple_sub.get("region") if apple_sub else None),
+            )
             prefix = "ir" if info["kind"] == "ir_rss" else "pod"
-            slug_base = info["name"]
+        slug_base = info["name"]
 
-    captured = _captured_source_ids(vault)
+    statuses = _source_capture_statuses(vault)
+    aliases = _apple_capture_aliases(vault) if info["kind"] == "podcast_rss" else {}
+    explicit_guids = set(info.get("_explicit_guids", ()))
+    detected_region = parse_apple_storefront(url) if apple and url else None
     now = utc_now_iso()
 
     with vault.write_lock():
@@ -814,7 +1033,13 @@ def add_subscription(
             resolved_feed_url=info["resolved_feed_url"],
             query=info.get("query"),
         )
+        if apple and (existing is None or existing.get("kind") != "podcast_rss"):
+            existing = find_apple_subscription(vault, info["target"])
         if existing is not None:
+            if apple:
+                existing.update(target=info["target"], resolved_feed_url=info["resolved_feed_url"])
+                if region or not existing.get("region") and detected_region:
+                    existing["region"] = region or detected_region
             if existing.get("kind") == "podcast_rss" and info["kind"] == "ir_rss":
                 existing["kind"] = "ir_rss"
             if name:
@@ -829,6 +1054,7 @@ def add_subscription(
                 ("min_duration_seconds", min_duration_seconds),
                 ("exclude_keywords", exclude_keywords),
                 ("backfill_limit", backfill_limit),
+                ("rss_fallback", rss_fallback),
             ):
                 if value is not None:
                     existing[key] = value
@@ -876,19 +1102,27 @@ def add_subscription(
                     else DEFAULT_BACKFILL_LIMIT
                 ),
             }
+            if region or detected_region:
+                sub_record["region"] = region or detected_region
+            if rss_fallback is not None:
+                sub_record["rss_fallback"] = rss_fallback
             sub_record = normalize_subscription_policy(sub_record)
             subs.append(sub_record)
             _save_subscriptions_raw(vault, subs)
             created = True
 
-    recent_items = [
-        {"index": idx, **item, "already_captured": item["source_id"] in captured}
-        for idx, item in enumerate(info["items"][:limit], start=1)
-    ]
+    recent_items = []
+    for idx, item in enumerate(info["items"][:limit], start=1):
+        status, captured_id = _episode_capture(item, statuses, aliases, explicit_guids)
+        entry = {"index": idx, **item, "already_captured": status == "captured"}
+        if captured_id != item["source_id"]:
+            entry["captured_source_id"] = captured_id
+        recent_items.append(entry)
     return {
         "created": created,
         "subscription": sub_record,
         "recent_items": recent_items,
+        **_discovery_fields(info),
     }
 
 
@@ -902,6 +1136,8 @@ def update_subscription_policy(
     min_duration_seconds: int | None = None,
     exclude_keywords: list[str] | None = None,
     backfill_limit: int | None = None,
+    region: str | None = None,
+    rss_fallback: str | None = None,
 ) -> dict[str, Any]:
     """Update explicitly supplied subscription policy fields."""
     with vault.write_lock():
@@ -923,6 +1159,10 @@ def update_subscription_policy(
             target["exclude_keywords"] = exclude_keywords
         if backfill_limit is not None:
             target["backfill_limit"] = backfill_limit
+        if region is not None:
+            target["region"] = region
+        if rss_fallback is not None:
+            target["rss_fallback"] = rss_fallback
         target.update(normalize_subscription_policy(target))
         _save_subscriptions_raw(vault, subs)
         return dict(target)
@@ -950,6 +1190,8 @@ def check_subscriptions(
     limit: int = 10,
     mark_seen: bool = False,
     fetcher: HttpFetcher | None = None,
+    discovery_cooldowns: dict[str, str] | None = None,
+    now_iso: str | None = None,
 ) -> dict[str, Any]:
     """Check one or all subscriptions for new uncaptured items."""
     subs = _load_subscriptions_raw(vault)
@@ -962,22 +1204,39 @@ def check_subscriptions(
         )
 
     statuses = _source_capture_statuses(vault)
+    aliases = _apple_capture_aliases(vault) if any(sub.get("kind") == "podcast_rss" for sub in targets) else {}
     results: list[dict[str, Any]] = []
     total_new = 0
     seen_updates: dict[str, list[str]] = {}
-    checked_at = utc_now_iso()
+    checked_at = now_iso or utc_now_iso()
+    cooldowns = discovery_cooldowns
+    if cooldowns is None:
+        cooldowns = _read_bilibili_cooldowns(vault) if any(sub.get("kind") == "bilibili_channel" for sub in targets) else {}
+    requested_native_bilibili = False
 
     for sub in targets:
         sid = str(sub["sub_id"])
         kind = str(sub["kind"])
         seen_set = set(sub.get("seen_item_ids") or [])
+        apple = parse_apple_podcast_url(str(sub.get("target") or "")) if kind == "podcast_rss" else None
         try:
             if kind == "youtube_channel":
                 info = inspect_youtube_channel(sub["target"], limit=limit, fetcher=fetcher)
+            elif kind == "bilibili_channel":
+                cooldown_until = _active_cooldown(cooldowns, sid, checked_at)
+                if fetcher is None and cooldown_until is None:
+                    if requested_native_bilibili:
+                        time.sleep(random.uniform(0.25, 0.75))
+                    requested_native_bilibili = True
+                info = _inspect_bilibili_feed(
+                    sub["target"], limit=limit, fetcher=fetcher, rss_fallback=sub.get("rss_fallback"),
+                    cooldown_until=cooldown_until,
+                )
             elif kind in {"podcast_rss", "ir_rss"}:
                 info = inspect_podcast_feed(
-                    sub["resolved_feed_url"] or sub["target"],
+                    sub.get("resolved_feed_url") or sub["target"],
                     limit=limit, fetcher=fetcher, expect_ir=kind == "ir_rss",
+                    region=sub.get("region"), apple_origin=apple is not None,
                 )
             elif kind == "research_topic":
                 info = inspect_research_topic(
@@ -994,16 +1253,22 @@ def check_subscriptions(
                 legacy_feed_hash = sha256_bytes(info["resolved_feed_url"].encode("utf-8"))[:8]
             items_out: list[dict[str, Any]] = []
             new_items: list[dict[str, Any]] = []
+            explicit_guids = set(info.get("_explicit_guids", ()))
             for idx, item in enumerate(info["items"][:limit], start=1):
                 src_id = item["source_id"]
-                capture_status = statuses.get(src_id, "uncaptured")
+                capture_status, captured_id = _episode_capture(item, statuses, aliases, explicit_guids)
                 already_cap = capture_status == "captured"
                 was_seen = src_id in seen_set or (
                     legacy_feed_hash and _rss_entry_source_id(legacy_feed_hash, item["guid"]) in seen_set
                 )
+                if apple and seen_set and item.get("guid") in explicit_guids:
+                    guid_hash = sha256_bytes(item["guid"].encode("utf-8"))[:10]
+                    was_seen = was_seen or f"apple-{apple[0]}-{guid_hash}" in seen_set
                 is_new = not (already_cap or was_seen)
                 enriched = episode_display_fields(item, idx, capture_status)
                 enriched["is_new"] = is_new
+                if captured_id != src_id:
+                    enriched["captured_source_id"] = captured_id
                 items_out.append(enriched)
                 if is_new:
                     new_items.append(enriched)
@@ -1021,6 +1286,7 @@ def check_subscriptions(
                     "new_count": len(new_items),
                     "new_items": new_items,
                     "items": items_out,
+                    **_discovery_fields(info),
                 }
             )
         except WikiError as exc:
@@ -1034,6 +1300,7 @@ def check_subscriptions(
                     "error_code": exc.error_code,
                     "message": exc.message,
                     "repair_hints": exc.repair_hints,
+                    **_discovery_fields(exc.repair_hints),
                 }
             )
 

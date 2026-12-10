@@ -13,6 +13,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 from urllib.error import HTTPError, URLError
+from urllib.parse import parse_qs, urlsplit
 
 from knowledge_wiki.adapters.arxiv import ARXIV_API
 from knowledge_wiki.adapters.base import (
@@ -61,8 +62,17 @@ APPLE = "https://podcasts.apple.com/us/podcast/the-changelog/id341623264?i=10008
 
 
 def replay(url, timeout):
-    if "podcast&limit=1" in url and "id=341623264" in url:
-        return (FIXTURES / "apple.json").read_bytes()
+    parsed = urlsplit(url)
+    if parsed.hostname == "itunes.apple.com" and parsed.path == "/lookup":
+        query = parse_qs(parsed.query)
+        if (
+            query.get("id") == ["341623264"]
+            and query.get("country") == ["us"]
+            and (query.get("entity"), query.get("limit")) in (
+                (["podcast"], ["1"]), (["podcastEpisode"], ["200"]),
+            )
+        ):
+            return (FIXTURES / "apple.json").read_bytes()
     name = RESPONSES.get(url)
     if not name:
         raise OSError(f"No captured response for {url}")
@@ -285,6 +295,100 @@ class CaptureSpecEval(unittest.TestCase):
                 self.assertEqual(imported["duration_seconds"], exc.partial_artifacts["duration_seconds"])
                 self.failure(url, ErrorCode.ASR_UNAVAILABLE, "asr_required")
                 self.assertEqual(json.loads(reg.read_text())["status"], "ready")
+
+    def test_apple_storefronts_fall_back_when_the_exact_track_is_absent(self):
+        rss_url = "https://systems.example.test/rss"
+        transcript_url = "https://systems.example.test/selected.vtt"
+        apple = "https://podcasts.apple.com/JP/podcast/systems/id42?i=80"
+        countries = []
+        show = {"collectionId": 42, "feedUrl": rss_url}
+        episode = {"trackId": 80, "collectionId": 42, "episodeGuid": "wanted", "trackName": "Selected"}
+        xml = f"""<rss xmlns:podcast="https://podcastindex.org/namespace/1.0"><channel>
+          <title>Systems</title><item><title>Latest</title><guid>wrong</guid></item>
+          <item><title>Selected</title><guid>wanted</guid>
+          <podcast:transcript url="{transcript_url}" type="text/vtt"/></item>
+          </channel></rss>""".encode()
+
+        def fetch(url, timeout):
+            if url == rss_url:
+                return xml
+            if url == transcript_url:
+                return (FIXTURES / "import.vtt").read_bytes()
+            parsed = urlsplit(url)
+            self.assertEqual(parsed.hostname, "itunes.apple.com")
+            query = parse_qs(parsed.query)
+            self.assertEqual(query["id"], ["42"])
+            self.assertEqual(query["entity"], ["podcastEpisode"])
+            country, = query["country"]
+            countries.append(country)
+            # A valid show in Japan, but not the requested episode in that store.
+            rows = [show, {"trackId": 81, "episodeGuid": "wrong", "trackName": "Latest"}]
+            if country == "gb":
+                rows = [dict(show, feedUrl="http://127.0.0.1/rss"), episode]
+            elif country == "us":
+                rows = [show, episode]
+            return json.dumps({"results": rows}).encode()
+
+        with patch("knowledge_wiki.feeds.find_apple_subscription", return_value={"region": "gb"}):
+            result = self.capture(apple, fetcher=fetch)
+        self.assertEqual(countries, ["jp", "gb", "us"])
+        self.assertEqual(result["source_id"], "apple-42-80")
+        self.assertEqual(self.metadata(result)["details"]["guid"], "wanted")
+
+    def test_apple_does_not_retry_blocked_stores_or_capture_the_latest_track(self):
+        apple = "https://podcasts.apple.com/ca/podcast/systems/id42?i=80"
+        urls = []
+
+        def unavailable(url, timeout):
+            urls.append(url)
+            raise HTTPError(url, 429, "rate limited", {}, io.BytesIO())
+
+        self.failure(apple, ErrorCode.FETCH_FAILED, "http_blocked", fetcher=unavailable)
+        self.assertEqual([parse_qs(urlsplit(url).query)["country"] for url in urls], [["ca"]])
+
+        rss_url = "https://systems.example.test/rss"
+        countries = []
+
+        def mismatched(url, timeout):
+            if url == rss_url:
+                self.fail("RSS cannot supply a track missing from the Apple lookup")
+            country, = parse_qs(urlsplit(url).query)["country"]
+            countries.append(country)
+            return json.dumps({"results": [
+                {"collectionId": 42, "feedUrl": rss_url},
+                {"trackId": 81, "episodeGuid": "wrong", "trackName": "Latest"},
+            ]}).encode()
+
+        with self.assertRaises(WikiError) as error:
+            self.capture(apple, fetcher=mismatched)
+        self.assertEqual(error.exception.stage, "apple_lookup")
+        self.assertEqual(countries, ["ca", "us"])
+        self.assertFalse((self.vault.source_registry_dir / "apple-42-80.json").exists())
+
+        def wrong_rss_entry(url, timeout):
+            if url == rss_url:
+                return (
+                    b"<rss><channel><title>Systems</title><item><guid>wrong</guid>"
+                    b"<title>Selected</title></item></channel></rss>"
+                )
+            return json.dumps({"results": [
+                {"collectionId": 42, "feedUrl": rss_url},
+                {"trackId": 80, "episodeGuid": "wanted", "trackName": "Selected"},
+            ]}).encode()
+
+        with self.assertRaises(WikiError) as error:
+            self.capture(apple, fetcher=wrong_rss_entry)
+        self.assertEqual(error.exception.stage, "select_episode")
+        self.assertFalse((self.vault.source_registry_dir / "apple-42-80.json").exists())
+
+    def test_apple_rejects_blank_and_conflicting_track_selectors(self):
+        base = "https://podcasts.apple.com/us/podcast/systems/id42"
+        fetch = Mock(side_effect=AssertionError("Invalid selectors must fail before lookup"))
+        for query in ("i=", "i=80&i=81", "i=80&i="):
+            with self.subTest(query=query), self.assertRaises(WikiError) as error:
+                self.capture(f"{base}?{query}", fetcher=fetch)
+            self.assertEqual(error.exception.error_code, ErrorCode.INVALID_INPUT)
+        fetch.assert_not_called()
 
     def test_youtube_caption_denials_and_missing_watch_metadata(self):
         def blocked(url, timeout):

@@ -29,6 +29,7 @@ from .adapters import (
 )
 from .adapters.base import build_safe_http_opener, validate_http_url
 from .adapters.pdf import STDLIB_PDF_WARNING
+from .adapters.rss_podcast import parse_apple_podcast_url
 from .asr import (
     ASRAdapter,
     TranscriptDocument,
@@ -383,6 +384,12 @@ def capture_url(
         progress_fn("[transfolio] [2/3] Fetching and extracting evidence...")
 
     selection = {"episode_guid": episode_guid} if episode_guid is not None else {}
+    if isinstance(selected, RssPodcastAdapter) and parse_apple_podcast_url(url) is not None:
+        from .feeds import find_apple_subscription
+
+        subscription = find_apple_subscription(vault, url)
+        if subscription and subscription.get("region") is not None:
+            selection["apple_region"] = subscription["region"]
     try:
         payload = selected.capture(
             url,
@@ -481,6 +488,7 @@ def import_local_file(
     language: str = "unknown",
     public_safe: bool = False,
     local_only: bool = False,
+    _snapshot: bytes | None = None,
 ) -> dict[str, Any]:
     """Import an existing local Markdown, text, subtitle, or transcript JSON file into sources/."""
     if kind not in ("paper", "transcript", "article"):
@@ -490,8 +498,8 @@ def import_local_file(
             repair_hints={"allowed_kinds": ["paper", "transcript", "article"]},
         )
 
-    src_path = input_path.expanduser().resolve()
-    if not src_path.is_file():
+    src_path = input_path if _snapshot is not None else input_path.expanduser().resolve()
+    if _snapshot is None and not src_path.is_file():
         raise WikiError(
             ErrorCode.INVALID_INPUT,
             f"Input file does not exist: {src_path}",
@@ -521,7 +529,7 @@ def import_local_file(
             canonical_url = original_url or partial.get("canonical_url") or resolved_url
     warnings: list[str] = []
 
-    if suffix == ".pdf":
+    if suffix == ".pdf" and _snapshot is None:
         try:
             pdf_info = extract_pdf_document(src_path)
         except WikiError as exc:
@@ -548,7 +556,7 @@ def import_local_file(
         if pdf_info["extractor"] == "stdlib":
             warnings.append(STDLIB_PDF_WARNING)
     else:
-        raw_text = src_path.read_text(encoding="utf-8")
+        raw_text = _snapshot.decode("utf-8-sig") if _snapshot is not None else src_path.read_text(encoding="utf-8")
         resolved_title = title or src_path.stem.replace("-", " ").replace("_", " ").strip()
 
         if suffix in (".vtt", ".srt"):

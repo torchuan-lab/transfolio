@@ -698,6 +698,29 @@ def _render_generic(command: str, data: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def _render_feed_sync(data: dict[str, Any]) -> str:
+    if data.get("clippings_only"):
+        lines = [_heading("TransFolio: feed-sync")]
+    else:
+        other = {key: value for key, value in data.items() if key not in {"clippings", "discovery"}}
+        lines = [_render_generic("feed-sync", other)]
+    if (clippings := data.get("clippings")) is not None:
+        lines.append(_section("Clippings [LOCAL-ONLY]"))
+        lines.append("  " + " · ".join(
+            f"{len(clippings.get(key, []))} {key}" for key in ("planned", "imported", "skipped", "failed")
+        ))
+    if discovery := data.get("discovery"):
+        lines.append(_section("Bilibili discovery"))
+        for item in discovery:
+            route = item.get("discovery_route") or "unavailable"
+            lines.append(f"  {item['sub_id']} · {route.replace('_', ' ')}")
+            if until := item.get("cooldown_until"):
+                lines.append(f"    Native discovery paused until {until}.")
+            if error := item.get("error_code"):
+                lines.append(f"    {error}: {item.get('message', '')}")
+    return "\n".join(lines)
+
+
 def _render_briefing(command: str, data: dict[str, Any]) -> str:
     title = _heading(f"{str(data['period']).title()} briefing · {data['key']}")
     if not data.get("exists", True):
@@ -798,6 +821,8 @@ def render_human_response(
         return _render_asr_setup(data)
     if command == "asr-status":
         return format_asr_status_panel(data)
+    if command == "feed-sync" and ("clippings" in data or "discovery" in data):
+        return _render_feed_sync(data)
     if command == "feed-schedule" and "snippet" in data:
         return _render_feed_schedule_config(data)
     if command == "mcp" and "snippet" in data:

@@ -350,6 +350,17 @@ folio episodes "$IR_FEED"
 
 #### 订阅自动同步与定时调度
 
+可用 B 站空间 URL 订阅公开投稿，并用 `--rss-fallback` 设置公开 RSS 镜像。同步时若原生发现遇平台限制，当前订阅暂停原生请求 30 分钟，期间可读取已配置的 RSS 镜像。自动采集的默认时长门槛是 300 秒。
+
+Apple Podcasts 可用 `--region CC` 设置回退地区。查询按 URL 地区码、配置地区、`us` 的顺序处理空结果。解析成功后，同步直接读取节目的公开 RSS。两个选项均可用 `folio feed policy <sub-id>` 修改。
+
+```bash
+folio feed add "https://space.bilibili.com/<mid>" --rss-fallback "$PUBLIC_RSS_URL"
+folio feed add "$APPLE_PODCAST_URL" --region jp
+```
+
+将 Markdown 或 HTML 导出文件保存到 `notes/clippings/`。未指定订阅的 `folio feed sync` 会一并导入新剪藏，标记为仅本地证据。运行 `folio feed sync --clippings-only` 可离线导入，原件保留在原处。相同内容改名后仍只导入一次。追加 `--dry-run` 可预览，Vault 文件保持原样。
+
 订阅支持 `notify`、`capture`、`digest` 三种模式。自动精读受三重独立费用闸门保护（全局默认 `enabled=false` + 订阅设为 `mode=digest` + 本轮显式传 `--with-digest`），且绝不自动发布到正式 `wiki/`。
 
 自动精读在包含该来源版本的临时工作区中运行。自定义命令的工作目录和 `{vault}` 均指向该工作区。校验失败后可修复一次，通过的精读稿及校验报告会写回 `library/`。

@@ -407,7 +407,7 @@ class TestEarningsCaptureWorkflow(unittest.TestCase):
         def fetch(url: str, _timeout: int) -> bytes:
             if url == feed_url:
                 return xml
-            self.assertEqual(url, "https://itunes.apple.com/lookup?id=123456789&entity=podcast&limit=1")
+            self.assertEqual(url, "https://itunes.apple.com/lookup?id=123456789&entity=podcast&limit=1&country=us")
             return json.dumps({"results": [{"feedUrl": feed_url}]}).encode("utf-8")
 
         listing = list_episodes(self.vault, apple_url, fetcher=fetch)

@@ -352,6 +352,17 @@ For same-title RSS episodes, use the entry's full `guid` from `feed check` as `-
 
 #### Automated Feed Sync & Scheduling
 
+Use a Bilibili space URL to subscribe to public uploads. Set a public RSS mirror with `--rss-fallback`. During sync, when native discovery returns a platform restriction, that subscription pauses native requests for 30 minutes and can read the configured RSS mirror. The default auto-capture duration threshold is 300 seconds.
+
+For Apple Podcasts, `--region CC` sets the fallback storefront. Lookup tries the country in the URL, the configured region, then `us` when a result is empty. After resolving the show, sync reads its public RSS feed directly. Both options can be changed with `folio feed policy <sub-id>`.
+
+```bash
+folio feed add "https://space.bilibili.com/<mid>" --rss-fallback "$PUBLIC_RSS_URL"
+folio feed add "$APPLE_PODCAST_URL" --region jp
+```
+
+Save Markdown or HTML exports in `notes/clippings/`. An unscoped `folio feed sync` also imports new clippings as local-only evidence. `folio feed sync --clippings-only` imports them offline and leaves the original files in place. Identical bytes are imported once, including across renames. Add `--dry-run` to preview the import without writing to the Vault.
+
 Subscriptions support `notify`, `capture`, and `digest` modes. Automatic LLM digesting is protected by a triple lock: global `enabled=false` default, subscription `mode=digest`, and explicit `--with-digest`. Auto-digest never publishes to `wiki/`.
 
 Auto-digest runs in a temporary workspace containing the captured source version. For custom command backends, the working directory and `{vault}` refer to that workspace. Only the validated digest and its report are copied back to `library/`, with one repair attempt available.

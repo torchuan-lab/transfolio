@@ -11,7 +11,7 @@ import platform
 import re
 import shutil
 import subprocess
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Any, Iterator
@@ -27,6 +27,7 @@ except ImportError:  # pragma: no cover - POSIX
 
 from .asr import resolve_asr_adapter
 from .capture import capture_url
+from .clippings import scan_clippings
 from .errors import ErrorCode, WikiError
 from .feeds import (
     check_subscriptions,
@@ -322,6 +323,8 @@ def sync_subscriptions(
     max_asr_minutes: int = DEFAULT_MAX_ASR_MINUTES,
     asr_name: str = "auto",
     dry_run: bool = False,
+    clippings_only: bool = False,
+    include_clippings: bool = False,
     retry_failed: bool = False,
     fetcher=None,
     capture_fn=None,
@@ -337,6 +340,11 @@ def sync_subscriptions(
     power_check_fn=None,
     clock_fn=None,
 ) -> dict[str, Any]:
+    if clippings_only and (sub_id is not None or with_digest):
+        raise WikiError(
+            ErrorCode.INVALID_INPUT,
+            "--clippings-only cannot be combined with a subscription ID or --with-digest.",
+        )
     now = now_iso or utc_now_iso()
     now_dt = datetime.fromisoformat(now.replace("Z", "+00:00"))
     parsed_window = parse_time_window(window) if window is not None else None
@@ -381,7 +389,7 @@ def sync_subscriptions(
     lock_context = (
         contextlib.nullcontext(True)
         if dry_run
-        else acquire_sync_lock(sync_lock_file(vault))
+        else acquire_sync_lock(vault.checked_path(sync_lock_file(vault)))
     )
     with contextlib.ExitStack() as stack:
         locked = stack.enter_context(lock_context)
@@ -404,9 +412,24 @@ def sync_subscriptions(
                 "digest_skipped": [],
                 "digest_budget": {},
             }
+        additional_results = {}
+        # The CLI opts in; legacy MCP sync must never expose local clipping details.
+        if clippings_only or (include_clippings and sub_id is None):
+            additional_results["clippings"] = scan_clippings(vault, dry_run=dry_run)
+        if clippings_only:
+            return {
+                "clippings_only": True,
+                "dry_run": dry_run,
+                "synced_at": now,
+                "captured": [],
+                "failed": [],
+                **additional_results,
+            }
+
         if not dry_run:
             rotate_sync_log_if_needed(sync_log_file(vault))
-        state = _read_json(sync_state_file(vault), {"retries": {}, "last_run": {}})
+        state_path = vault.checked_path(sync_state_file(vault))
+        state = _read_json(state_path, {"retries": {}, "last_run": {}})
         retries = state.setdefault("retries", {})
         subscriptions = {
             s["sub_id"]: normalize_subscription_policy(s)
@@ -423,9 +446,39 @@ def sync_subscriptions(
             if include_backfill
             else limit
         )
+        saved_cooldowns = state.get("discovery_cooldowns")
+        cooldowns = dict(saved_cooldowns) if isinstance(saved_cooldowns, dict) else {}
         check = check_subscriptions(
-            vault, sub_id=sub_id, limit=check_limit, mark_seen=False, fetcher=fetcher
+            vault, sub_id=sub_id, limit=check_limit, mark_seen=False, fetcher=fetcher,
+            discovery_cooldowns=cooldowns, now_iso=now,
         )
+        discovery = []
+        cooldowns_changed = False
+        for result in check["results"]:
+            if result.get("kind") != "bilibili_channel":
+                continue
+            sid = result["sub_id"]
+            until = result.get("cooldown_until")
+            if result.get("bilibili_blocked"):
+                detected_at = now_dt if now_iso is not None else datetime.now(timezone.utc)
+                until = (detected_at + timedelta(seconds=BACKOFF_SECONDS[0])).isoformat()
+                cooldowns[sid] = until
+                cooldowns_changed = True
+            elif until is None and sid in cooldowns:
+                del cooldowns[sid]
+                cooldowns_changed = True
+            discovery.append({
+                "sub_id": sid,
+                "ok": result["ok"],
+                "discovery_route": result.get("discovery_route"),
+                **({"cooldown_until": until} if until else {}),
+                **({key: result[key] for key in ("error_code", "message") if key in result}),
+            })
+        if discovery:
+            additional_results["discovery"] = discovery
+        if cooldowns_changed and not dry_run:
+            state["discovery_cooldowns"] = cooldowns
+            atomic_write_json(state_path, state)
         if retry_failed:
             for result in check.get("results", []):
                 for item in result.get("new_items", []):
@@ -548,7 +601,7 @@ def sync_subscriptions(
                     if result.get("sub_id") in digest_sub_ids:
                         for item in result.get("items", []):
                             if item.get("already_captured"):
-                                source_sub_map[item["source_id"]] = result["sub_id"]
+                                source_sub_map[item.get("captured_source_id") or item["source_id"]] = result["sub_id"]
                 if cfg.get("enabled") is True:
                     from .auto_digest import find_pending_digest_sources
 
@@ -609,6 +662,7 @@ def sync_subscriptions(
                 "skipped_outside_window": False,
                 "skipped_on_battery": False,
                 "stopped_window_end": False,
+                **additional_results,
             }
         captured = []
         failed = []
@@ -716,7 +770,7 @@ def sync_subscriptions(
                 if result.get("sub_id") in digest_sub_ids:
                     for item in result.get("items", []):
                         if item.get("already_captured"):
-                            source_sub_map[item["source_id"]] = result["sub_id"]
+                            source_sub_map[item.get("captured_source_id") or item["source_id"]] = result["sub_id"]
             today_key = now_dt.strftime("%Y-%m-%d")
             daily = state.setdefault("daily_digest_counts", {})
             daily_used = int(daily.get(today_key, 0))
@@ -873,7 +927,6 @@ def sync_subscriptions(
             "notified": len(notify),
             "skipped": len(skipped),
         }
-        state_path = sync_state_file(vault)
         atomic_write_json(state_path, state)
         report_path = inbox_updates_file(vault)
         atomic_write_text(
@@ -899,4 +952,5 @@ def sync_subscriptions(
             "digest_budget": digest_summary,
             "inbox_report_path": str(report_path),
             "sync_state_path": str(state_path),
+            **additional_results,
         }

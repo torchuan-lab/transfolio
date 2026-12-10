@@ -27,6 +27,10 @@ Use the user's follow-up to guide the next action.
 - “Show skipped items” repeats the read command with `--show-skipped`.
 - A request to revisit a stale topic goes to the llm-wiki skill for Dreaming.
 
+## Import clippings on request
+
+In a local session, use `folio --vault "<vault>" feed sync --clippings-only` to import new Markdown or HTML exports from `notes/clippings/` before further processing. In a remote session, give the user the command to run locally and keep clipping details out of the conversation.
+
 ## Build only on request
 
 ```bash

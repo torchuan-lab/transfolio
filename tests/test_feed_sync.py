@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
+import io
 import json
 import os
 import subprocess
@@ -12,9 +14,12 @@ import unittest
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from unittest.mock import Mock, patch
+from urllib.error import HTTPError
+from urllib.parse import urlsplit
 
 from knowledge_wiki.auto_digest import configure_auto_digest
 from knowledge_wiki.capture import capture_url
+from knowledge_wiki.cli import main
 from knowledge_wiki.errors import ErrorCode, WikiError
 from knowledge_wiki.feed_scheduler import (
     MacOSLaunchdScheduler,
@@ -38,6 +43,7 @@ from knowledge_wiki.feeds import (
     update_subscription_policy,
 )
 from knowledge_wiki.mcp_server import KnowledgeWikiMcpServer
+from knowledge_wiki.privacy import effective_source_privacy_by_id
 from knowledge_wiki.vault import init_vault, load_vault
 
 
@@ -72,6 +78,202 @@ class TestFeedSync(unittest.TestCase):
             fetcher=self.fetcher,
         )
         return result["subscription"]["sub_id"]
+
+    def _run_cli(self, *args):
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            code = main(["--vault", str(self.vault.root), *args])
+        return code, json.loads(output.getvalue())
+
+    def _snapshot(self, path):
+        return {
+            item.relative_to(path).as_posix(): hashlib.sha256(item.read_bytes()).hexdigest()
+            for item in path.rglob("*") if item.is_file() and not item.is_symlink()
+        }
+
+    def test_clippings_only_dry_run_and_idempotent_private_import(self):
+        clippings = self.vault.notes_dir / "clippings"
+        clippings.mkdir()
+        markdown = clippings / "private-notes.md"
+        markdown.write_bytes(b"# Private research notes\n\nFindings that remain local.\n")
+        html = clippings / "saved-article.html"
+        html.write_bytes(
+            b"<!doctype html><html><head><title>Saved article</title></head>"
+            b"<body><article><h1>Saved findings</h1><p>These recorded findings "
+            b"describe the result from a controlled benchmark in detail.</p>"
+            b"<p>The authors explain how the results were evaluated and note the "
+            b"limits of the evidence.</p></article></body></html>"
+        )
+        outside = self.root / "outside.md"
+        outside.write_text("Must stay outside the import.", encoding="utf-8")
+        (clippings / "alias.md").symlink_to(outside)
+        snapshot, head = self._snapshot(self.vault.root), self.vault.git_head()
+        originals = self._snapshot(clippings)
+        with (
+            patch("knowledge_wiki.feed_sync.list_subscriptions", side_effect=AssertionError("subscription I/O")),
+            patch("knowledge_wiki.feed_sync.check_subscriptions", side_effect=AssertionError("network discovery")),
+            patch("knowledge_wiki.feed_sync.resolve_asr_adapter", side_effect=AssertionError("ASR setup")),
+            patch("knowledge_wiki.auto_digest.run_auto_digest", side_effect=AssertionError("LLM invocation")),
+        ):
+            code, preview = self._run_cli("feed", "sync", "--clippings-only", "--dry-run")
+            self.assertEqual(code, 0)
+            planned = preview["data"]["clippings"]["planned"]
+            self.assertEqual({item["sha256"] for item in planned}, set(originals.values()))
+            human = io.StringIO()
+            with contextlib.redirect_stdout(human):
+                code = main([
+                    "--vault", str(self.vault.root), "feed", "sync",
+                    "--clippings-only", "--dry-run", "--human",
+                ])
+            self.assertEqual(code, 0)
+            self.assertIn("2 planned", human.getvalue())
+            self.assertNotIn(markdown.name, human.getvalue())
+            self.assertEqual(self._snapshot(self.vault.root), snapshot)
+
+            code, result = self._run_cli("feed", "sync", "--clippings-only")
+            self.assertEqual(code, 0)
+            imports = result["data"]["clippings"]["imported"]
+            self.assertEqual({item["source_id"] for item in imports}, {
+                "clip-" + digest for digest in originals.values()
+            })
+            self.assertTrue(all(item["privacy_scope"] == "local_only" for item in imports))
+            self.assertTrue(all(
+                effective_source_privacy_by_id(self.vault, item["source_id"]) == "local_only"
+                for item in imports
+            ))
+            self.assertEqual(self._snapshot(clippings), originals)
+            self.assertEqual(self.vault.git_head(), head)
+            self.assertFalse(inbox_updates_file(self.vault).exists())
+
+            moved = markdown.with_name("renamed-notes.md")
+            markdown.rename(moved)
+            repeated = sync_subscriptions(self.vault, clippings_only=True)["clippings"]
+            self.assertFalse(repeated["imported"])
+            self.assertEqual(sum(row["reason"] == "already_imported" for row in repeated["skipped"]), 2)
+            moved.write_bytes(moved.read_bytes() + b"\nAn updated observation.\n")
+            edited = sync_subscriptions(self.vault, clippings_only=True)["clippings"]["imported"]
+            self.assertEqual([item["source_id"] for item in edited], [
+                "clip-" + hashlib.sha256(moved.read_bytes()).hexdigest()
+            ])
+            self.assertEqual(outside.read_text(encoding="utf-8"), "Must stay outside the import.")
+
+    def test_only_unscoped_sync_imports_clippings_without_reporting_private_details(self):
+        sid = self.add_sub(mode="notify")
+        clipping = self.vault.notes_dir / "clippings" / "private-reading-name.md"
+        clipping.parent.mkdir()
+        clipping.write_text("# Private reading title\n\nDo not put this in the sync report.", encoding="utf-8")
+        snapshot = self._snapshot(self.vault.root)
+        with patch("knowledge_wiki.feeds.default_http_get", self.fetcher):
+            code, scoped = self._run_cli("feed", "sync", sid, "--dry-run")
+            self.assertEqual(code, 0)
+            self.assertNotIn("clippings", scoped["data"])
+            self.assertEqual(self._snapshot(self.vault.root), snapshot)
+            code, preview = self._run_cli("feed", "sync", "--dry-run")
+            self.assertEqual(code, 0)
+            self.assertEqual(len(preview["data"]["clippings"]["planned"]), 1)
+            self.assertEqual(self._snapshot(self.vault.root), snapshot)
+            code, full = self._run_cli("feed", "sync")
+            self.assertEqual(code, 0, full)
+        result = full["data"]
+        item, = result["clippings"]["imported"]
+        self.assertEqual([row["sub_id"] for row in result["notify_items"]], [sid])
+        self.assertEqual(result["captured"], [])
+        report = inbox_updates_file(self.vault).read_text(encoding="utf-8")
+        log = (self.vault.state_dir / "sync.log").read_text(encoding="utf-8")
+        for detail in (clipping.name, "Private reading title", item["source_id"], item["evidence_path"]):
+            self.assertNotIn(detail, report + log)
+        self.assertTrue(clipping.is_file())
+
+    def test_clippings_only_rejects_subscription_and_auto_digest(self):
+        for args in (("sub-target",), ("--with-digest",)):
+            with self.subTest(args=args):
+                code, payload = self._run_cli("feed", "sync", "--clippings-only", *args)
+                self.assertEqual(code, 2)
+                self.assertEqual(payload["error_code"], ErrorCode.INVALID_INPUT)
+        self.assertFalse(sync_state_file(self.vault).exists())
+
+    def test_feed_cli_passes_subscription_options(self):
+        for action, function, target in (
+            ("add", "add_subscription", "https://podcasts.apple.com/ca/podcast/id1"),
+            ("policy", "update_subscription_policy", "sub-target"),
+        ):
+            for option, key, value in (
+                ("--region", "region", "jp"),
+                ("--rss-fallback", "rss_fallback", "https://publisher.example/channel.rss"),
+            ):
+                with self.subTest(action=action, option=option):
+                    with patch(f"knowledge_wiki.cli.{function}", return_value={}) as invoke:
+                        code, _ = self._run_cli("feed", action, target, option, value)
+                        self.assertEqual(code, 0)
+                        self.assertEqual(invoke.call_args.kwargs[key], value)
+
+    def test_bilibili_cools_each_channel_and_reuses_rss_while_others_continue(self):
+        native = "https://space.bilibili.com/"
+        fallback = "https://publisher.example/channel.rss"
+        other = self.add_sub(mode="notify")
+        video = "BV1abcdefghi"
+        responses = Mock()
+        rss = (
+            f'<rss><channel><title>Public mirror</title><item><title>Mirror entry</title>'
+            f'<link>https://www.bilibili.com/video/{video}</link>'
+            f'<guid>{video}</guid></item></channel></rss>'
+        ).encode()
+
+        def fetch(url, timeout):
+            responses(url, timeout)
+            if url == fallback:
+                return rss
+            if url.startswith(native) and url.endswith("/upload/video"):
+                mid = urlsplit(url).path.split("/")[1]
+                if blocked and mid == "701":
+                    return b'{"code":-352}'
+                if blocked and mid == "702":
+                    raise HTTPError(url, 412, "Publisher restricted request", {}, None)
+                page_data = json.dumps({
+                    "data": {"list": {"vlist": [
+                        {"bvid": video, "title": "Native entry", "created": 1796784000, "length": "10:00"},
+                    ]}},
+                }).encode()
+                return b"<script>window.__INITIAL_STATE__ = " + page_data + b";</script>"
+            return self.fetcher(url, timeout)
+
+        blocked = False
+        with_mirror = add_subscription(
+            self.vault, url="https://space.bilibili.com/701", rss_fallback=fallback, fetcher=fetch,
+        )["subscription"]["sub_id"]
+        no_mirror = add_subscription(
+            self.vault, url="https://space.bilibili.com/702", fetcher=fetch,
+        )["subscription"]["sub_id"]
+
+        blocked = True
+        first = sync_subscriptions(self.vault, now_iso="2026-12-09T09:00:00Z", fetcher=fetch)
+        outlook = {row["sub_id"]: row for row in first["discovery"]}
+        self.assertEqual(outlook[with_mirror]["discovery_route"], "rss_fallback")
+        self.assertFalse(outlook[no_mirror]["ok"])
+        self.assertIn(other, [item["sub_id"] for item in first["notify_items"]])
+        state = json.loads(sync_state_file(self.vault).read_text(encoding="utf-8"))
+        self.assertEqual(state["discovery_cooldowns"], {
+            with_mirror: "2026-12-09T09:30:00+00:00",
+            no_mirror: "2026-12-09T09:30:00+00:00",
+        })
+
+        responses.reset_mock()
+        second = sync_subscriptions(
+            self.vault, now_iso="2026-12-09T09:05:00Z", retry_failed=True, fetcher=fetch,
+        )
+        urls = [call.args[0] for call in responses.call_args_list]
+        self.assertTrue(all(not url.startswith(native) for url in urls))
+        self.assertIn(fallback, urls)
+        self.assertIn("https://feed.example/rss", urls)
+        self.assertIn(other, [item["sub_id"] for item in second["notify_items"]])
+        self.assertEqual(json.loads(sync_state_file(self.vault).read_text(encoding="utf-8"))["discovery_cooldowns"], state["discovery_cooldowns"])
+
+        blocked = False
+        responses.reset_mock()
+        later = sync_subscriptions(self.vault, now_iso="2026-12-09T09:31:00Z", fetcher=fetch)
+        self.assertEqual(sum(call.args[0].startswith(native) for call in responses.call_args_list), 2)
+        self.assertTrue(all(row["discovery_route"] == "native" for row in later["discovery"]))
+        self.assertEqual(json.loads(sync_state_file(self.vault).read_text(encoding="utf-8"))["discovery_cooldowns"], {})
 
     def _same_title_feed(self, feed_url):
         feed = b"""<rss xmlns:podcast="https://podcastindex.org/namespace/1.0">
@@ -871,6 +1073,16 @@ class TestFeedSync(unittest.TestCase):
         self.assertFalse(response["isError"])
         response = server.call_tool("wiki_feed_sync", {"sub_id": sid, "dry_run": True})
         self.assertFalse(response["isError"])
+        private_clip = self.vault.notes_dir / "clippings" / "private-mcp-clipping.md"
+        private_clip.parent.mkdir()
+        private_clip.write_text("# Private clipping\n", encoding="utf-8")
+        snapshot = self._snapshot(self.vault.root)
+        response = server.call_tool("wiki_feed_sync", {"dry_run": True})
+        self.assertFalse(response["isError"])
+        data = json.loads(response["content"][0]["text"])["data"]
+        self.assertNotIn("clippings", data)
+        self.assertNotIn(private_clip.name, json.dumps(data))
+        self.assertEqual(snapshot, self._snapshot(self.vault.root))
         response = server.call_tool("wiki_feed_schedule_status", {})
         self.assertFalse(response["isError"])
 

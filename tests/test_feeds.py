@@ -7,9 +7,11 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from urllib.error import HTTPError
+from urllib.parse import parse_qs, urlparse
 
 from knowledge_wiki.capture import capture_url
-from knowledge_wiki.errors import WikiError
+from knowledge_wiki.errors import ErrorCode, WikiError
 from knowledge_wiki.feeds import (
     add_subscription,
     check_subscriptions,
@@ -18,10 +20,11 @@ from knowledge_wiki.feeds import (
     list_episodes,
     list_subscriptions,
     remove_subscription,
+    update_subscription_policy,
 )
 from knowledge_wiki.mcp_server import KnowledgeWikiMcpServer
 from knowledge_wiki.query import vault_status
-from knowledge_wiki.vault import init_vault, load_vault
+from knowledge_wiki.vault import init_vault, load_vault, sha256_bytes
 
 SAMPLE_YT_HANDLE_HTML = b'<html><head><link rel="alternate" type="application/rss+xml" href="https://www.youtube.com/feeds/videos.xml?channel_id=UC1234567890abcdefghij"/></head></html>'
 SAMPLE_YT_ATOM = b"""<?xml version="1.0" encoding="UTF-8"?>
@@ -84,6 +87,14 @@ SAMPLE_POD_RSS = b"""<?xml version="1.0" encoding="UTF-8"?>
 """
 
 SAMPLE_VTT = b"WEBVTT\n\n00:00:00.000 --> 00:00:08.000\nLocal-first Markdown plus Git beats opaque vector stores.\n"
+
+SAMPLE_BILIBILI_RSS = b"""<rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd">
+<channel><title>Public uploads</title>
+<item><title>Upload</title><guid>BV1abcdefghi</guid><link>https://example.test/posts/1</link>
+<itunes:duration>10:23</itunes:duration></item>
+<item><title>Duplicate</title><guid>copy</guid><link>https://m.bilibili.com/video/BV1abcdefghi?share=1</link></item>
+<item><title>Unrelated</title><guid>other</guid><link>https://example.test/video/BV2abcdefghi</link></item>
+</channel></rss>"""
 
 SAMPLE_ARXIV_SEARCH_HTML = b"""<!doctype html><html><body>
 <ol class="breathe-horizontal">
@@ -166,6 +177,148 @@ class TestFeedsAndSubscriptions(unittest.TestCase):
         self.assertEqual(format_duration_display(None), "-")
         self.assertEqual(format_duration_display(4050), "68 分钟")
         self.assertEqual(format_duration_display(45), "1 分钟")
+
+    def test_bilibili_public_uploads_match_direct_capture_ids(self) -> None:
+        space = "https://space.bilibili.com/5678"
+        video = {"bvid": "BV1abcdefghi", "mid": 5678, "author": "Uploader", "title": "Upload",
+                 "created": 1796112000, "length": "10:23"}
+        uploads = [video, video, {**video, "bvid": "BV2abcdefghi", "mid": 9999}]
+        self.responses[f"{space}/upload/video"] = (
+            b"<script>window.__INITIAL_STATE__ = "
+            + json.dumps({"data": {"list": {"vlist": uploads}}}).encode()
+            + b";</script>"
+        )
+        added = add_subscription(self.vault, url=f"{space}/upload/video", fetcher=self._fetch)
+        sub = added["subscription"]
+        self.assertEqual((sub["kind"], sub["target"], sub["min_duration_seconds"]),
+                         ("bilibili_channel", space, 300))
+        self.assertEqual(added["discovery_route"], "native")
+        items = added["recent_items"]
+        self.assertEqual(len(items), 1)
+        self.assertEqual((items[0]["source_id"], items[0]["url"], items[0]["duration_seconds"]),
+                         ("bilibili-BV1abcdefghi", "https://www.bilibili.com/video/BV1abcdefghi/", 623.0))
+        self._set_capture_status(items[0]["source_id"], "ready")
+        preview = list_episodes(self.vault, space, fetcher=self._fetch)
+        self.assertEqual(preview["subscription_id"], sub["sub_id"])
+        self.assertTrue(preview["items"][0]["already_captured"])
+
+    def test_bilibili_block_and_cooldown_only_use_configured_public_rss(self) -> None:
+        space = "https://space.bilibili.com/5678"
+        native, rss = f"{space}/upload/video", "https://example.test/bili.xml"
+        self.responses[native] = b'<script>window.__INITIAL_STATE__ = {"list":{"vlist":[]}}</script>'
+        added = add_subscription(self.vault, url=space, fetcher=self._fetch)
+        sub_id = added["subscription"]["sub_id"]
+        for invalid in (
+            "", "http://127.0.0.1/feed", "https://user:pass@example.test/bili.xml",
+            *(f"{rss}?{key}=test-secret" for key in ("apiKey", "authToken", "Authorization")),
+        ):
+            with self.subTest(invalid=invalid), self.assertRaises(WikiError):
+                update_subscription_policy(self.vault, sub_id, rss_fallback=invalid)
+        self.assertNotIn("rss_fallback", list_subscriptions(self.vault)[0])
+        self.assertEqual(update_subscription_policy(self.vault, sub_id, rss_fallback=rss)["rss_fallback"], rss)
+        path = self.vault.state_dir / "subscriptions.json"
+        before = path.read_bytes()
+
+        for denial in (HTTPError(native, 412, "Precondition Failed", {}, None), b'{"code":-352}'):
+            with self.subTest(denial=denial):
+                requests = []
+
+                def get(url: str, _timeout: int, *, denial=denial, requests=requests) -> bytes:
+                    requests.append(url)
+                    if url == native:
+                        if isinstance(denial, HTTPError):
+                            raise denial
+                        return denial
+                    self.assertEqual(url, rss)
+                    return SAMPLE_BILIBILI_RSS
+
+                fresh = check_subscriptions(self.vault, fetcher=get)["results"][0]
+                self.assertEqual(requests, [native, rss])
+                self.assertTrue(fresh["ok"])
+                self.assertTrue(fresh["bilibili_blocked"])
+                self.assertEqual(fresh["discovery_route"], "rss_fallback")
+                self.assertEqual([item["source_id"] for item in fresh["new_items"]], ["bilibili-BV1abcdefghi"])
+                self.assertEqual(fresh["new_items"][0]["duration_seconds"], 623.0)
+                requests.clear()
+                in_cooldown = check_subscriptions(
+                    self.vault, fetcher=get,
+                    discovery_cooldowns={sub_id: "2026-12-09T04:00:00Z"},
+                    now_iso="2026-12-09T00:00:00Z",
+                )["results"][0]
+                self.assertEqual(requests, [rss])
+                self.assertNotIn("bilibili_blocked", in_cooldown)
+                self.assertEqual(in_cooldown["discovery_route"], "rss_fallback")
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_bilibili_public_page_recommendations_do_not_count_as_uploads(self) -> None:
+        space = "https://space.bilibili.com/5678"
+        self.responses[f"{space}/upload/video"] = (
+            b'<a href="https://www.bilibili.com/video/BV1abcdefghi/">Recommendation</a>'
+        )
+        with self.assertRaises(WikiError) as context:
+            list_episodes(self.vault, space, fetcher=self._fetch)
+        self.assertIn("public RSS fallback", context.exception.repair_hints["action"])
+        self.assertNotIn("bilibili_blocked", context.exception.repair_hints)
+
+    def test_apple_uses_storefront_fallback_then_keeps_rss_and_legacy_episode_identity(self) -> None:
+        apple = "https://podcasts.apple.com/jp/podcast/systems/id123456789"
+        rss = "https://sew.example/rss.xml"
+        requests = []
+
+        def get(url: str, timeout: int) -> bytes:
+            requests.append(url)
+            if url.startswith("https://itunes.apple.com/lookup?"):
+                query = parse_qs(urlparse(url).query)
+                results = [{"collectionId": 123456789, "feedUrl": rss}] if query["country"] == ["us"] else []
+                return json.dumps({"results": results}).encode()
+            return self._fetch(url, timeout)
+
+        added = add_subscription(self.vault, url=apple, region=" CA ", fetcher=get)
+        sub = added["subscription"]
+        self.assertEqual(sub["region"], "ca")
+        self.assertEqual(sub["resolved_feed_url"], rss)
+        self.assertEqual([parse_qs(urlparse(url).query)["country"][0] for url in requests[:-1]],
+                         ["jp", "ca", "us"])
+        legacy_capture = "apple-123456789-987654321"
+        version = "1234567890ab"
+        self._set_capture_status(legacy_capture, "ready")
+        registry_path = self.vault.source_registry_dir / f"{legacy_capture}.json"
+        record = json.loads(registry_path.read_text())
+        registry_path.write_text(json.dumps({**record, "current_version": version}))
+        metadata_path = self.vault.sources_dir / legacy_capture / version / "metadata.json"
+        metadata_path.parent.mkdir(parents=True)
+        metadata_path.write_text(json.dumps({"details": {"feed_url": rss}, "source_revision": "sew-ep-10"}))
+        subscriptions_path = self.vault.state_dir / "subscriptions.json"
+        subscriptions = json.loads(subscriptions_path.read_text())
+        old_hash = sha256_bytes(b"sew-ep-9")[:10]
+        subscriptions["subscriptions"][0]["seen_item_ids"] = [f"apple-123456789-{old_hash}"]
+        subscriptions_path.write_text(json.dumps(subscriptions))
+
+        requests.clear()
+        result = check_subscriptions(self.vault, fetcher=get)["results"][0]
+        self.assertEqual(requests, [rss])
+        self.assertEqual(result["new_count"], 0)
+        first, second = result["items"]
+        self.assertEqual(first["source_id"], added["recent_items"][0]["source_id"])
+        self.assertTrue(first["source_id"].startswith("rss-"))
+        self.assertEqual(first["captured_source_id"], legacy_capture)
+        self.assertFalse(second["is_new"])
+        self.assertFalse(second["already_captured"])
+
+        alternate_rss = "https://sew.example/other.xml"
+        self.responses[alternate_rss] = SAMPLE_POD_RSS
+        self.assertFalse(list_episodes(self.vault, alternate_rss, fetcher=get)["items"][0]["already_captured"])
+        self.assertEqual(update_subscription_policy(self.vault, sub["sub_id"], region=" GB ")["region"], "gb")
+
+    def test_invalid_apple_track_selectors_are_rejected_before_discovery(self) -> None:
+        def unexpected_request(url: str, _timeout: int) -> bytes:
+            self.fail(f"Unexpected URL: {url}")
+
+        for path, selector in (("us/podcast", "i=1&i=2"), ("podcast", "i=")):
+            apple = f"https://podcasts.apple.com/{path}/systems/id123456789?{selector}"
+            with self.subTest(url=apple), self.assertRaises(WikiError) as context:
+                list_episodes(self.vault, apple, fetcher=unexpected_request)
+            self.assertEqual(context.exception.error_code, ErrorCode.INVALID_INPUT)
 
     def test_youtube_channel_interception_episode_selection_and_subscribe_prompt(self) -> None:
         self.assertTrue(is_youtube_channel_or_playlist_url("https://www.youtube.com/@DwarkeshPatel"))

@@ -242,7 +242,7 @@ class TestM1Capture(unittest.TestCase):
 
     def test_apple_podcast_resumable_failure_then_asr_success(self) -> None:
         responses = {
-            "https://itunes.apple.com/lookup?id=123456&entity=podcastEpisode&limit=200": SAMPLE_APPLE_LOOKUP,
+            "https://itunes.apple.com/lookup?id=123456&entity=podcastEpisode&limit=200&country=us": SAMPLE_APPLE_LOOKUP,
             "https://systems.example.com/rss.xml": SAMPLE_RSS_NO_TRANSCRIPT,
             "https://cdn.example.com/ep7.mp3": b"ID3-fake-mp3-audio",
         }

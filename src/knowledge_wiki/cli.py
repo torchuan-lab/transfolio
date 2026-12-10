@@ -377,6 +377,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_fadd.add_argument("--min-duration", type=int, default=None)
     p_fadd.add_argument("--exclude-keywords", default=None)
     p_fadd.add_argument("--backfill-limit", type=int, default=None)
+    p_fadd.add_argument("--region", metavar="CC", help="Fallback Apple Podcasts storefront.")
+    p_fadd.add_argument("--rss-fallback", metavar="URL", help="Public RSS fallback for a Bilibili channel.")
 
     p_flist = feed_sub.add_parser("list", help="List all subscriptions in the Vault (read-only).")
     _add_human_option(p_flist)
@@ -420,6 +422,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_policy.add_argument("--min-duration", type=int)
     p_policy.add_argument("--exclude-keywords")
     p_policy.add_argument("--backfill-limit", type=int, default=None)
+    p_policy.add_argument("--region", metavar="CC", help="Fallback Apple Podcasts storefront.")
+    p_policy.add_argument("--rss-fallback", metavar="URL", help="Public RSS fallback for a Bilibili channel.")
 
     p_sync = feed_sub.add_parser(
         "sync", help="Discover and capture eligible subscription updates."
@@ -431,6 +435,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_sync.add_argument("--max-asr-minutes", type=int, default=180)
     p_sync.add_argument("--asr", default="auto")
     p_sync.add_argument("--dry-run", action="store_true")
+    p_sync.add_argument(
+        "--clippings-only", action="store_true",
+        help="Import local notes/clippings files without checking subscriptions.",
+    )
     p_sync.add_argument("--retry-failed", action="store_true")
     p_sync.add_argument("--window")
     p_sync.add_argument("--include-backfill", action="store_true")
@@ -1270,6 +1278,8 @@ def main(argv: list[str] | None = None) -> int:
                         else None
                     ),
                     backfill_limit=args.backfill_limit,
+                    region=args.region,
+                    rss_fallback=args.rss_fallback,
                 )
             elif action == "list":
                 subs = list_subscriptions(vault)
@@ -1305,6 +1315,8 @@ def main(argv: list[str] | None = None) -> int:
                         else None
                     ),
                     backfill_limit=args.backfill_limit,
+                    region=args.region,
+                    rss_fallback=args.rss_fallback,
                 )
             elif action == "sync":
                 data = sync_subscriptions(
@@ -1315,6 +1327,8 @@ def main(argv: list[str] | None = None) -> int:
                     max_asr_minutes=args.max_asr_minutes,
                     asr_name=args.asr,
                     dry_run=args.dry_run,
+                    clippings_only=args.clippings_only,
+                    include_clippings=True,
                     retry_failed=args.retry_failed,
                     window=args.window,
                     include_backfill=args.include_backfill,
