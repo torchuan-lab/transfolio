@@ -982,13 +982,13 @@ def main(argv: list[str] | None = None) -> int:
             vault = load_vault(_resolve_vault_arg(getattr(args, "vault", None)))
             if cmd == "skim": data = run_skim(vault, args.source_id, version=args.version, local=args.local, backend=args.backend, force=args.force, refresh=args.refresh, stale_model=args.stale_model)
             elif cmd == "translate": data = run_translate(vault, args.source_id, version=args.version, mode=args.mode, local=args.local, backend=args.backend, force=args.force)
-            else: data = run_digest(vault, args.source_id, version=args.version, depth=args.depth, local=args.local, backend=args.backend, force=args.force, command_template=args.command_template)
+            else: data = run_digest(vault, args.source_id, version=args.version, depth=args.depth, local=args.local, backend=args.backend, force=args.force, command_template=args.command_template, progress_fn=_stderr_progress)
             _emit_result(cmd, data, human=human, vault_path=vault.root); return 0
 
         if cmd == "polish":
             from .local_ops import run_polish
             vault = load_vault(_resolve_vault_arg(getattr(args, "vault", None)))
-            data = run_polish(vault, args.source_id, version=args.version, mode=args.mode, force=args.force)
+            data = run_polish(vault, args.source_id, version=args.version, mode=args.mode, force=args.force, progress_fn=_stderr_progress)
             _emit_result(cmd, data, human=human, vault_path=vault.root); return 0
 
         if cmd == "triage":

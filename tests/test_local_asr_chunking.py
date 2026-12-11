@@ -7,9 +7,11 @@ import threading
 import types
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from io import BytesIO
 from itertools import pairwise
 from pathlib import Path
 from unittest.mock import patch
+from urllib.error import HTTPError
 
 from knowledge_wiki.asr import (
     OpenAIHttpASRAdapter,
@@ -132,6 +134,154 @@ class LocalASRChunkingTests(unittest.TestCase):
         with patch("knowledge_wiki.asr.shutil.which", return_value=None):
             adapter.transcribe(audio, duration_seconds=40)
         self.assertEqual(len(calls), 1)
+
+    def test_prompt_echo_retries_only_the_affected_chunk(self):
+        audio = self.root / "episode.wav"
+        audio.write_bytes(b"audio")
+        prompt = "Glossary terms: OceanBase, Atlas"
+        adapter = OpenAIHttpASRAdapter(vault=self.vault, prompt=prompt)
+
+        def export(args, **kwargs):
+            Path(args[-1]).write_bytes(b"wav chunk")
+
+        replies = [
+            {"text": "Atlas appears in this episode."},
+            {"text": "  Glossary terms:   OceanBase, Atlas.\n"},
+            {"segments": [{"start": 2, "end": 43, "text": "We use OceanBase."}]},
+            {"text": "Thanks for listening."},
+        ]
+        with (
+            patch("knowledge_wiki.asr.probe_audio_duration", return_value=135),
+            patch("knowledge_wiki.asr.detect_silence_points", return_value=[]),
+            patch("knowledge_wiki.asr.shutil.which", return_value="ffmpeg"),
+            patch("knowledge_wiki.asr.subprocess.run", side_effect=export),
+            patch.object(adapter, "_post_audio", side_effect=map(json.dumps, replies)) as post,
+        ):
+            doc = adapter.transcribe(audio)
+        bodies = [call.args[0] for call in post.call_args_list]
+        self.assertEqual([b'name="prompt"' in body for body in bodies], [True, True, False, True])
+        self.assertIn(b'filename="chunk-0001.wav"', bodies[1])
+        self.assertIn(b'filename="chunk-0001.wav"', bodies[2])
+        self.assertEqual(
+            [(seg.id, seg.start, seg.end, seg.text) for seg in doc.segments],
+            [
+                (1, 0, 45, "Atlas appears in this episode."),
+                (2, 47, 88, "We use OceanBase."),
+                (3, 90, 135, "Thanks for listening."),
+            ],
+        )
+        metric = json.loads(next(self.vault.metrics_dir.glob("*.jsonl")).read_text().strip())
+        self.assertEqual(metric["retries"], 1)
+
+    def test_prompt_echo_retry_fails_on_persistent_echo_or_empty_transcript(self):
+        audio = self.root / "short.wav"
+        audio.write_bytes(b"audio")
+        prompt = "Glossary terms: OceanBase, Atlas"
+        adapter = OpenAIHttpASRAdapter(prompt=prompt)
+        echo = {"segments": [
+            {"start": 0, "end": 10, "text": "Glossary terms: OceanBase,"},
+            {"start": 10, "end": 20, "text": "Atlas."},
+        ]}
+        for retry in ({"text": prompt}, {"text": " \n "}, {"text": "..."}):
+            with (
+                self.subTest(retry=retry),
+                patch("knowledge_wiki.asr.probe_audio_duration", return_value=40),
+                patch.object(adapter, "_post_audio", side_effect=[json.dumps(echo), json.dumps(retry)]) as post,
+            ):
+                with self.assertRaises(WikiError) as caught:
+                    adapter.transcribe(audio)
+                self.assertEqual(caught.exception.error_code, ErrorCode.ASR_FAILED)
+                self.assertEqual(caught.exception.stage, "asr")
+                self.assertNotIn(prompt, str(caught.exception))
+                self.assertEqual(
+                    [b'name="prompt"' in call.args[0] for call in post.call_args_list],
+                    [True, False],
+                )
+
+    def test_unusable_promptless_response_is_sanitized(self):
+        audio = self.root / "episode.wav"
+        audio.write_bytes(b"audio")
+        prompt = "Glossary terms: OceanBase, Atlas"
+        adapter = OpenAIHttpASRAdapter(prompt=prompt)
+        for response in (
+            prompt,
+            HTTPError(adapter.endpoint, 502, prompt, {}, BytesIO(prompt.encode())),
+            json.dumps({"segments": [{"text": None}]}),
+            json.dumps({"text": ["invented text"]}),
+            json.dumps(["not a transcript"]),
+            json.dumps({"segments": [{"text": "Speech.", "start": prompt}]}),
+        ):
+            with (
+                self.subTest(response_type=type(response).__name__),
+                patch("knowledge_wiki.asr.probe_audio_duration", return_value=20),
+                patch.object(adapter, "_post_audio", side_effect=[json.dumps({"text": prompt}), response]) as post,
+            ):
+                with self.assertRaises(WikiError) as caught:
+                    adapter.transcribe(audio)
+                self.assertEqual(caught.exception.error_code, ErrorCode.ASR_FAILED)
+                self.assertNotIn(prompt, str(caught.exception))
+                self.assertEqual(post.call_count, 2)
+
+    def test_echo_retry_does_not_trigger_an_extra_auto_start_upload(self):
+        audio = self.root / "short.wav"
+        audio.write_bytes(b"audio")
+        prompt = "Glossary terms: OceanBase"
+        adapter = OpenAIHttpASRAdapter(prompt=prompt, auto_start_hook=lambda: None)
+        with (
+            patch("knowledge_wiki.asr.probe_audio_duration", return_value=20),
+            patch.object(adapter, "_post_audio", side_effect=[json.dumps({"text": prompt}), TimeoutError()]) as post,
+        ):
+            with self.assertRaises(WikiError) as caught:
+                adapter.transcribe(audio)
+        self.assertEqual(caught.exception.error_code, ErrorCode.ASR_UNAVAILABLE)
+        self.assertEqual(post.call_count, 2)
+
+    def test_checkpoint_restarts_at_first_contaminated_chunk(self):
+        audio = self.root / "episode.wav"
+        audio.write_bytes(b"audio")
+        prompt = "Glossary terms: OceanBase, Atlas"
+        adapter = OpenAIHttpASRAdapter(vault=self.vault, prompt=prompt)
+        checkpoint = self.vault.state_dir / "asr-checkpoints" / f"{sha256_file(audio)}.json"
+        exported = []
+
+        def export(args, **kwargs):
+            path = Path(args[-1])
+            exported.append(path.name)
+            path.write_bytes(b"wav chunk")
+
+        with (
+            patch("knowledge_wiki.asr.probe_audio_duration", return_value=225),
+            patch("knowledge_wiki.asr.detect_silence_points", return_value=[]),
+            patch("knowledge_wiki.asr.shutil.which", return_value="ffmpeg"),
+            patch("knowledge_wiki.asr.subprocess.run", side_effect=export),
+        ):
+            original = json.dumps({"text": "Cached speech."})
+            with patch.object(adapter, "_post_audio", side_effect=[original] * 3 + [TimeoutError("interrupted")]):
+                with self.assertRaises(WikiError):
+                    adapter.transcribe(audio)
+            prior = json.loads(checkpoint.read_bytes())
+            self.assertEqual(len(prior["completed"]), 3)
+            prior["completed"][1]["segments"][0]["text"] = prompt + "."
+            checkpoint.write_text(json.dumps(prior))
+
+            exported.clear()
+            with patch.object(adapter, "_post_audio", return_value='{"segments": []}') as retry:
+                with self.assertRaises(WikiError) as caught:
+                    adapter.transcribe(audio)
+            self.assertEqual(caught.exception.error_code, ErrorCode.ASR_FAILED)
+            retry.assert_called_once()
+            self.assertNotIn(b'name="prompt"', retry.call_args.args[0])
+            self.assertEqual(exported, ["chunk-0001.wav"])
+            self.assertEqual(json.loads(checkpoint.read_bytes())["completed"][0], prior["completed"][0])
+
+            exported.clear()
+            progress = []
+            with patch.object(adapter, "_post_audio", return_value='{"text":"Rechecked speech."}'):
+                doc = adapter.transcribe(audio, progress_fn=progress.append)
+        self.assertEqual(exported, [f"chunk-{number:04d}.wav" for number in range(1, 5)])
+        self.assertIn("[ASR] Resuming with 1/5 chunks complete", progress)
+        self.assertEqual([seg.text for seg in doc.segments], ["Cached speech."] + ["Rechecked speech."] * 4)
+        self.assertFalse(checkpoint.exists())
 
     def test_chunk_checkpoint_resumes_only_unfinished_chunks(self):
         audio = self.root / "episode.mp3"

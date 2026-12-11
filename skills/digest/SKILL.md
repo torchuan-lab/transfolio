@@ -2,12 +2,12 @@
 name: digest
 contract_version: "1.0"
 description: Draft, upgrade, or revise a validated reading manuscript from a captured paper, transcript, or article in a Knowledge Wiki Vault.
-trigger: After a ready `folio capture` or `folio import` result, or when the user requests a skim, deep digest, translation, or targeted rewrite of captured evidence.
+trigger: After a ready `folio capture` or `folio import` result, or when the user requests a skim, transcript polish, deep digest, translation, or targeted rewrite of captured evidence.
 ---
 
 # Digest (v3.0)
 
-Read the ready source at `sources/<source-id>/<version>/evidence.md` and its sibling `metadata.json`. Pin the source version from the capture or existing manuscript. Write reading digests to `library/<source-id>/<version>/digest.md` and standalone translations to the sibling `translation.md`. Keep each manuscript and its validation report in that version's library directory. Leave `sources/`, published `wiki/`, and Git HEAD untouched.
+Pin the source version from the ready capture or existing manuscript. Check the effective privacy scope before sharing source material with an external runtime. Read `sources/<source-id>/<version>/evidence.md` and its sibling `metadata.json` through an eligible runtime. Write reading digests to `library/<source-id>/<version>/digest.md` and standalone translations to the sibling `translation.md`. Keep each manuscript and its validation report in that version's library directory. Leave `sources/`, published `wiki/`, and Git HEAD untouched.
 
 ## Route and read
 
@@ -16,6 +16,63 @@ Read the ready source at `sources/<source-id>/<version>/evidence.md` and its sib
 - Prefer `wiki_read_evidence`, `wiki_validate_digest`, and `wiki_topics` on the `knowledge-wiki` MCP server. Pass the Vault and version explicitly where supported. `MCP_PROFILES` (`bridge`, `reader`, `full`) determines available tools. If a profile excludes a tool, use `repair_hints.cli_alternative` with the same arguments. If no tool is exposed, use `folio evidence`, `folio validate-digest`, or `folio topics`.
 - Read bounded windows using the returned one-based physical line numbers. Follow `next_start_line` through the needed range. `folio --vault "<vault>" evidence "<source-id>" --version "<version>" --start-line 1 --max-lines 200` reads the first window.
 - Follow the user's selected order for batches. Track success, failure, and remaining episodes separately. Label `is_short_clip: true` items as `短视频/Shorts` and report progress for full episodes separately.
+
+## Read a long podcast in an Agent runtime
+
+Use the Python environment that runs TransFolio for the Python commands below. From the source checkout, prefix the command with `PYTHONPATH=src`. Pin the ready capture's source ID and version. Before an external Agent reads the transcript or accompanying notes, run this check on the host. It reads the Vault privacy setting, the registered source and the pinned version's privacy.
+
+```sh
+python3 - "<vault>" "<source-id>" "<version>" <<'PY'
+import sys
+from pathlib import Path
+
+from knowledge_wiki.evidence import source_evidence_path
+from knowledge_wiki.privacy import effective_source_privacy_by_id
+from knowledge_wiki.vault import load_vault
+
+root, source_id, version = sys.argv[1:]
+vault = load_vault(Path(root))
+if not source_evidence_path(vault, source_id, version).is_file():
+    sys.exit("Pinned evidence is missing")
+print(effective_source_privacy_by_id(vault, source_id, version=version))
+PY
+```
+
+Before drafting or running a generator, check the requested scope and whether the manuscript already exists for the pinned version. Reuse or validate an existing manuscript for ordinary requests. Replace it only when the user asks for a rewrite. Prepare and validate a replacement in a temporary Vault copy before updating the requested file. For a partial rewrite, follow [Upgrade or rewrite](#upgrade-or-rewrite).
+
+For an eligible `public` transcript, use the current Agent runtime with this skill to draft a requested polished transcript or deep digest from pinned evidence. Start an interactive Codex session with `folio --vault "<vault>" agent --tool codex`. From a shell, `folio --vault "<vault>" digest "<source-id>" --version "<version>" --backend codex` runs the existing headless deep digest and refreshes the library index after validation. Use it for a new digest or in the temporary Vault copy for an approved rewrite because it replaces an existing draft. For an Agent-written deep digest, follow the transcript profile, run `validate-digest` as below, and refresh the index after it passes.
+
+For `local_only` or an explicitly local request, use `folio --vault "<vault>" polish "<source-id>" --version "<version>"` or `folio --vault "<vault>" digest "<source-id>" --version "<version>" --local` with the configured loopback model. Check it with `folio --vault "<vault>" model status`. Sample the beginning, middle and closing. Use `repair_hints` to fix failed checks in the corresponding windows, and record first-release local-model prose quality issues for follow-up.
+
+For an Agent-written `skim.md`, set `depth: skim` and run `folio --vault "<vault>" validate-digest "<source-id>" "library/<source-id>/<version>/skim.md" --version "<version>" --depth skim`. The existing `folio skim` workflow also generates the structured snapshot `card.json`.
+
+### Draft an Agent-written polished transcript
+
+Write `library/<source-id>/<version>/polished.md` for the requested source. Use the [standalone translation frontmatter](#write-and-validate-a-standalone-translation) with `type: transcript-polish`, the requested `translation_mode`, and the pinned source fields and evidence backlink. Write one non-empty target-language passage per non-empty source SEG in order, retaining the source timestamp and any existing speaker label. On the same physical line, put the prefix and the polished text, such as `[SEG-0001] [00:00:00-00:00:45] [Host] Polished passage.` Use the timecodes from `evidence.md` with no spaces around the range hyphen. Follow the original segment boundaries even across an interrupted sentence. In `bilingual` mode, put the exact original text on a `>` line with the same prefix, followed by a blank line and the polished line.
+
+The validator writes `polish_validation.json`. Refresh the index after validation succeeds.
+
+```sh
+python3 - "<vault>" "<source-id>" "<version>" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+from knowledge_wiki.digest import validate_polish
+from knowledge_wiki.local_ops import rebuild_library_index
+from knowledge_wiki.vault import load_vault
+
+root, source_id, version = sys.argv[1:]
+vault = load_vault(Path(root))
+report = validate_polish(vault, source_id, Path("library", source_id, version, "polished.md"), version=version)
+print(json.dumps(report, ensure_ascii=False, indent=2))
+if not report["valid"]:
+    sys.exit(2)
+rebuild_library_index(vault)
+PY
+```
+
+For an Agent-written skim or deep digest, call the same `rebuild_library_index(vault)` after `validate-digest` reports `valid: true`. For a topic proposal, pass pinned citation excerpts to `llm-wiki` for `seal` and review.
 
 ## Apply language and auxiliary context
 

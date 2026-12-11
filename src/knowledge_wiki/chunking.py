@@ -246,8 +246,11 @@ def chunk_transcript_segments(segments: list[dict[str, Any]], *, max_input_token
             f"{'[' + str(s.get('speaker')) + '] ' if include_speakers and s.get('speaker') else ''}{s.get('text', '')}"
             for s in [*batch, segment]
         )
-        elapsed = float(segment.get("start", 0) or 0) - float(start or 0) if isinstance(segment.get("start"), (int, float)) else 0
-        if batch and (len(batch) >= max_segments or estimate_tokens(candidate) > max_input_tokens or (target_minutes and elapsed >= target_minutes * 60)):
+        end = segment.get("end")
+        if not isinstance(end, (int, float)):
+            end = segment.get("start")
+        elapsed = end - start if start is not None and isinstance(end, (int, float)) else 0
+        if batch and (len(batch) >= max_segments or estimate_tokens(candidate) > max_input_tokens or (target_minutes and elapsed > target_minutes * 60)):
             result.append(_transcript_window(result, batch, include_speakers=include_speakers)); batch = []; start = None
         if start is None and isinstance(segment.get("start"), (int, float)):
             start = segment["start"]

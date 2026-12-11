@@ -77,6 +77,8 @@ Put citation IDs beside their claims and define each one under `## Sources` or `
 - [S1] `source-id` (`version`): "verbatim excerpt from the bound evidence"
 ```
 
+For a podcast, locate the claim by its `SEG-xxxx` ID or timestamp in the bound `evidence.md` and copy the exact excerpt into the citation. Use the skim, polish, or digest to navigate back to that passage.
+
 Write links relative to the **published page** in `wiki/`, even when drafting elsewhere. Default to `standard_markdown`, using `[topic](./topic-id.md)` and `[evidence](../sources/<id>/<version>/evidence.md)`. If `link_style` in `.knowledge-wiki/config.json` is `obsidian_wikilink`, use `[[wiki/<topic-id>|title]]` and `[[sources/<id>/<version>/evidence|source]]`. Link only to published topics and evidence authorized by the snapshot.
 
 ## Review and decide
@@ -112,6 +114,8 @@ folio --vault "<vault>" reject <proposal-id> --revision <n>
 ```
 
 Run only the command corresponding to the user's decision. Keep each amended candidate and summary in its run directory. After publication, show the commit and any `index_budget_exceeded` warning. The commit contains the formal changes, `wiki/_index.md`, and the appended `wiki/_log.md` entry.
+
+Verify the new topic with `folio --vault "<vault>" show <topic-id>` or find it with the read-only `topics` and `search` commands. For an evidence recheck, use `folio --vault "<vault>" prepare <topic-id> --dream`. For a requested daily issue, use `folio --vault "<vault>" briefing build` and report the issue path.
 
 For `STALE_BASELINE`, surface the reasons and run the original preparation again against the latest page and evidence. Carry forward the user's edits, reconcile conflicts with the newer published page, and recheck quotes and versions against the new snapshot. Seal the rebased draft in its new run directory and request approval on the new card. Approval applies to the exact revision on its card. If a historical revert becomes stale, prepare it again from the requested commit and show the updated impact.
 

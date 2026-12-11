@@ -40,6 +40,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Streamlined `./install.sh` onboarding summary (PATH quick-fix, `TRANSFOLIO_VAULT`, `folio agent` / `folio demo --human` / `folio asr setup` paths), `folio demo` `try_commands`, `skills/capture/SKILL.md`, and bilingual READMEs (MCP profile comparison table, local vs `--uvx` config examples, and WSL note).
 
 ### Fixed
+- Podcast ASR retries a full glossary prompt echo once without the prompt, including when resuming a cached chunk. An unusable retry preserves the verified prefix and reports the failure without quoting the response.
+- Podcast polish generates each segment independently, checks the finished transcript against its timestamps, and detects duplicate long passages translated from different source segments. Older machine-generated drafts are regenerated on first use, and edits made after validation are protected.
+- Local transcript digests ask for the minimum detail required by each window. If a multi-segment window is still too short after a retry, the final repair divides that window once. Failed checks identify the affected segment range.
+- Local podcast digests measure windows through the last segment’s end and retain closing excerpts when shortening overview inputs. Transcript polish recognizes inline timestamps in older SEG-range drafts and identifies missing passages by SEG and time. Both commands report progress on stderr.
 - ASR endpoint overrides inherit the Vault's configured credential only when the override has the same origin.
 - `folio demo --force` preserves the previous Vault and attachments in separate sibling backups and reports their paths.
 - RSS and Atom sync select episodes by exact GUID and verify the captured source ID before marking an episode complete.

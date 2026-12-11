@@ -31,7 +31,9 @@ TransFolio 用标准 Markdown + Git 保存本地 Vault，整理稿和正式知�
 
 ### 本地认知加工算子
 
-使用 `folio skim <source_id> [--local] [--force] [--refresh] [--stale-model]` 生成速览卡片；使用 `folio translate <source_id> [--mode full|bilingual] [--local] [--force]` 生成译文；使用 `folio polish <source_id> [--version <ver>] [--mode full|bilingual] [--force] [--human]` 生成带证据锚点并经过校验的逐字精炼稿；使用 `folio digest <source_id> [--depth deep|skim] [--local] [--backend auto|local|codex|claude|command] [--force]` 生成深读稿；使用 `folio triage <source_id> [source_id ...] [--version <ver>] [--force] [--human]` 对来源进行有界兴趣评分。精炼稿独立写入 `polished.md` 和 `polish_validation.json`。旧版本地摘要可用 `folio digest <source_id> --local --force` 重新生成全集总览。`triage.json` 保存评分与建议，可与 `skim.md`、`digest.md`、`translation.md`、`polished.md` 并存。
+使用 `folio skim <source_id> [--local] [--force] [--refresh] [--stale-model]` 生成速览卡片；使用 `folio translate <source_id> [--mode full|bilingual] [--local] [--force]` 生成译文；使用 `folio polish <source_id> [--version <ver>] [--mode full|bilingual] [--force] [--human]` 生成带证据锚点并经过校验的逐字精炼稿；使用 `folio digest <source_id> [--depth deep|skim] [--local] [--backend auto|local|codex|claude|command] [--force]` 生成深读稿；使用 `folio triage <source_id> [source_id ...] [--version <ver>] [--force] [--human]` 对来源进行有界兴趣评分。精炼稿独立写入 `polished.md` 和 `polish_validation.json`。`triage.json` 保存评分与建议，可与 `skim.md`、`digest.md`、`translation.md`、`polished.md` 并存。
+
+播客精炼逐段调用模型，将正文与原始时间戳、说话人对应。新稿每个原文段至少需要一次模型调用，长节目请预留相应时间。对于程序生成、有逐段记录的旧精炼稿，默认运行会逐段复核，仅重新生成未通过的段落。缺少逐段记录的旧机器稿需要整集重做。若本地深读稿的总览需要升级，运行 `folio digest <source_id> --local` 会复用仍匹配的分段正文，重新生成总览。再次运行相同命令会复用已校验的当前稿件。对未改动的深读稿运行 `folio validate-digest` 后也可继续复用。加 `--force` 会重新生成整集程序稿，两条命令都会保留人工编辑。
 
 使用 `folio briefing [show]` 只读查看简报，缺刊时会提示生成命令。用 `--period daily|weekly`、`--date YYYY-MM-DD` 或 `--week YYYY-Www` 选择期数，`--show-skipped` 查看跳过条目，`--human` 适合在终端阅读。
 

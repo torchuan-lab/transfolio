@@ -973,10 +973,38 @@ def validate_digest(
         "errors": errors,
         "warnings": warnings,
     }
-    if write_report:
+    # The headless runner's private staging Vault has neither Git nor a lock and cannot confer local ownership.
+    if (write_report and kind == "transcript" and abs_digest.name == "digest.md"
+            and (vault.lock_path.exists() or (vault.root / ".git").exists())):
+        with vault.write_lock():
+            if abs_digest.read_bytes() != digest_bytes or evidence_path.read_bytes() != evidence_bytes:
+                raise WikiError(ErrorCode.STALE_BASELINE, "Digest or evidence changed during validation.")
+            _carry_generation_receipt(validation_path, vault.relpath(validation_path), report, "digest")
+            atomic_write_json(validation_path, report)
+    elif write_report:
         atomic_write_json(validation_path, report)
     report["validation_path"] = vault.relpath(validation_path)
     return report
+
+
+def _carry_generation_receipt(path: Path, relative_path: str, report: dict[str, Any], artifact: str) -> None:
+    # Only a generator persists validation_path. An independent validator can preserve that ownership.
+    try:
+        previous = json.loads(path.read_bytes())
+    except (FileNotFoundError, ValueError, UnicodeDecodeError):
+        return
+    identity = ("source_id", "version", "evidence_path", "evidence_sha256", f"{artifact}_path", f"{artifact}_sha256")
+    if (not isinstance(previous, dict) or previous.get("validation_path") != relative_path
+            or any(previous.get(key) != report[key] for key in identity)):
+        return
+    if artifact == "polish" and (
+        previous.get("mode") != report["mode"] or not isinstance(previous.get("quality_metrics"), dict)
+        or previous["quality_metrics"].get("target_language") != report["quality_metrics"].get("target_language")
+    ):
+        return
+    report["validation_path"] = relative_path
+    if "generation_method" in previous:
+        report["generation_method"] = previous["generation_method"]
 
 
 _ORIGINAL_LABEL_RE = re.compile(
@@ -992,6 +1020,13 @@ _MEDIA_TIME = r"\d{2,}:[0-5]\d:[0-5]\d(?:[.,]\d{1,3})?"
 _MEDIA_ANCHOR_RE = re.compile(
     r"^ {0,3}(?:#{1,6}\s+)?(?:[*-]\s+)?(?P<opening>[`\[])?"
     rf"(?P<start>{_MEDIA_TIME})(?:[ \t]*(?:-->|[-–—])[ \t]*(?P<end>{_MEDIA_TIME}))?",
+)
+_POLISH_SEG_ID_RE = re.compile(r"^\[SEG-(\d+)\] ")
+_POLISH_WINDOW_RE = re.compile(
+    rf"^\[SEG-(\d+)[–-]SEG-(\d+)\] \(({_MEDIA_TIME}) - ({_MEDIA_TIME})\)$", re.MULTILINE
+)
+_POLISH_PASSAGE_RE = re.compile(
+    rf"(?<!\S)(?:\[SEG-(\d+)\][ \t]+)?(\[{_MEDIA_TIME}-{_MEDIA_TIME}\])"
 )
 
 
@@ -1035,7 +1070,8 @@ def _translation_links(
 
 
 def _bilingual_target_body(
-    body: str, evidence_targets: set[tuple[str, bool]], *, polish: bool = False,
+    body: str, evidence_targets: set[tuple[str, bool]], *,
+    polish: bool = False, allow_symbol_cues: bool = False,
 ) -> tuple[str, int, int]:
     lines = []
     pending: list[str] = []
@@ -1099,7 +1135,11 @@ def _bilingual_target_body(
                 if not pending:
                     lines.append(line)
                 continue
-            has_target = bool(_effective_text_stats(_translation_prose(line, evidence_targets))[0])
+            target_prose = _translation_prose(line, evidence_targets)
+            has_target = bool(
+                _effective_text_stats(target_prose)[0]
+                or (allow_symbol_cues and polish_target_start and target_prose.strip())
+            )
             if pending:
                 if any(text.strip(" >\t") for text in pending) and (
                     previous_target or (not boundary and has_target) or (polish_target_start and has_target)
@@ -1151,6 +1191,189 @@ def _translation_blocks(body, locate, evidence_targets):
         lines.append(_translation_prose(line, evidence_targets))
     if anchors or lines:
         yield anchors, "\n".join(lines)
+
+
+def _polish_recorded_times(segment: dict[str, Any]) -> tuple[str, str]:
+    return format_timestamp(float(segment["start"])), format_timestamp(float(segment["end"]))
+
+
+def _polish_segment_prefix(
+    segment: dict[str, Any], times: tuple[str, str], *, evidence: bool = False,
+) -> str:
+    start, end = times
+    separator = " - " if evidence else "-"
+    speaker = f" [{segment['speaker']}]" if segment.get("speaker") else ""
+    return f"[SEG-{int(segment['id']):04d}] [{start}{separator}{end}]{speaker}"
+
+
+def _polish_evidence_times(
+    evidence: str, segments: list[dict[str, Any]],
+) -> dict[int, tuple[str, str]]:
+    """Use the pinned display times, allowing only transcript.json's millisecond quantization."""
+    source_lines = [line for line in evidence.splitlines() if _POLISH_SEG_ID_RE.match(line)]
+    times = {}
+    if len(source_lines) == len(segments):
+        for line, seg in zip(source_lines, segments, strict=True):
+            match = re.match(rf"^\[SEG-\d+\] \[({_MEDIA_TIME}) - ({_MEDIA_TIME})\] ", line)
+            if not match:
+                break
+            pair = match[1], match[2]
+            original = " ".join(seg["text"].split())
+            if line != f"{_polish_segment_prefix(seg, pair, evidence=True)} {original}":
+                break
+            # Evidence was rendered before start/end were rounded to milliseconds.
+            if any(
+                stamp not in {format_timestamp(float(seg[key]) + offset) for offset in (-0.0005, 0, 0.0005)}
+                for key, stamp in zip(("start", "end"), pair, strict=True)
+            ):
+                break
+            times[int(seg["id"])] = pair
+    if len(times) != len(segments) or len(source_lines) != len(segments):
+        raise WikiError(ErrorCode.STALE_BASELINE, "Transcript segments no longer match the pinned evidence.")
+    return times
+
+
+def _record_polish_prose(
+    seen: dict[str, tuple[int, str]], segment: dict[str, Any], prose: str,
+) -> int | None:
+    # Short acknowledgements can legitimately share a translation.
+    if sum(ch.isalnum() for ch in prose) < 80:
+        return None
+    body = " ".join(prose.split())
+    original = " ".join(segment["text"].split())
+    previous = seen.setdefault(body, (int(segment["id"]), original))
+    return previous[0] if previous[1] != original else None
+
+
+def _polish_transcript_blocks(
+    body: str, evidence: str, segments: list[dict[str, Any]], mode: str,
+    evidence_targets: set[tuple[str, bool]], errors: list[dict[str, Any]],
+) -> list[tuple[list[int], str]]:
+    """Bind each target and optional original quote to the same pinned segment."""
+    by_id = {int(seg["id"]): seg for seg in segments}
+    try:
+        times = _polish_evidence_times(evidence, segments)
+    except WikiError as exc:
+        errors.append({"error_code": exc.error_code, "message": exc.message})
+        return []
+    if _POLISH_WINDOW_RE.search(body):
+        body = _expand_polish_windows(body, segments, times, mode, errors)
+    blocks: list[tuple[list[int], str]] = []
+    seen: dict[str, tuple[int, str]] = {}
+    quotes: list[str] = []
+    for line in body.splitlines():
+        line = line.strip()
+        if not line or not _translation_prose(line, evidence_targets).strip():
+            continue
+        if mode == "bilingual" and line.startswith(">"):
+            quotes.append(line[1:].strip())
+            continue
+        match = _POLISH_SEG_ID_RE.match(line)
+        seg_id = int(match[1]) if match else None
+        seg = by_id.get(seg_id) if seg_id is not None else None
+        prefix = _polish_segment_prefix(seg, times[seg_id]) if seg is not None else ""
+        if seg is None or not line.startswith(prefix + " "):
+            errors.append({"error_code": ErrorCode.INVALID_INPUT,
+                           "message": "Expected the exact SEG, time range and speaker from the pinned segment.",
+                           "repair_hints": {"segment_id": seg_id}})
+            quotes.clear()
+            continue
+        original = " ".join(seg["text"].split())
+        if mode == "bilingual" and quotes != [f"{prefix} {original}"]:
+            errors.append({"error_code": ErrorCode.INVALID_INPUT, "message": "Bilingual original differs from its pinned segment.",
+                           "repair_hints": {"segment_id": seg_id}})
+        quotes.clear()
+        prose = line[len(prefix):].strip()
+        if not any(ch.isalnum() for ch in original):
+            if prose != original:
+                errors.append({"error_code": ErrorCode.INVALID_INPUT,
+                               "message": "Expected the exact original text for a non-speech segment.",
+                               "repair_hints": {"segment_id": seg_id}})
+                prose = ""
+        elif not any(ch.isalnum() for ch in prose):
+            prose = ""
+        if (other := _record_polish_prose(seen, seg, prose)) is not None:
+            errors.append({"error_code": ErrorCode.INVALID_INPUT,
+                           "message": "Different source segments have identical long polished prose.",
+                           "repair_hints": {"segment_ids": [other, seg_id]}})
+        blocks.append(([seg_id], prose))
+    if quotes or [ids[0] for ids, _ in blocks] != list(by_id):
+        errors.append({"error_code": ErrorCode.INVALID_INPUT,
+                       "message": "Expected one polished passage per source segment, in source order."})
+    return blocks
+
+
+def _expand_polish_windows(
+    body: str, segments: list[dict[str, Any]], times: dict[int, tuple[str, str]],
+    mode: str, errors: list[dict[str, Any]],
+) -> str:
+    """Read older multi-SEG windows as individual, timestamp-bound passages."""
+    headers = list(_POLISH_WINDOW_RE.finditer(body))
+    lines = [body[:headers[0].start()]]
+    positions = {int(seg["id"]): i for i, seg in enumerate(segments)}
+    for index, header in enumerate(headers):
+        start = positions.get(int(header[1]))
+        end = positions.get(int(header[2]))
+        if (start is None or end is None or start > end
+                or header[3] not in {times[int(header[1])][0], _polish_recorded_times(segments[start])[0]}
+                or header[4] not in {times[int(header[2])][1], _polish_recorded_times(segments[end])[1]}):
+            errors.append({"error_code": ErrorCode.INVALID_INPUT, "message": "Invalid polish window range."})
+            continue
+        window_end = headers[index + 1].start() if index + 1 < len(headers) else len(body)
+        content = body[header.end():window_end].strip()
+        quotes = []
+        while content.startswith(">"):
+            quote, _, content = content.partition("\n")
+            quotes.append(quote.strip())
+            content = content.lstrip()
+        window = segments[start:end + 1]
+        originals: dict[int, str] = {}
+        if mode == "bilingual":
+            offset = 0
+            for seg in window:
+                sid = int(seg["id"])
+                source = seg["text"].strip()
+                original = " ".join(source.split())
+                for pair in dict.fromkeys((times[sid], _polish_recorded_times(seg))):
+                    prefix = _polish_segment_prefix(seg, pair)
+                    one_line = [f"> {prefix} {original}"]
+                    old_lines = [f"> {line.rstrip()}" for line in f"{prefix} {source}".splitlines() if line.strip()]
+                    matched = next((part for part in (one_line, old_lines)
+                                    if quotes[offset:offset + len(part)] == part), None)
+                    if matched is not None:
+                        originals[sid] = f"> {_polish_segment_prefix(seg, times[sid])} {original}"
+                        offset += len(matched)
+                        break
+                else:
+                    break
+            if len(originals) != len(window) or offset != len(quotes):
+                errors.append({"error_code": ErrorCode.INVALID_INPUT, "message": "Unexpected polish window originals."})
+        elif quotes:
+            errors.append({"error_code": ErrorCode.INVALID_INPUT, "message": "Unexpected polish window originals."})
+        markers = list(_POLISH_PASSAGE_RE.finditer(content))
+        if not markers or markers[0].start() or len(markers) > len(window):
+            errors.append({"error_code": ErrorCode.INVALID_INPUT, "message": "Expected timestamped polish passages."})
+            continue
+        ids_by_time: dict[str, list[int]] = {}
+        for seg in window:
+            sid = int(seg["id"])
+            for pair in {times[sid], _polish_recorded_times(seg)}:
+                ids_by_time.setdefault(f"[{pair[0]}-{pair[1]}]", []).append(sid)
+        for i, marker in enumerate(markers):
+            ids = ids_by_time.get(marker[2], [])
+            if marker[1] is not None:
+                ids = [sid for sid in ids if sid == int(marker[1])]
+            if len(ids) != 1:
+                errors.append({"error_code": ErrorCode.INVALID_INPUT, "message": "Polish timestamp has no unique source segment."})
+                continue
+            seg_id = ids[0]
+            stop = markers[i + 1].start() if i + 1 < len(markers) else len(content)
+            passage = " ".join(content[marker.end(2):stop].split())
+            if seg_id in originals:
+                lines.append(originals[seg_id])
+            first, last = times[seg_id]
+            lines.append(f"[SEG-{seg_id:04d}] [{first}-{last}] {passage}")
+    return "\n".join(lines)
 
 
 def _translation_line_anchors(
@@ -1225,8 +1448,13 @@ def _translation_transcript_anchors(
 
 def _check_translation_transcript(
     blocks: list[tuple[list[int], str]], segments: list[dict[str, Any]], errors: list[dict[str, Any]],
+    *, allow_symbol_cues: bool = False,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-    covered = {seg_id for ids, prose in blocks if _effective_text_stats(prose)[0] for seg_id in ids}
+    covered = {
+        seg_id for ids, prose in blocks
+        if _effective_text_stats(prose)[0] or (allow_symbol_cues and prose and not any(ch.isalnum() for ch in prose))
+        for seg_id in ids
+    }
     missing = [{"id": int(seg["id"]), "start": format_timestamp(float(seg["start"])),
                 "end": format_timestamp(float(seg["end"]))} for seg in segments if int(seg["id"]) not in covered]
     total = len(segments)
@@ -1335,11 +1563,12 @@ def _validate_translation_artifact(
     ):
         errors.append(issue)
     checked, evidence_targets, broken = _translation_links(vault, manuscript, evidence_path, body, errors)
+    transcript_polish = kind == "transcript" and artifact_kind == "polish"
     target_body = body
     pair_count = 0
     if mode == "bilingual":
         target_body, pair_count, unpaired = _bilingual_target_body(
-            body, evidence_targets, polish=artifact_kind == "polish"
+            body, evidence_targets, polish=artifact_kind == "polish", allow_symbol_cues=transcript_polish,
         )
         if not pair_count or unpaired:
             errors.append({"error_code": ErrorCode.INVALID_INPUT,
@@ -1354,10 +1583,15 @@ def _validate_translation_artifact(
         if not transcript_path.is_file():
             errors.append({"error_code": ErrorCode.SOURCE_UNAVAILABLE, "message": "Transcript segment data is missing.",
                            "repair_hints": {"expected_path": vault.relpath(transcript_path)}})
-        blocks = list(_translation_blocks(target_body, lambda line: _translation_transcript_anchors(line, segments),
-                                          evidence_targets))
+        if artifact_kind == "polish":
+            blocks = _polish_transcript_blocks(body, evidence_text, segments, mode, evidence_targets, errors)
+        else:
+            blocks = list(_translation_blocks(target_body, lambda line: _translation_transcript_anchors(line, segments),
+                                              evidence_targets))
         source = "\n".join(str(seg["text"]) for seg in segments)
-        coverage, missing_segments = _check_translation_transcript(blocks, segments, errors)
+        coverage, missing_segments = _check_translation_transcript(
+            blocks, segments, errors, allow_symbol_cues=transcript_polish,
+        )
     else:
         blocks = list(_translation_blocks(target_body, lambda line: _translation_line_anchors(line, evidence_targets),
                                           evidence_targets))
@@ -1420,7 +1654,13 @@ def _validate_translation_artifact(
         "errors": errors,
         "warnings": [],
     }
-    if write_report:
+    if write_report and artifact_kind == "polish" and kind == "transcript":
+        with vault.write_lock():
+            if manuscript.read_bytes() != manuscript_bytes or evidence_path.read_bytes() != evidence_bytes:
+                raise WikiError(ErrorCode.STALE_BASELINE, "Polish or evidence changed during validation.")
+            _carry_generation_receipt(report_path, vault.relpath(report_path), report, "polish")
+            atomic_write_json(report_path, report)
+    elif write_report:
         atomic_write_json(report_path, report)
     report["validation_path"] = vault.relpath(report_path)
     return report

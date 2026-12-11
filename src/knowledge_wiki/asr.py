@@ -387,31 +387,47 @@ def transcribe_audio(
     return adapter.transcribe(audio_path, **options)
 
 
+def _echoes_asr_prompt(segments: list[TranscriptSegment], prompt: str | None) -> bool:
+    if not prompt:
+        return False
+
+    def normalize(text: str) -> str:
+        return " ".join(text.split()).rstrip(".!?。！？").rstrip()
+
+    expected = normalize(prompt)
+    return bool(expected) and (
+        any(normalize(segment.text) == expected for segment in segments)
+        or normalize(" ".join(segment.text for segment in segments)) == expected
+    )
+
+
 def _read_completed_asr_chunks(
-    checkpoint: Path, identity: str, chunks: list[tuple[float, float]],
-) -> list[tuple[str, list[TranscriptSegment]]]:
+    checkpoint: Path, identity: str, chunks: list[tuple[float, float]], *, prompt: str | None,
+) -> tuple[list[tuple[str, list[TranscriptSegment]]], bool]:
     try:
         payload = json.loads(checkpoint.read_text(encoding="utf-8"))
         if payload["identity"] != identity:
-            return []
+            return [], False
         records = payload["completed"]
         if not isinstance(records, list) or len(records) > len(chunks):
-            return []
+            return [], False
         completed = []
         for record, (start, end) in zip(records, chunks, strict=False):
             language, segments = record["language"], record["segments"]
             if not isinstance(language, str) or not isinstance(segments, list):
-                return []
+                return [], False
             parsed = [TranscriptSegment(**segment) for segment in segments]
             for segment in parsed:
                 if (not isinstance(segment.text, str) or not segment.text.strip()
                         or not math.isfinite(segment.start) or not math.isfinite(segment.end)
                         or not 0 <= segment.start <= segment.end <= end - start):
-                    return []
+                    return [], False
+            if _echoes_asr_prompt(parsed, prompt):
+                return completed, True
             completed.append((language, parsed))
-        return completed
+        return completed, False
     except (FileNotFoundError, KeyError, TypeError, ValueError, OverflowError):
-        return []
+        return [], False
 
 
 DEFAULT_ASR_ENDPOINT = "http://127.0.0.1:8000/v1/audio/transcriptions"
@@ -521,7 +537,35 @@ class OpenAIHttpASRAdapter:
         with _open_asr_request(req, timeout=self.timeout_seconds) as resp:
             return resp.read().decode("utf-8", errors="replace")
 
-    def _transcribe_single_file(self, audio_path: Path, *, language: str, duration_seconds: float | None, prompt: str | None) -> TranscriptDocument:
+    def _transcribe_single_file(
+        self, audio_path: Path, *, language: str, duration_seconds: float | None,
+        cached_echo: bool = False,
+    ) -> TranscriptDocument:
+        if not cached_echo:
+            doc = self._request_transcript(
+                audio_path, language=language, duration_seconds=duration_seconds, prompt=self.prompt,
+            )
+            if not _echoes_asr_prompt(doc.segments, self.prompt):
+                return doc
+
+        self._retries += 1
+        doc = self._request_transcript(
+            audio_path, language=language, duration_seconds=duration_seconds, prompt=None, allow_auto_start=False,
+        )
+        if _echoes_asr_prompt(doc.segments, self.prompt) or not any(
+            char.isalnum() for segment in doc.segments for char in segment.text
+        ):
+            raise WikiError(
+                ErrorCode.ASR_FAILED,
+                "ASR echoed its prompt and the retry produced no usable transcript.",
+                stage="asr",
+            )
+        return doc
+
+    def _request_transcript(
+        self, audio_path: Path, *, language: str, duration_seconds: float | None,
+        prompt: str | None, allow_auto_start: bool = True,
+    ) -> TranscriptDocument:
         boundary = "----KnowledgeWikiASRBoundary7MA4YWxkTrZu0gW"
         parts: list[bytes] = []
         def add_field(name: str, value: str) -> None:
@@ -535,40 +579,53 @@ class OpenAIHttpASRAdapter:
         try:
             raw = self._post_audio(body, boundary)
         except HTTPError as exc:
-            detail = ""
-            try:
-                detail = exc.read().decode("utf-8", errors="replace")[:400]
-            except OSError:
-                pass
-            finally:
-                exc.close()
-            raise WikiError(ErrorCode.ASR_FAILED, f"ASR endpoint ({self.endpoint}) returned HTTP {exc.code}: {detail or exc.reason}", stage="asr", repair_hints={"endpoint": self.endpoint, "model": self.model}) from exc
-        except (URLError, TimeoutError, OSError) as exc:
-            if self._auto_start_hook is not None:
+            exc.close()
+            raise WikiError(ErrorCode.ASR_FAILED, f"ASR endpoint returned HTTP {exc.code}.", stage="asr", repair_hints={"endpoint": self.endpoint, "model": self.model}) from None
+        except (URLError, TimeoutError, OSError):
+            if allow_auto_start and self._auto_start_hook is not None:
                 try:
                     self._auto_start_hook(); self._retries += 1; raw = self._post_audio(body, boundary)
-                except Exception as retry_exc:
-                    raise WikiError(ErrorCode.ASR_UNAVAILABLE, f"Local ASR endpoint unavailable even after auto-start ({self.endpoint}): {retry_exc}", stage="asr", repair_hints={"endpoint": self.endpoint, "action": "Check `folio asr status` or run `folio asr start`."}) from retry_exc
+                except Exception:
+                    raise WikiError(ErrorCode.ASR_UNAVAILABLE, "Local ASR endpoint unavailable after auto-start.", stage="asr", repair_hints={"endpoint": self.endpoint, "action": "Check `folio asr status` or run `folio asr start`."}) from None
             else:
-                raise WikiError(ErrorCode.ASR_UNAVAILABLE, f"ASR endpoint unavailable ({self.endpoint}): {exc}", stage="asr", repair_hints={"endpoint": self.endpoint}) from exc
+                raise WikiError(ErrorCode.ASR_UNAVAILABLE, "ASR endpoint unavailable.", stage="asr", repair_hints={"endpoint": self.endpoint}) from None
         try:
             payload = json.loads(raw)
-        except ValueError as exc:
-            raise WikiError(ErrorCode.ASR_FAILED, f"ASR endpoint returned non-JSON response: {raw[:200]}", stage="asr") from exc
+        except ValueError:
+            raise WikiError(ErrorCode.ASR_FAILED, "ASR endpoint returned a non-JSON response.", stage="asr") from None
+        if not isinstance(payload, dict):
+            raise WikiError(ErrorCode.ASR_FAILED, "ASR endpoint returned an invalid transcript.", stage="asr")
+
+        def seconds(value: Any) -> float:
+            try:
+                result = float(value)
+                if math.isfinite(result):
+                    return max(0.0, result)
+            except (TypeError, ValueError, OverflowError):
+                pass
+            raise WikiError(ErrorCode.ASR_FAILED, "ASR endpoint returned an invalid timestamp.", stage="asr")
+
         effective = duration_seconds if duration_seconds and duration_seconds > 0 else None
         raw_segments = payload.get("segments") or []
         segments = []
         if raw_segments:
+            if not isinstance(raw_segments, list):
+                raise WikiError(ErrorCode.ASR_FAILED, "ASR endpoint returned invalid segments.", stage="asr")
             for idx, seg in enumerate(raw_segments, 1):
-                text = str(seg.get("text", "")).strip()
+                if not isinstance(seg, dict) or not isinstance(seg.get("text", ""), str):
+                    raise WikiError(ErrorCode.ASR_FAILED, "ASR endpoint returned invalid segment text.", stage="asr")
+                text = seg.get("text", "").strip()
                 if text:
-                    start = max(0.0, float(seg.get("start", 0.0)))
-                    end = max(0.0, float(seg.get("end", seg.get("start", 0.0))))
+                    start = seconds(seg.get("start", 0.0))
+                    end = seconds(seg.get("end", start))
                     if effective is not None: start, end = min(start, effective), min(end, effective)
                     segments.append(TranscriptSegment(idx, start, end, text, speaker=seg.get("speaker")))
         elif payload.get("text"):
-            end = float(effective or payload.get("duration") or 0.0)
-            segments.append(TranscriptSegment(1, 0.0, min(end, effective) if effective else end, str(payload["text"]).strip()))
+            if not isinstance(payload["text"], str):
+                raise WikiError(ErrorCode.ASR_FAILED, "ASR endpoint returned invalid transcript text.", stage="asr")
+            if text := payload["text"].strip():
+                end = seconds(effective or payload.get("duration") or 0.0)
+                segments.append(TranscriptSegment(1, 0.0, end, text))
         return TranscriptDocument(self.name, self.model, str(payload.get("language") or language), segments, duration_seconds or payload.get("duration"))
 
     def _transcribe_chunks(
@@ -589,7 +646,10 @@ class OpenAIHttpASRAdapter:
             lease = acquire_compute_lock(lock_path=lock_path, timeout_seconds=self.compute_lock_timeout)
 
         with lease, tempfile.TemporaryDirectory(prefix="folio-asr-chunk-") as temp_dir:
-            completed = _read_completed_asr_chunks(checkpoint, identity, chunks) if checkpoint is not None else []
+            completed, cached_echo = (
+                _read_completed_asr_chunks(checkpoint, identity, chunks, prompt=self.prompt)
+                if checkpoint is not None else ([], False)
+            )
             if completed and progress_fn is not None:
                 progress_fn(f"[ASR] Resuming with {len(completed)}/{len(chunks)} chunks complete")
             for index in range(len(completed), len(chunks)):
@@ -608,11 +668,14 @@ class OpenAIHttpASRAdapter:
                         capture_output=True, text=True, timeout=120, check=True,
                     )
                 except (OSError, subprocess.SubprocessError) as exc:
-                    if not completed:
+                    if not completed and not cached_echo:
                         return None
                     raise WikiError(ErrorCode.ASR_FAILED, f"Failed to export ASR chunk {index + 1}/{len(chunks)}.", stage="asr") from exc
                 try:
-                    doc = self._transcribe_single_file(chunk_path, language=language, duration_seconds=end - start, prompt=self.prompt)
+                    doc = self._transcribe_single_file(
+                        chunk_path, language=language, duration_seconds=end - start, cached_echo=cached_echo,
+                    )
+                    cached_echo = False
                 finally:
                     chunk_path.unlink(missing_ok=True)
                 completed.append((doc.language, doc.segments))
@@ -668,7 +731,7 @@ class OpenAIHttpASRAdapter:
                             raise WikiError(ErrorCode.ASR_FAILED, f"Failed to use local ASR chunk files: {exc}", stage="asr") from exc
                 if doc is None:
                     count = 1
-                    doc = self._transcribe_single_file(audio_path, language=language, duration_seconds=effective, prompt=self.prompt)
+                    doc = self._transcribe_single_file(audio_path, language=language, duration_seconds=effective)
         finally:
             if self.vault is not None:
                 try:
