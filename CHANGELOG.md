@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Feed CLI stage-first capture, resumable transcription, and local `skim` automation. `feed sync --build-briefing` updates deterministic daily and weekly issues, and CLI schedules include the new flag.
+- Read-only subscription health warnings in `folio doctor` and oMLX autostart hints in CLI schedule installation.
 - Standalone full and bilingual `polished.md` transcripts with evidence-anchored validation reports, and complete whole-episode overviews for local long-podcast digests.
 - Increased the local briefing model timeout to 60 seconds for cold model loads.
 - Company investor relations RSS/Atom subscriptions and structured `earnings_context` for earnings calls, releases, and filings, with previews in feed discovery and incremental checks.
@@ -31,6 +33,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Read-only `folio feed schedule print-config <systemd|cron>` command rendering copy-ready Linux/WSL systemd user units (with `PYTHONPATH` and `PYTHONUTF8=1`) and crontab entries.
 
 ### Changed
+- CLI feed sync stores pending work and notifications in the existing sync state. MCP sync retains the legacy feed updates report.
 - Long podcast capture streams audio to disk, resumes ASR at the last completed chunk, and removes temporary audio after evidence is saved.
 - The English and Chinese READMEs now show the TransFolio logo in light and dark themes. SVG logos and PNG icons are available in `assets/brand/`.
 - Pull requests confined to designated documentation paths run the PR policy check and skip the test matrix. Other pull requests into `main` test Python 3.11–3.13 on Ubuntu and self-hosted macOS ARM64. Pushes to `main` test Python 3.12 on Ubuntu and all three versions on macOS ARM64.

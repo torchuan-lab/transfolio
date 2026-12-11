@@ -14,17 +14,24 @@ from pathlib import Path
 from unittest.mock import patch
 
 from knowledge_wiki import CONTRACT_VERSION
-from knowledge_wiki.briefing import build_briefing, show_briefing
+from knowledge_wiki.briefing import (
+    build_briefing,
+    build_feed_briefings,
+    show_briefing,
+)
 from knowledge_wiki.briefing_renderer import validate_briefing
 from knowledge_wiki.capture import _capture_cover, import_local_file
 from knowledge_wiki.cli import main
 from knowledge_wiki.errors import ErrorCode, WikiError
+from knowledge_wiki.feed_sync import sync_state_file
 from knowledge_wiki.sandbox import BRIEFING_JOURNAL
 from knowledge_wiki.vault import (
     atomic_write_json,
     atomic_write_text,
     init_vault,
     load_vault,
+    read_vault_config,
+    save_vault_config,
 )
 
 
@@ -181,8 +188,11 @@ class BriefingTest(unittest.TestCase):
         self.source("mirror", stamp)
         path = primary / "metadata.json"
         metadata = json.loads(path.read_text())
+        metadata["privacy_scope"] = "public"
         metadata["alternate_urls"] = ["https://www.youtube.com/watch?v=ABcd0001234", "javascript:bad()"]
         atomic_write_json(path, metadata)
+        registration = self.vault.source_registry_dir / "primary.json"
+        atomic_write_json(registration, {**json.loads(registration.read_text()), "privacy_scope": "public"})
         atomic_write_json(self.vault.state_dir / "sync-state.json", {
             "deduped_to": {"mirror": "primary"},
             "arxiv_triage": {
@@ -320,6 +330,97 @@ class BriefingTest(unittest.TestCase):
             [item["source_id"] for item in second["featured_items"]], ["late"]
         )
 
+    def test_offline_weekly_focus_questions_in_manual_and_scheduled_issues(self):
+        config = read_vault_config(self.vault)
+        question = "Which experiments can be reproduced?"
+        config["interests"] = {"focus_questions": [question]}
+        config["briefing"] = {"weekly_day": "wednesday"}
+        save_vault_config(self.vault, config)
+
+        with patch("knowledge_wiki.briefing._local_client", return_value=None):
+            code, payload = self.cli("briefing", "build", "--week", "2026-W01")
+        self.assertEqual(code, 0, payload)
+
+        now = datetime(2026, 1, 7, 12).astimezone()
+        with patch("knowledge_wiki.briefing._local_client", side_effect=AssertionError("unexpected local model")):
+            build_feed_briefings(self.vault, now.date(), now, {})
+
+        for key in ("2026-W01", "2026-W02"):
+            with self.subTest(key=key):
+                ir = json.loads(self.ir(key).read_text())
+                self.assertEqual(ir["cross_source_synthesis"], {
+                    "sections": [],
+                    "focus_question_updates": [{"question": question, "update": "No new signal"}],
+                })
+                markdown = self.issue(key).read_text()
+                self.assertIn("### Focus questions", markdown)
+                self.assertIn(f"{question} · No new signal", markdown)
+
+    def test_feed_issues_are_offline_and_backfill_affected_local_periods(self):
+        config = read_vault_config(self.vault)
+        config["briefing"] = {"weekly_day": "wednesday"}
+        save_vault_config(self.vault, config)
+        now = datetime(2026, 1, 7, 12).astimezone()
+        day = now.date()
+        version = self.source("resumed", now.isoformat()).name
+        state = {"feed_entries": {
+            "resumed": {"observed_at": datetime(2026, 1, 2, 12).astimezone().isoformat(), "version": version,
+                        "status": "ready", "mode": "skim"},
+            "notify-xyz": {"title": "A public discovery", "observed_at": now.isoformat(),
+                           "status": "notify", "url": "https://example.test/episode?utm_source=test"},
+            "blocked-xyz": {"title": "Restricted source", "observed_at": now.isoformat(),
+                            "status": "blocked_access", "url": "https://example.test/x?token=hidden"},
+        }, "runs": [{
+            "synced_at": now.isoformat(), "engines": {"asr": "offline", "llm_local": "auth_required"},
+            "subscription_warnings": [{"sub_id": "sub-test", "consecutive_failures": 3, "stale": True}],
+        }]}
+        atomic_write_json(sync_state_file(self.vault), state)
+        dirty = {"2026-01-02": True}
+        with patch("knowledge_wiki.briefing._local_client", side_effect=AssertionError("unexpected local model")):
+            issues = build_feed_briefings(self.vault, day, now, dirty)
+        self.assertEqual({(row["period"], row["key"]) for row in issues}, {
+            ("daily", "2026-01-02"), ("daily", day.isoformat()), ("weekly", "2026-W01"), ("weekly", "2026-W02"),
+        })
+        self.assertFalse(dirty)
+        self.assertEqual(show_briefing(self.vault, date_value="2026-01-02")["featured_items"][0]["source_id"], "resumed")
+        current = self.issue(day.isoformat()).read_text()
+        self.assertIn("[A public discovery](<https://example.test/episode>)", current)
+        self.assertIn("Access restricted", current)
+        self.assertIn("3 consecutive checks failed", current)
+        self.assertNotIn("token=", current)
+
+    def test_feed_entry_hides_old_public_link_when_source_becomes_local_only(self):
+        day = "2026-01-02"
+        stamp = datetime(2026, 1, 2, 12).astimezone().isoformat()
+        source = self.source("episode", stamp)
+        metadata_path = source / "metadata.json"
+        registry_path = self.vault.source_registry_dir / "episode.json"
+        metadata = json.loads(metadata_path.read_text())
+        registration = json.loads(registry_path.read_text())
+        atomic_write_json(metadata_path, {**metadata, "privacy_scope": "public"})
+        atomic_write_json(registry_path, {**registration, "privacy_scope": "public"})
+        url = "https://example.test/episode"
+        row = {
+            "title": "Recorded episode", "observed_at": stamp, "version": source.name,
+            "status": "ready", "mode": "capture", "privacy_scope": "public", "url": url,
+        }
+        state_path = sync_state_file(self.vault)
+        atomic_write_json(state_path, {"feed_entries": {"episode": row}})
+        build_briefing(self.vault, date_value=day, deterministic=True)
+        self.assertIn(f"<{url}>", self.issue(day).read_text())
+
+        atomic_write_json(metadata_path, {**metadata, "privacy_scope": "local_only"})
+        build_briefing(self.vault, date_value=day, deterministic=True)
+        self.assertNotIn(url, self.issue(day).read_text())
+        items = show_briefing(self.vault, date_value=day, show_skipped=True)["skipped_items"]
+        self.assertEqual(items[0]["privacy_scope"], "local_only")
+        self.assertNotIn("url", items[0])
+
+        atomic_write_json(metadata_path, {**metadata, "privacy_scope": "public"})
+        atomic_write_json(state_path, {"feed_entries": {"episode": {**row, "privacy_scope": "local_only"}}})
+        build_briefing(self.vault, date_value=day, deterministic=True)
+        self.assertNotIn(url, self.issue(day).read_text())
+
     def test_healthy_cache_restores_edited_output_without_model(self):
         build_briefing(self.vault, date_value="2026-01-02")
         original = self.issue("2026-01-02").read_text()
@@ -330,6 +431,44 @@ class BriefingTest(unittest.TestCase):
         ):
             build_briefing(self.vault, date_value="2026-01-02")
         self.assertEqual(self.issue("2026-01-02").read_text(), original)
+
+    def test_deterministic_weekly_build_reuses_existing_model_synthesis(self):
+        week = "2026-W01"
+        self.source("alpha", "2026-01-01T12:00:00+00:00")
+        self.source("beta", "2026-01-02T12:00:00+00:00")
+        section = {
+            "title": "Shared methods",
+            "resonances": ["Both studies report their measurement procedure."],
+            "viewpoints": [],
+            "eval_caveats": [],
+        }
+        synthesis = {"sections": [section], "focus_question_updates": []}
+        with (
+            patch("knowledge_wiki.briefing._local_client", return_value=object()),
+            patch("knowledge_wiki.briefing._weekly_context", return_value=(synthesis, "test-model")) as context,
+        ):
+            code, report = self.cli("briefing", "build", "--week", week)
+            self.assertEqual(code, 0, report)
+            context.assert_called_once()
+
+        issue, snapshot = self.issue(week), self.ir(week)
+        markdown, ir = issue.read_bytes(), snapshot.read_bytes()
+        self.assertIn(b"### Shared methods", markdown)
+        with patch("knowledge_wiki.briefing._local_client", side_effect=AssertionError("unexpected local model")):
+            scheduled = build_briefing(self.vault, week_value=week, deterministic=True)
+        self.assertEqual(issue.read_bytes(), markdown)
+        self.assertEqual(snapshot.read_bytes(), ir)
+        self.assertTrue(scheduled["reused"])
+
+        revised = {**synthesis, "sections": [{**section, "title": "Updated overview"}]}
+        with (
+            patch("knowledge_wiki.briefing._local_client", return_value=object()),
+            patch("knowledge_wiki.briefing._weekly_context", return_value=(revised, "test-model")) as context,
+        ):
+            code, report = self.cli("briefing", "build", "--week", week, "--force")
+            self.assertEqual(code, 0, report)
+            context.assert_called_once()
+        self.assertIn(b"### Updated overview", issue.read_bytes())
 
     def test_interrupted_commit_requires_writer_and_recovers(self):
         def interrupt(path, content):

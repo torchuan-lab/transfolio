@@ -79,7 +79,7 @@ _IR_FEED_RE = re.compile(
     r"businesswire|globenewswire|q4cdn|q4inc|q4web)\b|[/.]ir[/.]",
     re.IGNORECASE,
 )
-VALID_SUBSCRIPTION_MODES = ("notify", "capture", "digest")
+VALID_SUBSCRIPTION_MODES = ("notify", "capture", "skim", "digest")
 DEFAULT_MIN_DURATION_SECONDS = 300
 DEFAULT_BACKFILL_LIMIT = 10
 _VIDEO_KINDS = {"youtube_channel", "bilibili_channel"}
@@ -241,6 +241,9 @@ def normalize_subscription_policy(sub: dict[str, Any]) -> dict[str, Any]:
         raise WikiError(
             ErrorCode.INVALID_INPUT, f"Invalid subscription mode: {result['mode']}"
         )
+    result.setdefault("pre_triage_before_asr", result["mode"] in {"skim", "digest"})
+    if not isinstance(result["pre_triage_before_asr"], bool):
+        raise WikiError(ErrorCode.INVALID_INPUT, "pre_triage_before_asr must be a boolean")
     result.setdefault("backfill_limit", DEFAULT_BACKFILL_LIMIT)
     if (
         isinstance(result["backfill_limit"], bool)
@@ -667,6 +670,7 @@ def inspect_podcast_feed(
     expect_ir: bool = False,
     region: str | None = None,
     apple_origin: bool = False,
+    include_sync_snapshot: bool = False,
 ) -> dict[str, Any]:
     """Resolve a public RSS/Atom feed, Xiaoyuzhou show, or Apple Podcasts show."""
     if parse_xiaoyuzhou_url(url) is not None:
@@ -713,7 +717,7 @@ def inspect_podcast_feed(
     try:
         feed_bytes = http_get(feed_url, 25)
         try:
-            show_title, episodes = _parse_rss_episodes(feed_bytes, base_url=feed_url)
+            show_title, episodes = _parse_rss_episodes(feed_bytes, base_url=feed_url, include_cover=include_sync_snapshot)
         except ET.ParseError:
             show_title, episodes = "", []
         if not episodes:
@@ -721,7 +725,7 @@ def inspect_podcast_feed(
             if discovered and discovered != feed_url:
                 feed_url = discovered
                 feed_bytes = http_get(feed_url, 25)
-                show_title, episodes = _parse_rss_episodes(feed_bytes, base_url=feed_url)
+                show_title, episodes = _parse_rss_episodes(feed_bytes, base_url=feed_url, include_cover=include_sync_snapshot)
             elif not show_title:
                 raise ET.ParseError("No RSS feed found at URL.")
     except WikiError:
@@ -778,6 +782,8 @@ def inspect_podcast_feed(
                 item["episode_url"] = episode_url
             if links := _episode_peer_urls(ep["shownotes"]):
                 item["peer_urls"] = links
+        if include_sync_snapshot:
+            item["_episode"] = ep
         items.append(item)
     return {
         "kind": "ir_rss" if is_ir else "podcast_rss",
@@ -1319,7 +1325,10 @@ def add_subscription(
             ):
                 if value is not None:
                     existing[key] = value
-            existing.update(normalize_subscription_policy(existing))
+            policy = normalize_subscription_policy(existing)
+            if "pre_triage_before_asr" not in existing:
+                policy.pop("pre_triage_before_asr")
+            existing.update(policy)
             existing["last_checked_at"] = now
             updated_subs = [
                 existing if s["sub_id"] == existing["sub_id"] else s for s in subs
@@ -1370,6 +1379,7 @@ def add_subscription(
             if canonical_show_group is not None:
                 sub_record["canonical_show_group"] = canonical_show_group
             sub_record = normalize_subscription_policy(sub_record)
+            sub_record.pop("pre_triage_before_asr")
             subs.append(sub_record)
             _save_subscriptions_raw(vault, subs)
             created = True
@@ -1431,7 +1441,10 @@ def update_subscription_policy(
             target["rss_fallback"] = rss_fallback
         if canonical_show_group is not None:
             target["canonical_show_group"] = canonical_show_group
-        target.update(normalize_subscription_policy(target))
+        policy = normalize_subscription_policy(target)
+        if "pre_triage_before_asr" not in target:
+            policy.pop("pre_triage_before_asr")
+        target.update(policy)
         _save_subscriptions_raw(vault, subs)
         return dict(target)
 
@@ -1460,6 +1473,9 @@ def check_subscriptions(
     fetcher: HttpFetcher | None = None,
     discovery_cooldowns: dict[str, str] | None = None,
     now_iso: str | None = None,
+    staged: bool = False,
+    deferred_sub_ids: set[str] | None = None,
+    can_start=None,
 ) -> dict[str, Any]:
     """Check one or all subscriptions for new uncaptured items."""
     subs = _load_subscriptions_raw(vault)
@@ -1484,6 +1500,10 @@ def check_subscriptions(
 
     for sub in targets:
         sid = str(sub["sub_id"])
+        if can_start is not None and not can_start():
+            break
+        if sid in (deferred_sub_ids or ()):
+            continue
         kind = str(sub["kind"])
         seen_set = set(sub.get("seen_item_ids") or [])
         apple = parse_apple_podcast_url(str(sub.get("target") or "")) if kind == "podcast_rss" else None
@@ -1505,6 +1525,7 @@ def check_subscriptions(
                     sub.get("resolved_feed_url") or sub["target"],
                     limit=limit, fetcher=fetcher, expect_ir=kind == "ir_rss",
                     region=sub.get("region"), apple_origin=apple is not None,
+                    include_sync_snapshot=staged,
                 )
             elif kind == "research_topic":
                 info = inspect_research_topic(

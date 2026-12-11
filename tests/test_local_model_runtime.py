@@ -34,6 +34,7 @@ from knowledge_wiki.model_client import (
     detect_local_models,
     get_model_status,
     inspect_omlx_install,
+    probe_loopback_slot,
     read_omlx_settings_hint,
     setup_model_preset,
 )
@@ -84,6 +85,30 @@ class HardwareRuntimeTests(unittest.TestCase):
         with patch.dict(os.environ, self.env):
             init_vault(path)
         return path
+
+    def test_configured_slot_probe_distinguishes_readiness_capability_and_auth(self):
+        endpoint = "http://127.0.0.1:8001/v1"
+        entries = {"data": [
+            {"id": "voice", "model_type": "audio_stt", "owned_by": "omlx"},
+            {"id": "chat", "model_type": "llm", "owned_by": "omlx"},
+        ]}
+        with patch("knowledge_wiki.model_client._request_json", return_value=(200, entries)) as request:
+            self.assertEqual(probe_loopback_slot("asr", endpoint, "voice"), "ready")
+            self.assertEqual(probe_loopback_slot("llm_local", endpoint, "voice"), "model_not_ready")
+            self.assertEqual(probe_loopback_slot("llm_local", endpoint, "chat"), "ready")
+            self.assertEqual(probe_loopback_slot("asr", endpoint, "absent"), "model_not_ready")
+            request.assert_called_with("http://127.0.0.1:8001/v1/models", 2.0, None)
+            request.reset_mock()
+            self.assertEqual(probe_loopback_slot("llm_local", "https://example.test", "chat"), "loopback_required")
+            request.assert_not_called()
+            with patch.dict(os.environ, {"FOLIO_TEST_TOKEN": "test-probe-token"}):
+                request.return_value = (401, None)
+                self.assertEqual(probe_loopback_slot("llm_local", endpoint, "chat", "FOLIO_TEST_TOKEN"), "auth_required")
+                self.assertEqual(request.call_args.args[2], {"Authorization": "Bearer test-probe-token"})
+            request.side_effect = OSError
+            self.assertEqual(probe_loopback_slot("asr", endpoint, "voice"), "offline")
+            request.side_effect = [(404, None), (404, None), (200, {"ok": True, "engine": "whisper", "model": "voice"})]
+            self.assertEqual(probe_loopback_slot("asr", endpoint, "voice"), "ready")
 
     def test_six_tiers_disk_downgrade_and_cpu_only(self) -> None:
         cases = [

@@ -72,6 +72,11 @@ def _render_doctor(data: dict[str, Any]) -> str:
     runtime = data.get("local_runtime") or {}
     tier = (runtime.get("recommended_tier") or {}).get("tier", "unknown")
     lines.append(f"  Local Runtime: {tier} (oMLX {'installed' if (runtime.get('omlx_install_hint') or {}).get('installed') else 'not detected'})")
+    for row in data.get("feed_warnings", []):
+        details = [f"{row['consecutive_failures']} consecutive failures"] if row["consecutive_failures"] else []
+        if row["stale"]:
+            details.append("no successful check in over 48 hours")
+        lines.append(f"  Feed {row['sub_id']} · {' · '.join(details)}")
 
     folio_ok = bool(data.get("folio_command_installed"))
     lines.append(
@@ -702,8 +707,18 @@ def _render_feed_sync(data: dict[str, Any]) -> str:
     if data.get("clippings_only"):
         lines = [_heading("TransFolio: feed-sync")]
     else:
-        other = {key: value for key, value in data.items() if key not in {"clippings", "discovery"}}
+        other = {key: value for key, value in data.items() if key not in {"clippings", "discovery", "pending_tasks", "briefings", "artifacts"}}
         lines = [_render_generic("feed-sync", other)]
+    if tasks := data.get("pending_tasks"):
+        lines.append(_section("Pending tasks"))
+        lines.extend(f"  {stage} · {count}" for stage, count in tasks.items())
+    if data.get("briefings") or data.get("artifacts"):
+        lines.append(_section("Artifacts"))
+        lines.extend(f"  {row['path']}" for row in data.get("artifacts", []) if row.get("path"))
+        lines.extend(
+            f"  {row.get('index_path') or row['key'] + ' · ' + row['error_code']}"
+            for row in data.get("briefings", [])
+        )
     if (clippings := data.get("clippings")) is not None:
         lines.append(_section("Clippings [LOCAL-ONLY]"))
         lines.append("  " + " · ".join(
@@ -830,10 +845,14 @@ def render_human_response(
             for sub_id in (data["subscription"]["sub_id"], peer):
                 lines.append(f"    folio feed policy {sub_id} --show-group {group}")
         return "\n".join(lines)
-    if command == "feed-sync" and ("clippings" in data or "discovery" in data):
+    if command == "feed-sync":
         return _render_feed_sync(data)
     if command == "feed-schedule" and "snippet" in data:
         return _render_feed_schedule_config(data)
+    if command == "feed-schedule" and (autostart := data.get("omlx_autostart")):
+        details = {key: value for key, value in data.items() if key != "omlx_autostart"}
+        status = autostart.get("hint") or "oMLX launch agent starts at login."
+        return _render_generic(command, details) + f"\n  {status}"
     if command == "mcp" and "snippet" in data:
         return _render_mcp_config(data)
     return _render_generic(command, data)

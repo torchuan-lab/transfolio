@@ -12,11 +12,13 @@ import sys
 import tempfile
 import unittest
 import xml.etree.ElementTree as ET
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
 
+from knowledge_wiki.asr import TranscriptDocument, TranscriptSegment
 from knowledge_wiki.auto_digest import configure_auto_digest
 from knowledge_wiki.capture import capture_url, import_local_file
 from knowledge_wiki.cli import main
@@ -44,7 +46,13 @@ from knowledge_wiki.feeds import (
 )
 from knowledge_wiki.mcp_server import KnowledgeWikiMcpServer
 from knowledge_wiki.privacy import effective_source_privacy_by_id
-from knowledge_wiki.vault import init_vault, load_vault
+from knowledge_wiki.vault import (
+    atomic_write_json,
+    init_vault,
+    load_vault,
+    read_vault_config,
+    save_vault_config,
+)
 
 
 class TestFeedSync(unittest.TestCase):
@@ -90,6 +98,678 @@ class TestFeedSync(unittest.TestCase):
             item.relative_to(path).as_posix(): hashlib.sha256(item.read_bytes()).hexdigest()
             for item in path.rglob("*") if item.is_file() and not item.is_symlink()
         }
+
+    def test_staged_sync_reserves_old_online_asr_and_uses_exact_rolled_out_episode(self):
+        origin = "https://feed.example/rss"
+        first, second = "old-exact-guid", "new-exact-guid"
+        current = first
+        events = []
+
+        def fetch(url, timeout=25):
+            if url == origin:
+                transcript = (
+                    '<podcast:transcript url="https://audio.example/new.vtt" type="text/vtt" />'
+                    if current == second else ""
+                )
+                return f'''<rss xmlns:podcast="https://podcastindex.org/namespace/1.0">
+                <channel><title>Test</title><item><title>Same Title</title><guid>{current}</guid>
+                <pubDate>Tue, 01 Dec 2026 08:00:00 GMT</pubDate><duration>1000</duration>
+                <enclosure url="https://audio.example/{current}.mp3" type="audio/mpeg"/>
+                {transcript}</item></channel></rss>'''.encode()
+            events.append(url)
+            if url.endswith(".vtt"):
+                return b"WEBVTT\n\n00:00:00.000 --> 00:00:05.000\nPublisher transcript.\n"
+            self.assertEqual(url, f"https://audio.example/{first}.mp3")
+            return b"original episode audio"
+
+        def transcribe(path, **kwargs):
+            self.assertEqual(path.read_bytes(), b"original episode audio")
+            self.assertEqual(kwargs["duration_seconds"], 1000)
+            return TranscriptDocument("stub", "asr", "en", [TranscriptSegment(1, 0, 1000, "Original episode evidence.")])
+
+        adapter = Mock(endpoint="http://127.0.0.1:8001/v1/audio/transcriptions", model="asr", api_key_env=None)
+        adapter.transcribe.side_effect = transcribe
+        subscription = add_subscription(self.vault, url=origin, mode="capture", fetcher=fetch)
+        first_id = subscription["recent_items"][0]["source_id"]
+        options = dict(staged=True, include_backfill=True, fetcher=fetch, max_items=1,
+                       now_iso="2026-12-02T03:00:00+00:00")
+        head = self.vault.git_head()
+
+        with (
+            patch("knowledge_wiki.feed_sync.resolve_asr_adapter", return_value=adapter),
+            patch("knowledge_wiki.model_client.probe_loopback_slot", return_value="offline") as probe,
+        ):
+            offline = sync_subscriptions(self.vault, **options)
+            self.assertEqual(offline["pending_tasks"], {"asr": 1})
+            self.assertEqual(offline["engines"], {"asr": "offline"})
+            self.assertFalse(events)
+            state = json.loads(sync_state_file(self.vault).read_text())
+            self.assertEqual(state["feed_queue"][first_id]["item"]["guid"], first)
+            self.assertNotIn(first_id, state["retries"])
+
+            current = second
+            probe.return_value = "ready"
+            recovered = sync_subscriptions(self.vault, **options)
+            self.assertEqual([row["source_id"] for row in recovered["captured"]], [first_id])
+            self.assertEqual(events, [f"https://audio.example/{first}.mp3"])
+            self.assertEqual(recovered["pending_tasks"], {"capture": 1})
+            self.assertFalse(list(self.vault.attachments_dir.rglob("*.mp3")))
+            evidence = self.vault.root / recovered["captured"][0]["evidence_path"]
+            self.assertIn("Original episode evidence.", evidence.read_text())
+            metadata = json.loads(evidence.with_name("metadata.json").read_text())
+            self.assertEqual(metadata["details"]["guid"], first)
+
+            new = sync_subscriptions(self.vault, **options)
+            self.assertEqual(len(new["captured"]), 1)
+            self.assertNotEqual(new["captured"][0]["source_id"], first_id)
+            self.assertEqual(new["pending_tasks"], {})
+            self.assertFalse(sync_subscriptions(self.vault, **options)["captured"])
+        self.assertEqual(self.vault.git_head(), head)
+        self.assertFalse(inbox_updates_file(self.vault).exists())
+
+    def test_staged_asr_capture_retry_waits_30_minutes_from_late_audio_failure(self):
+        self.add_sub()
+        moment = datetime(2026, 12, 2, 3, tzinfo=timezone.utc)
+        audio = Mock()
+        reply = TranscriptDocument("stub", "asr", "en", [TranscriptSegment(1, 0, 2400, "Recovered evidence.")])
+
+        def fetch(url, timeout):
+            nonlocal moment
+            if not url.endswith(".mp3"):
+                return self.fetcher(url, timeout)
+            audio(url)
+            if audio.call_count == 1:
+                moment += timedelta(minutes=40)
+                raise TimeoutError("Audio request timed out.")
+            return b"sample audio"
+
+        def sync():
+            return sync_subscriptions(
+                self.vault, staged=True, include_backfill=True, fetcher=fetch,
+                now_iso=moment.isoformat(), clock_fn=lambda: moment,
+            )
+
+        adapter = Mock(endpoint="http://127.0.0.1:8001/v1/audio/transcriptions", model="asr", api_key_env=None)
+        adapter.transcribe.return_value = reply
+        with (
+            patch("knowledge_wiki.feed_sync.resolve_asr_adapter", return_value=adapter),
+            patch("knowledge_wiki.model_client.probe_loopback_slot", return_value="ready"),
+        ):
+            first = sync()
+            self.assertEqual(first["pending_tasks"], {"asr": 1})
+            failed_at = moment
+            retry, = json.loads(sync_state_file(self.vault).read_text())["retries"].values()
+            self.assertEqual(retry["last_attempt_at"], failed_at.isoformat())
+            self.assertEqual(retry["next_retry_after"], (failed_at + timedelta(minutes=30)).isoformat())
+            moment += timedelta(minutes=29, seconds=59)
+            self.assertFalse(sync()["captured"])
+            audio.assert_called_once()
+            moment += timedelta(seconds=1)
+            self.assertEqual(len(sync()["captured"]), 1)
+            self.assertEqual(audio.call_count, 2)
+            adapter.transcribe.assert_called_once()
+
+    def test_staged_offline_asr_does_not_take_slot_and_dry_run_is_read_only(self):
+        sid = self.add_sub(mode="capture")
+        episodes = self.fetcher("", 25)
+        source = None
+        options = dict(staged=True, include_backfill=True, max_items=1,
+                       now_iso="2026-12-02T03:00:00+00:00")
+
+        def capture(vault, url, **kwargs):
+            if kwargs["episode_guid"] == "fresh-1":
+                raise WikiError(ErrorCode.ASR_UNAVAILABLE, "No transcript.", stage="transcribe")
+            return {"source_id": source, "version": "v1", "evidence_path": "evidence.md"}
+
+        with patch("knowledge_wiki.model_client.probe_loopback_slot", side_effect=AssertionError("model probe")):
+            before = self._snapshot(self.vault.root)
+            preview = sync_subscriptions(self.vault, **options, dry_run=True, build_briefing=True, fetcher=self.fetcher)
+            self.assertTrue(preview["planned_briefing"])
+            self.assertEqual(self._snapshot(self.vault.root), before)
+        sync_subscriptions(self.vault, **options, asr_name="none", fetcher=self.fetcher, capture_fn=capture)
+        episodes = episodes.replace(b"fresh-1", b"fresh-2")
+        from knowledge_wiki.feeds import check_subscriptions
+
+        def fetch(url, timeout):
+            return episodes
+
+        source = check_subscriptions(self.vault, sub_id=sid, fetcher=fetch)["results"][0]["new_items"][0]["source_id"]
+        result = sync_subscriptions(self.vault, **options, asr_name="none", fetcher=fetch, capture_fn=capture)
+        self.assertEqual([row["source_id"] for row in result["captured"]], [source])
+        self.assertEqual(result["pending_tasks"], {"asr": 1})
+
+    def test_staged_pending_asr_drops_credentials_from_queue_and_registry_diagnostics(self):
+        self.add_sub()
+        sensitive = "sessionid=synthetic-regression-marker"
+
+        def fetch(url, timeout):
+            feed = self.fetcher(url, timeout)
+            if timeout == 30:
+                return feed.replace(b"</item>", f"<description>{sensitive}</description></item>".encode())
+            return feed
+
+        with patch("knowledge_wiki.capture.atomic_write_json", wraps=atomic_write_json) as write:
+            result = sync_subscriptions(self.vault, staged=True, include_backfill=True, asr_name="none", fetcher=fetch)
+        self.assertEqual(result["pending_tasks"], {"asr": 1})
+        self.assertEqual(write.call_count, 1)
+        self.assertNotIn(sensitive, json.dumps(write.call_args.args[1]))
+        state = json.loads(sync_state_file(self.vault).read_text())
+        source_id, job = next(iter(state["feed_queue"].items()))
+        self.assertEqual(job["media_metadata"], [
+            {"source_id": source_id, "duration_seconds": 2400, "description": ""},
+        ])
+        self.assertNotIn(sensitive, json.dumps(state))
+        registry = json.loads((self.vault.source_registry_dir / f"{source_id}.json").read_text())
+        self.assertNotIn(sensitive, json.dumps(registry))
+        self.assertEqual(registry["last_error"]["partial_artifacts"]["duration_seconds"], 2400)
+
+    def test_capture_first_registry_write_filters_only_rejected_diagnostics(self):
+        url = "https://feed.example/rss"
+        sensitive = "sessionid=synthetic-first-write-marker"
+        partial = {
+            "source_id": "partial-rss",
+            "description": sensitive,
+            "shownotes": "Safe show notes.",
+            "duration_seconds": 2400,
+            "chapters": [{"title": "Introduction", "authorization": "synthetic-rejected-value"}],
+        }
+        failure = WikiError(ErrorCode.ASR_UNAVAILABLE, sensitive, stage="transcribe", partial_artifacts=partial)
+        with (
+            patch("knowledge_wiki.adapters.rss_podcast.RssPodcastAdapter.capture", side_effect=failure),
+            patch("knowledge_wiki.capture.atomic_write_json", wraps=atomic_write_json) as write,
+            self.assertRaises(WikiError) as error,
+        ):
+            capture_url(self.vault, url, episode_guid="episode-123")
+
+        self.assertIs(error.exception, failure)
+        self.assertEqual(error.exception.message, sensitive)
+        self.assertEqual(error.exception.partial_artifacts["description"], sensitive)
+        write.assert_called_once()
+        path, registry = write.call_args.args
+        self.assertEqual(json.loads(path.read_text()), registry)
+        self.assertEqual(registry["original_url"], url)
+        diagnostic = registry["last_error"]
+        self.assertEqual(set(diagnostic), {"error_code", "stage", "message", "partial_artifacts"})
+        self.assertEqual(diagnostic["error_code"], ErrorCode.ASR_UNAVAILABLE)
+        self.assertEqual(diagnostic["stage"], "transcribe")
+        self.assertNotIn(sensitive, json.dumps(registry))
+        self.assertEqual(diagnostic["partial_artifacts"], {
+            "source_id": "partial-rss",
+            "shownotes": "Safe show notes.",
+            "duration_seconds": 2400,
+            "chapters": [{"title": "Introduction"}],
+        })
+
+    def test_staged_blocked_registry_cleanup_matches_sanitized_capture_diagnostic(self):
+        from knowledge_wiki.feeds import check_subscriptions
+
+        sid = self.add_sub()
+        discovery = check_subscriptions(self.vault, sub_id=sid, fetcher=self.fetcher)
+        source_id = discovery["results"][0]["new_items"][0]["source_id"]
+        failure = WikiError(
+            ErrorCode.FETCH_FAILED, "sessionid=synthetic-blocked-marker", stage="fetch_episode",
+            repair_hints={"failure_category": "blocked_access"},
+            partial_artifacts={"source_id": source_id, "shownotes": "Restricted response details."},
+        )
+        with patch("knowledge_wiki.adapters.rss_podcast.RssPodcastAdapter.capture", side_effect=failure):
+            result = sync_subscriptions(self.vault, staged=True, include_backfill=True, fetcher=self.fetcher)
+        self.assertEqual(result["failed"][0]["reason"], "blocked_access")
+        registry = json.loads((self.vault.source_registry_dir / f"{source_id}.json").read_text())
+        self.assertEqual(registry["last_error"], {
+            "error_code": ErrorCode.FETCH_FAILED, "stage": "fetch_episode", "reason": "blocked_access",
+        })
+
+    def test_staged_blocked_registry_cleanup_preserves_newer_capture(self):
+        from knowledge_wiki.capture import _record_partial_failure
+        from knowledge_wiki.feed_sync import _redact_blocked_partial
+
+        source_id = "recovered-source"
+        url = "https://feed.example/episode"
+        failure = WikiError(
+            ErrorCode.FETCH_FAILED, "sessionid=synthetic-stale-marker", stage="fetch_episode",
+            partial_artifacts={"source_id": source_id},
+        )
+        _record_partial_failure(self.vault, url, failure)
+
+        recovered = self.root / "recovered.md"
+        recovered.write_text("# Recovered evidence\n", encoding="utf-8")
+        receipt = import_local_file(self.vault, recovered, kind="article", source_id=source_id)
+        path = self.vault.source_registry_dir / f"{source_id}.json"
+        before = path.read_bytes()
+        current = json.loads(before)
+        self.assertEqual(current["current_version"], receipt["version"])
+        self.assertIsNone(current["last_error"])
+
+        with patch("knowledge_wiki.feed_sync.atomic_write_json") as write:
+            _redact_blocked_partial(self.vault, {"source_id": source_id, "url": url}, failure)
+        write.assert_not_called()
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_staged_managed_asr_auto_starts_once_only_for_admitted_offline_work(self):
+        self.add_sub()
+        config = read_vault_config(self.vault)
+        config["asr"] = {"endpoint": "http://127.0.0.1:8001/v1/audio/transcriptions",
+                         "engine": "qwen3-asr", "model": "asr", "managed_local": True, "auto_start": True}
+        save_vault_config(self.vault, config)
+        feed = self.fetcher("", 25)
+        second = feed[feed.index(b"<item>"):feed.index(b"</item>") + len(b"</item>")]
+        second = second.replace(b"fresh-1", b"fresh-2").replace(b"fresh.mp3", b"second.mp3")
+        feed = feed.replace(b"</channel>", second + b"</channel>")
+
+        def fetch(url, timeout):
+            return b"sample audio" if url.endswith(".mp3") else feed
+
+        options = {"staged": True, "include_backfill": True, "fetcher": fetch}
+        transcript = TranscriptDocument("stub", "asr", "en", [TranscriptSegment(1, 0, 2400, "Evidence.")])
+        with (
+            patch("knowledge_wiki.model_client.probe_loopback_slot", return_value="offline") as probe,
+            patch("knowledge_wiki.asr_manager.ensure_managed_asr_running") as start,
+            patch("knowledge_wiki.asr.OpenAIHttpASRAdapter.transcribe", return_value=transcript) as asr,
+        ):
+            sync_subscriptions(self.vault, **options, dry_run=True)
+            probe.assert_not_called()
+            result = sync_subscriptions(self.vault, **options, max_asr_minutes=1)
+            self.assertEqual(result["pending_tasks"], {"asr": 2})
+            sync_subscriptions(self.vault, **options, max_asr_minutes=1)
+            start.assert_not_called()
+            probe.assert_not_called()
+            for status in ("auth_required", "model_not_ready"):
+                probe.return_value = status
+                sync_subscriptions(self.vault, **options)
+            probe.return_value = "offline"
+            for setting in ("auto_start", "managed_local"):
+                config["asr"][setting] = False
+                save_vault_config(self.vault, config)
+                sync_subscriptions(self.vault, **options)
+                config["asr"][setting] = True
+            start.assert_not_called()
+            asr.assert_not_called()
+
+            save_vault_config(self.vault, config)
+            start.side_effect = WikiError(ErrorCode.ASR_UNAVAILABLE, "Boot failed.")
+            result = sync_subscriptions(self.vault, **options)
+            start.assert_called_once_with(vault=self.vault)
+            self.assertEqual(result["pending_tasks"], {"asr": 2})
+            asr.assert_not_called()
+
+            start.reset_mock(side_effect=True)
+            probe.reset_mock()
+            probe.side_effect = ["offline", "ready"]
+            result = sync_subscriptions(self.vault, **options)
+            start.assert_called_once_with(vault=self.vault)
+            self.assertEqual(probe.call_count, 2)
+            self.assertEqual(len(result["captured"]), 2)
+            self.assertEqual(asr.call_count, 2)
+
+    def test_staged_checkpoint_stops_intake_but_builds_and_resumes_when_feed_is_unavailable(self):
+        self.add_sub(mode="capture")
+        moment = datetime(2026, 12, 2, 3, tzinfo=timezone.utc)
+        events = []
+
+        def crash(*args, **kwargs):
+            raise KeyboardInterrupt
+
+        options = dict(staged=True, include_backfill=True, max_items=1, window="02:00-04:00",
+                       now_iso=moment.isoformat(), clock_fn=lambda: moment, asr_name="none")
+        with self.assertRaises(KeyboardInterrupt):
+            sync_subscriptions(self.vault, **options, fetcher=self.fetcher, capture_fn=crash)
+        state = json.loads(sync_state_file(self.vault).read_text())
+        self.assertEqual(len(state["feed_queue"]), 1)
+        source_id = next(iter(state["feed_queue"]))
+        issue = self.vault.briefings_dir / "daily" / (moment.astimezone().date().isoformat() + ".md")
+        old_report = inbox_updates_file(self.vault)
+        old_report.parent.mkdir(parents=True, exist_ok=True)
+        old_report.write_text("Previous MCP report.")
+        head = self.vault.git_head()
+
+        def capture(*args, **kwargs):
+            nonlocal moment
+            events.append("capture")
+            moment = moment.replace(hour=4)
+            return {"source_id": source_id, "version": "v1"}
+
+        def unavailable(url, timeout):
+            raise TimeoutError
+
+        with patch("knowledge_wiki.briefing._local_client", side_effect=AssertionError("briefing model")):
+            result = sync_subscriptions(
+                self.vault, **options, fetcher=unavailable, capture_fn=capture, build_briefing=True,
+            )
+        self.assertEqual(events, ["capture"])
+        self.assertTrue(result["stopped_window_end"])
+        self.assertTrue(issue.is_file())
+        self.assertEqual(old_report.read_text(), "Previous MCP report.")
+        self.assertEqual(self.vault.git_head(), head)
+
+    def test_staged_batches_and_enforces_the_local_operator_budget(self):
+        self.add_sub(mode="skim")
+        config = read_vault_config(self.vault)
+        config["models"] = {"llm_local": {"endpoint": "http://127.0.0.1:8001/v1", "model": "chat"}}
+        config["runtime"] = {"max_local_llm_tasks_per_run": 2}
+        save_vault_config(self.vault, config)
+        events = []
+        first = self.fetcher("", 25)
+        first = first.replace(b"<rss>", b'<rss xmlns:podcast="https://podcastindex.org/namespace/1.0">')
+        second = first[first.index(b"<item>"):first.index(b"</item>") + 7]
+        second = second.replace(b"Fresh Episode", b"Direct Episode").replace(b"fresh-1", b"direct-2")
+        second = second.replace(b"</item>", b'<podcast:transcript url="https://audio.example/direct.vtt" type="text/vtt"/></item>')
+        rss = first.replace(b"</channel>", second + b"</channel>")
+
+        def fetch(url, timeout):
+            if url.endswith(".vtt"):
+                events.append("publisher")
+                return b"WEBVTT\n\n00:00:00.000 --> 00:00:05.000\nPublisher transcript.\n"
+            if url.endswith(".mp3"):
+                events.append("audio")
+                return b"audio data"
+            return rss
+
+        def score(vault, source_id, **kwargs):
+            events.append("triage")
+            return {"ok": True, "decision": "skim_only", "path": "triage.json"}
+
+        def skim(vault, source_id, **kwargs):
+            self.assertTrue(kwargs["local"])
+            events.append("skim")
+            return {"ok": True, "path": "skim.md"}
+
+        adapter = Mock(endpoint="http://127.0.0.1:8001/v1/audio/transcriptions", model="asr", api_key_env=None)
+        adapter.transcribe.return_value = TranscriptDocument("stub", "asr", "en", [TranscriptSegment(1, 0, 2400, "ASR evidence.")])
+        options = dict(staged=True, include_backfill=True, fetcher=fetch, max_items=2,
+                       now_iso="2026-12-02T03:00:00+00:00")
+        with (
+            patch("knowledge_wiki.feed_sync.resolve_asr_adapter", return_value=adapter),
+            patch("knowledge_wiki.model_client.probe_loopback_slot", return_value="ready"),
+            patch("knowledge_wiki.triage.run_triage", side_effect=score),
+            patch("knowledge_wiki.local_ops.run_skim", side_effect=skim),
+        ):
+            first = sync_subscriptions(self.vault, **options)
+            self.assertEqual(events, ["publisher", "audio", "triage", "triage"])
+            self.assertEqual(first["pending_tasks"], {"skim": 2})
+            self.assertEqual(first["budgets"]["used_local_llm_tasks"], 2)
+            second = sync_subscriptions(self.vault, **options)
+            self.assertEqual(events[-2:], ["skim", "skim"])
+            self.assertEqual(second["pending_tasks"], {})
+            self.assertFalse(sync_subscriptions(self.vault, **options)["artifacts"])
+
+    def test_staged_deep_digest_requires_three_locks_and_runs_after_briefing(self):
+        sid = self.add_sub(mode="skim")
+        config = read_vault_config(self.vault)
+        config["models"] = {"llm_local": {"endpoint": "http://127.0.0.1:8001/v1", "model": "chat"}}
+        save_vault_config(self.vault, config)
+        feed = self.fetcher("", 25).replace(b"<rss>", b'<rss xmlns:podcast="https://podcastindex.org/namespace/1.0">')
+        feed = feed.replace(b"</item>", b'<podcast:transcript url="https://audio.example/direct.vtt" type="text/vtt"/></item>')
+
+        def fetch(url, timeout):
+            return b"WEBVTT\n\n00:00:00.000 --> 00:00:05.000\nPublisher transcript.\n" if url.endswith(".vtt") else feed
+
+        events = []
+
+        def briefing(*args):
+            events.append("briefing")
+            return []
+
+        def digest(vault, source_id):
+            events.append("digest")
+            return {"ok": True}
+
+        score = {"scores": {"relevance": 5, "novelty": 5, "rigor_utility": 5},
+                 "overall_score": 5.0, "decision": "recommend_deep", "one_liner": "Relevant."}
+        options = dict(staged=True, include_backfill=True, fetcher=fetch, build_briefing=True,
+                       now_iso="2026-12-02T03:00:00+00:00", digest_fn=digest)
+        with (
+            patch("knowledge_wiki.model_client.probe_loopback_slot", return_value="ready"),
+            patch("knowledge_wiki.triage._triage_scores", return_value=(score, 20)),
+            patch("knowledge_wiki.local_ops.run_skim", return_value={"ok": True}),
+            patch("knowledge_wiki.briefing.build_feed_briefings", side_effect=briefing),
+        ):
+            configure_auto_digest(self.vault, enabled=True)
+            self.assertFalse(sync_subscriptions(self.vault, **options, with_digest=True)["digested"])
+            update_subscription_policy(self.vault, sid, mode="digest")
+            configure_auto_digest(self.vault, enabled=False)
+            self.assertFalse(sync_subscriptions(self.vault, **options, with_digest=True)["digested"])
+            configure_auto_digest(self.vault, enabled=True)
+            self.assertFalse(sync_subscriptions(self.vault, **options)["digested"])
+            self.assertNotIn("digest", events)
+            result = sync_subscriptions(self.vault, **options, with_digest=True)
+            self.assertEqual(events[-2:], ["briefing", "digest"])
+            self.assertEqual(len(result["digested"]), 1)
+            self.assertFalse(sync_subscriptions(self.vault, **options, with_digest=True)["digested"])
+            config = read_vault_config(self.vault)
+            config["privacy"] = {"vault_local_only": True}
+            save_vault_config(self.vault, config)
+            feed = feed.replace(b"fresh-1", b"private-2")
+            with patch("knowledge_wiki.local_ops.run_local_digest", return_value={"ok": True}) as local_digest:
+                result = sync_subscriptions(self.vault, **options, with_digest=True, digest_backend="command")
+            self.assertEqual(len(result["digested"]), 1)
+            self.assertEqual(events.count("digest"), 1)
+            self.assertEqual(local_digest.call_args.kwargs["client"].endpoint, "http://127.0.0.1:8001/v1")
+
+    def test_staged_deep_digest_retry_waits_from_late_validation_failure_and_exception(self):
+        feed_url = "https://feed.example/scheduled-digest"
+        responses = self._same_title_feed(feed_url)
+        moment = datetime(2026, 12, 2, 3, tzinfo=timezone.utc)
+        attempts = Mock()
+
+        def fetch(url, timeout):
+            return responses[url]
+
+        def digest(vault, source_id):
+            nonlocal moment
+            attempts(source_id)
+            if attempts.call_count == 1:
+                moment += timedelta(minutes=40)
+                return {"ok": False}
+            if attempts.call_count == 2:
+                moment += timedelta(minutes=40)
+                raise TimeoutError("Digest backend timed out.")
+            return {"ok": True}
+
+        def sync():
+            return sync_subscriptions(
+                self.vault, staged=True, limit=1, max_items=1, with_digest=True,
+                fetcher=fetch, digest_fn=digest, now_iso=moment.isoformat(), clock_fn=lambda: moment,
+            )
+
+        add_subscription(self.vault, url=feed_url, mode="digest", fetcher=fetch)
+        config = read_vault_config(self.vault)
+        config["models"] = {"llm_local": {"endpoint": "http://127.0.0.1:8001/v1", "model": "chat"}}
+        save_vault_config(self.vault, config)
+        configure_auto_digest(self.vault, enabled=True, max_digests_per_day=5)
+        score = {"scores": {"relevance": 5, "novelty": 5, "rigor_utility": 5},
+                 "overall_score": 5.0, "decision": "recommend_deep", "one_liner": "Relevant."}
+        with (
+            patch("knowledge_wiki.model_client.probe_loopback_slot", return_value="ready"),
+            patch("knowledge_wiki.triage._triage_scores", return_value=(score, 20)),
+            patch("knowledge_wiki.local_ops.run_skim", return_value={"ok": True}),
+        ):
+            for number, delay in enumerate((timedelta(minutes=30), timedelta(hours=2)), start=1):
+                self.assertEqual(len(sync()["digest_failed"]), 1)
+                failed_at = moment
+                retry, = json.loads(sync_state_file(self.vault).read_text())["digest_retries"].values()
+                self.assertEqual(retry["last_attempt_at"], failed_at.isoformat())
+                self.assertEqual(retry["next_retry_after"], (failed_at + delay).isoformat())
+                moment = failed_at + delay - timedelta(seconds=1)
+                self.assertFalse(sync()["digested"])
+                self.assertEqual(attempts.call_count, number)
+                moment += timedelta(seconds=1)
+            self.assertEqual(len(sync()["digested"]), 1)
+            self.assertEqual(attempts.call_count, 3)
+
+    def test_staged_digest_shares_legacy_utc_quota_while_briefing_uses_local_date(self):
+        class LocalClock(datetime):
+            def astimezone(self, tz=None):
+                return super().astimezone(tz if tz is not None else timezone(timedelta(hours=8)))
+
+        feed_url = "https://feed.example/quota"
+        responses = self._same_title_feed(feed_url)
+
+        def fetch(url, timeout):
+            return responses[url]
+
+        add_subscription(self.vault, url=feed_url, mode="digest", fetcher=fetch)
+        config = read_vault_config(self.vault)
+        config["models"] = {"llm_local": {"endpoint": "http://127.0.0.1:8001/v1", "model": "chat"}}
+        save_vault_config(self.vault, config)
+        configure_auto_digest(self.vault, enabled=True, max_digests_per_day=1)
+        digest = Mock(return_value={"ok": True})
+        score = {"scores": {"relevance": 5, "novelty": 5, "rigor_utility": 5},
+                 "overall_score": 5.0, "decision": "recommend_deep", "one_liner": "Relevant."}
+        options = {"include_backfill": True, "fetcher": fetch, "with_digest": True,
+                   "now_iso": "2026-12-02T23:30:00+00:00", "digest_fn": digest}
+        with (
+            patch("knowledge_wiki.feed_sync.datetime", LocalClock),
+            patch("knowledge_wiki.model_client.probe_loopback_slot", return_value="ready"),
+            patch("knowledge_wiki.triage._triage_scores", return_value=(score, 20)),
+            patch("knowledge_wiki.local_ops.run_skim", return_value={"ok": True}),
+            patch("knowledge_wiki.briefing.build_feed_briefings", return_value=[]) as briefing,
+        ):
+            self.assertEqual(len(sync_subscriptions(self.vault, **options, limit=1)["digested"]), 1)
+            result = sync_subscriptions(self.vault, **options, staged=True, build_briefing=True)
+        self.assertEqual(briefing.call_args.args[1].isoformat(), "2026-12-03")
+        self.assertFalse(result["digested"])
+        self.assertIn("budget_daily_digests", [entry["reason"] for entry in result["digest_skipped"]])
+        digest.assert_called_once()
+        state = json.loads(sync_state_file(self.vault).read_text())
+        self.assertEqual(state["daily_digest_counts"], {"2026-12-02": 1})
+
+    def test_staged_arxiv_screens_complete_abstract_before_fetching_full_text(self):
+        events = []
+        config = read_vault_config(self.vault)
+        config["models"] = {"llm_local": {"endpoint": "http://127.0.0.1:8001/v1", "model": "chat"}}
+        save_vault_config(self.vault, config)
+
+        def fetch(url, timeout):
+            if "/api/query?" in url:
+                return b"""<feed xmlns="http://www.w3.org/2005/Atom">
+                  <entry><id>https://arxiv.org/abs/2612.12345v2</id>
+                    <title>One paper</title><summary>A complete abstract for a reproducible experiment.</summary>
+                    <author><name>Alex Example</name></author><category term="cs.AI"/>
+                    <published>2026-12-01T00:00:00Z</published><updated>2026-12-02T00:00:00Z</updated>
+                  </entry></feed>"""
+            self.assertEqual(url, "https://arxiv.org/html/2612.12345v2")
+            events.append("full text")
+            return b"<article><h1>Methods</h1><p>The data are public.</p><p>The experiment is reproducible.</p></article>"
+
+        def score(vault, source_id, **kwargs):
+            self.assertEqual(kwargs["privacy"], "local_only")
+            self.assertIn("A complete abstract for a reproducible experiment.", kwargs["build_window"](3000))
+            events.append("abstract")
+            return ({
+                "scores": {"relevance": 4, "novelty": 3, "rigor_utility": 4},
+                "overall_score": 3.7, "decision": "skim_only", "evidence_cue": "Experiment",
+                "section_id": None, "matched_focus_questions": [], "one_liner": "Methods",
+                "archive_reason": None, "interests_fingerprint": "current", "provenance": {},
+            }, 30)
+
+        ids = [add_subscription(self.vault, query=query, mode="skim", auto_since="2026-12-01",
+                                fetcher=fetch)["subscription"]["sub_id"] for query in ("first", "second")]
+        with (
+            patch("knowledge_wiki.model_client.probe_loopback_slot", return_value="ready"),
+            patch("knowledge_wiki.triage._triage_scores", side_effect=score),
+            patch("knowledge_wiki.local_ops.run_skim", return_value={"ok": True}),
+        ):
+            result = sync_subscriptions(
+                self.vault, staged=True, fetcher=fetch, now_iso="2026-12-02T03:00:00+00:00",
+            )
+        self.assertEqual(events, ["abstract", "full text"])
+        captured, = result["captured"]
+        triage = self.vault.library_dir / captured["source_id"] / captured["version"] / "triage.json"
+        self.assertEqual(json.loads(triage.read_text())["matched_sub_ids"], sorted(ids))
+        self.assertEqual(result["pending_tasks"], {})
+
+    def test_media_pre_triage_requires_substantial_metadata_and_clear_relevance(self):
+        from knowledge_wiki.triage import pre_triage_media
+
+        config = read_vault_config(self.vault)
+        config["interests"] = {"topics": ["local models"]}
+        save_vault_config(self.vault, config)
+        item = {"source_id": "media-a", "title": "Episode", "duration_seconds": 900,
+                "description": "A detailed publisher description. " * 5}
+        with patch("knowledge_wiki.triage._triage_scores", return_value=({"scores": {"relevance": 1}}, 20)) as score:
+            self.assertFalse(pre_triage_media(self.vault, {**item, "duration_seconds": 899}))
+            self.assertFalse(pre_triage_media(self.vault, {**item, "description": "short"}))
+            score.assert_not_called()
+            self.assertTrue(pre_triage_media(self.vault, item))
+            score.return_value = ({"scores": {"relevance": 2}}, 20)
+            self.assertFalse(pre_triage_media(self.vault, item))
+            score.side_effect = WikiError(ErrorCode.MODEL_FAILED, "Temporary failure")
+            self.assertFalse(pre_triage_media(self.vault, item))
+
+    def test_staged_discovery_retry_waits_from_late_fetch_failure(self):
+        sid = self.add_sub(mode="notify")
+        moment = datetime(2026, 12, 2, 3, tzinfo=timezone.utc)
+        calls = Mock()
+
+        def fetch(url, timeout):
+            nonlocal moment
+            calls(url)
+            if calls.call_count == 1:
+                moment += timedelta(minutes=40)
+                raise TimeoutError("Discovery request timed out.")
+            return self.fetcher(url, timeout)
+
+        def sync():
+            return sync_subscriptions(
+                self.vault, staged=True, fetcher=fetch,
+                now_iso=moment.isoformat(), clock_fn=lambda: moment,
+            )
+
+        self.assertFalse(sync()["notify_items"])
+        state = json.loads(sync_state_file(self.vault).read_text())
+        self.assertEqual(state["subscription_health"][sid]["next_retry_after"],
+                         (moment + timedelta(minutes=30)).isoformat())
+        moment += timedelta(minutes=29, seconds=59)
+        self.assertFalse(sync()["notify_items"])
+        calls.assert_called_once()
+        moment += timedelta(seconds=1)
+        self.assertEqual(len(sync()["notify_items"]), 1)
+        self.assertEqual(calls.call_count, 2)
+
+    def test_staged_discovery_isolated_backoff_and_blocked_metadata(self):
+        sid = self.add_sub(mode="notify")
+        before = self._snapshot(self.vault.root)
+        with patch("knowledge_wiki.feed_sync._disk_ready", return_value=False):
+            no_disk = sync_subscriptions(self.vault, staged=True, fetcher=self.fetcher)
+        self.assertTrue(no_disk["skipped_low_disk"])
+        self.assertEqual(before, self._snapshot(self.vault.root))
+        atomic_write_json(sync_state_file(self.vault), {"runs": [
+            {"synced_at": "2026-11-01T00:00:00+00:00"},
+            {"synced_at": "2026-12-01T00:00:00+00:00"},
+        ]})
+
+        def blocked(url, timeout):
+            raise HTTPError(url + "?token=never-save-me", 403, "Forbidden", {}, None)
+
+        no_fetch = Mock(side_effect=AssertionError("protected feed was retried"))
+        now = "2026-12-02T03:00:00+00:00"
+        sync_subscriptions(self.vault, staged=True, fetcher=blocked, now_iso=now)
+        sync_subscriptions(self.vault, staged=True, fetcher=no_fetch, now_iso=now)
+        state = json.loads(sync_state_file(self.vault).read_text())
+        self.assertEqual(state["feed_entries"][sid]["status"], "blocked_access")
+        self.assertNotIn("never-save-me", json.dumps(state))
+        self.assertFalse(state["feed_queue"])
+        self.assertEqual(state["subscription_health"][sid]["consecutive_failures"], 1)
+        self.assertEqual(len(state["runs"]), 3)
+        self.assertEqual(state["runs"][0]["synced_at"], "2026-12-01T00:00:00+00:00")
+
+    def test_staged_access_restriction_cancels_old_audio_work_without_retrying(self):
+        self.add_sub(mode="capture")
+        capture = Mock(side_effect=WikiError(ErrorCode.ASR_UNAVAILABLE, "No publisher transcript."))
+        options = dict(staged=True, include_backfill=True, asr_name="none",
+                       now_iso="2026-12-02T03:00:00+00:00")
+        result = sync_subscriptions(self.vault, **options, fetcher=self.fetcher, capture_fn=capture)
+        self.assertEqual(result["pending_tasks"], {"asr": 1})
+        capture.reset_mock()
+
+        def blocked(url, timeout):
+            raise HTTPError(url, 403, "Forbidden", {}, None)
+
+        sync_subscriptions(self.vault, **options, fetcher=blocked, capture_fn=capture)
+        state = json.loads(sync_state_file(self.vault).read_text())
+        capture.assert_not_called()
+        self.assertFalse(state["feed_queue"])
+        self.assertTrue(all(row["status"] == "blocked_access" for row in state["feed_entries"].values()))
 
     def test_clippings_only_dry_run_and_idempotent_private_import(self):
         clippings = self.vault.notes_dir / "clippings"
@@ -178,10 +858,10 @@ class TestFeedSync(unittest.TestCase):
         item, = result["clippings"]["imported"]
         self.assertEqual([row["sub_id"] for row in result["notify_items"]], [sid])
         self.assertEqual(result["captured"], [])
-        report = inbox_updates_file(self.vault).read_text(encoding="utf-8")
+        self.assertFalse(inbox_updates_file(self.vault).exists())
         log = (self.vault.state_dir / "sync.log").read_text(encoding="utf-8")
         for detail in (clipping.name, "Private reading title", item["source_id"], item["evidence_path"]):
-            self.assertNotIn(detail, report + log)
+            self.assertNotIn(detail, log)
         self.assertTrue(clipping.is_file())
 
     def test_clippings_only_rejects_subscription_and_auto_digest(self):
@@ -1278,6 +1958,32 @@ class TestFeedSync(unittest.TestCase):
         self.assertEqual(snapshot, self._snapshot(self.vault.root))
         response = server.call_tool("wiki_feed_schedule_status", {})
         self.assertFalse(response["isError"])
+
+    def test_new_cli_schedule_renders_briefing_and_checks_autostart_read_only(self):
+        from knowledge_wiki.feed_scheduler import install_feed_schedule
+
+        for target in ("systemd", "cron"):
+            code, outcome = self._run_cli("feed", "schedule", "print-config", target, "--at", "01:00")
+            self.assertEqual(code, 0)
+            self.assertIn("--build-briefing", outcome["data"]["snippet"])
+        launch_agents = self.home / "Library" / "LaunchAgents"
+        launch_agents.mkdir(parents=True)
+        import plistlib
+
+        plist = launch_agents / "test.omlx.plist"
+        original = plistlib.dumps({"Label": "test.omlx", "RunAtLoad": True})
+        plist.write_bytes(original)
+        with (
+            patch("knowledge_wiki.feed_scheduler.platform.system", return_value="Darwin"),
+            patch("knowledge_wiki.feed_scheduler.subprocess.run", return_value=Mock(returncode=0, stdout="")) as launchctl,
+        ):
+            schedule = install_feed_schedule(self.vault, at="01:00", load=False,
+                                             artifact_dir=self.root / "rendered", build_briefing=True)
+        self.assertTrue(schedule["omlx_autostart"]["confirmed"])
+        self.assertIn("--build-briefing", plistlib.loads(Path(schedule["artifact_path"]).read_bytes())["ProgramArguments"])
+        self.assertEqual(plist.read_bytes(), original)
+        self.assertEqual(launchctl.call_args.args[0][:2], ["launchctl", "print-disabled"])
+        self.assertGreater(launchctl.call_args.kwargs["timeout"], 0)
 
     def test_feed_schedule_print_config_systemd_and_cron_are_readonly(self):
         src_dir = Path(__file__).resolve().parents[1] / "src"

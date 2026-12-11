@@ -314,9 +314,10 @@ def _window(
     stop: date,
     key: str,
     previous: dict[str, Any],
+    now: datetime | None = None,
 ) -> tuple[datetime, datetime]:
     upper = _midnight(stop)
-    now = datetime.now(timezone.utc)
+    now = now or datetime.now(timezone.utc)
     if _midnight(start) <= now < upper:
         upper = now
     if period == "daily":
@@ -416,6 +417,33 @@ def _collect(
     )
     sync_state = _read_json(vault, sync_state_file(vault))
     aliases = _clean_object(sync_state.get("deduped_to"))
+    feed_entries = _clean_object(sync_state.get("feed_entries"))
+    feed_labels = {
+        "notify": ("Discovery notification", "订阅通知"),
+        "blocked_access": ("Access restricted", "访问受限"),
+        "pending_asr": ("Waiting for transcription", "待转录"),
+        "filtered": ("Filtered during triage", "初筛未推荐"),
+        "ready": ("Evidence available", "原文已采集"),
+    }
+    for source_id, raw in sorted(feed_entries.items()):
+        row = _clean_object(raw)
+        observed = _timestamp(row.get("observed_at"))
+        status = row.get("status")
+        if not observed or not start <= observed < stop or not _ID.fullmatch(source_id) or status not in feed_labels:
+            continue
+        if row.get("version") and (status == "filtered" or status == "ready" and row.get("mode") != "capture"):
+            continue
+        if source_id.startswith("arxiv-") and status == "filtered":
+            continue
+        privacy = effective_source_privacy(vault, row, config=config)
+        if privacy == "public":
+            privacy = effective_source_privacy_by_id(vault, source_id, config=config)
+        url = safe_alternate_url(row.get("url")) if privacy == "public" else None
+        skipped.append({
+            "source_id": source_id, "title": clean_editorial(row.get("title"), 180) or source_id,
+            "reason": feed_labels[status][int(language == "zh")], "privacy_scope": privacy,
+            **({"url": url} if url else {}),
+        })
     for source_id, raw in sorted(_clean_object(sync_state.get("arxiv_triage")).items()):
         record = _clean_object(raw)
         verdict = _clean_object(record.get("verdict"))
@@ -460,7 +488,12 @@ def _collect(
             ):
                 continue
             seen.add(version)
-            captured = _timestamp(entry.get("retrieved_at"))
+            feed_entry = _clean_object(feed_entries.get(source_id))
+            if feed_entry.get("version") == version and feed_entry.get("status") == "ready" and feed_entry.get("mode") == "capture":
+                continue
+            captured = (
+                _timestamp(feed_entry.get("observed_at")) if feed_entry.get("version") == version else None
+            ) or _timestamp(entry.get("retrieved_at"))
             if captured is not None and not start <= captured < stop:
                 continue
             source_dir = vault.sources_dir / source_id / version
@@ -481,11 +514,13 @@ def _collect(
                 )
                 or source_id
             )
+            original_url = safe_alternate_url(metadata.get("canonical_url")) if privacy == "public" else None
             row = {
                 "source_id": source_id,
                 "version": version,
                 "title": title,
                 "privacy_scope": privacy,
+                **({"url": original_url} if original_url else {}),
             }
             digest = sha256_file(evidence) if evidence.is_file() else ""
             score = triage.get("overall_score")
@@ -582,7 +617,8 @@ def _collect(
                     "cover_path": vault.relpath(cover)
                     if cover.is_file()
                     else None,
-                    **({"alternate_urls": alternates} if alternates else {}),
+                    **({"alternate_urls": alternates} if alternates and privacy == "public" else {}),
+                    **({"original_url": original_url} if original_url else {}),
                     "featured_quote": {
                         "verbatim_text": featured.get("verbatim_text"),
                         "verified_in_evidence": featured.get(
@@ -966,6 +1002,8 @@ def build_briefing(
     week_value: str | None = None,
     force: bool = False,
     rerender_only: bool = False,
+    deterministic: bool = False,
+    now: datetime | None = None,
 ) -> dict[str, Any]:
     actual, start, stop, key = _period_key(period, date_value, week_value)
     if force and rerender_only:
@@ -992,8 +1030,17 @@ def build_briefing(
             if read_preferred_language(vault)[0].lower().startswith("zh")
             else "en"
         )
-        lower, upper = _window(vault, actual, start, stop, key, previous)
+        lower, upper = _window(vault, actual, start, stop, key, previous, now)
         rows, skipped = _collect(vault, lower, upper, config, language)
+        runs = _read_json(vault, sync_state_file(vault)).get("runs", [])
+        recent = next((
+            run for run in reversed(runs)
+            if (started := _timestamp(run.get("synced_at"))) is not None and lower <= started < upper
+        ), {})
+        feed_health = {
+            "subscriptions": recent.get("subscription_warnings", []),
+            "engines": {slot: status for slot, status in recent.get("engines", {}).items() if status not in {"ready", "disabled"}},
+        }
         memory = _memory(
             vault, rows, settings.get("include_memory_hygiene", True)
         )
@@ -1005,6 +1052,7 @@ def build_briefing(
                 config.get("interests"),
                 memory,
                 language,
+                feed_health,
             ],
             sort_keys=True,
         )
@@ -1018,8 +1066,9 @@ def build_briefing(
         ):
             return _publish(vault, previous, snapshot, allow_reuse=True)
 
-    client = _local_client(config)
-    rows = _rank(vault, rows, client)
+    client = None if deterministic else _local_client(config)
+    if client is not None:
+        rows = _rank(vault, rows, client)
     synthesis, model_id = (
         _weekly_context(vault, rows, config, client, language)
         if actual == "weekly"
@@ -1045,6 +1094,7 @@ def build_briefing(
         "editions": _editions(rows, issue.name),
         "cross_source_synthesis": synthesis,
         "memory_hygiene": memory,
+        "feed_health": feed_health,
         "skipped_items": skipped,
         "include_skipped_summary": settings.get(
             "include_skipped_summary", True
@@ -1064,6 +1114,42 @@ def build_briefing(
                 "This briefing changed while building. Retry the build.",
             )
         return _publish(vault, ir, snapshot)
+
+
+def build_feed_briefings(vault: Vault, today: date, now: datetime, dirty: dict[str, bool]) -> list[dict[str, Any]]:
+    settings = _clean_object(read_vault_config(vault).get("briefing"))
+    weekdays = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
+    weekly_day = str(settings.get("weekly_day", "sunday")).lower()
+    due = weekdays.index(weekly_day) if weekly_day in weekdays else 6
+    now = now.astimezone(timezone.utc) + timedelta(microseconds=1)
+    daily = today.isoformat()
+    days = {key for key in dirty if _DATE.fullmatch(key) and key <= daily}
+    weeks = {date.fromisoformat(key).strftime("%G-W%V") for key in days}
+    existing = set(_issue_keys(vault, "weekly"))
+    previous = (today - timedelta(days=7)).strftime("%G-W%V")
+    current = today.strftime("%G-W%V")
+    affected = (weeks & existing) | {week for week in weeks if week < current} | {previous}
+    if today.weekday() >= due:
+        affected.add(current)
+    results = []
+    succeeded = set()
+    for period, keys in (("daily", days | {daily}), ("weekly", affected)):
+        for key in sorted(keys):
+            options = {"date_value": key} if period == "daily" else {"week_value": key}
+            if period == "weekly" and key in existing and key not in weeks and key != current:
+                continue
+            try:
+                outcome = build_briefing(vault, period=period, deterministic=True, now=now, **options)
+            except (OSError, ValueError, WikiError) as exc:
+                results.append({"period": period, "key": key, "error_code": exc.error_code if isinstance(exc, WikiError) else "BRIEFING_FAILED"})
+            else:
+                succeeded.add((period, key))
+                results.append(outcome)
+    for key in days:
+        week = date.fromisoformat(key).strftime("%G-W%V")
+        if ("daily", key) in succeeded and (week not in affected or ("weekly", week) in succeeded):
+            dirty.pop(key)
+    return results
 
 
 def _publish(

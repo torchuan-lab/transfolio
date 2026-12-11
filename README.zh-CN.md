@@ -363,18 +363,22 @@ folio feed add "$APPLE_PODCAST_URL" --region jp
 
 通过 `folio feed add` 或 `folio feed policy` 为同一节目的 YouTube 或 B 站频道和播客设置相同的 `--show-group ID`。同名订阅会提示关联，确认后再设置。同步时优先复用已有证据，视频字幕不可用时可回落到匹配的播客 RSS。
 
-研究主题使用 arXiv Atom 摘要。订阅为 `digest` 模式、全局自动精读已启用，并且同步传入 `--with-digest` 时，才使用本地模型自动筛选摘要。仅入围论文进入全文采集。`skim` 自动同步规划在 M2-S04。
+`skim` 和 `digest` 订阅会先用本地模型筛选完整的 arXiv Atom 摘要，再采集入围论文的全文。`capture` 可直接采集原文。
 
 将 Markdown 或 HTML 导出文件保存到 `notes/clippings/`。未指定订阅的 `folio feed sync` 会一并导入新剪藏，标记为仅本地证据。运行 `folio feed sync --clippings-only` 可离线导入，原件保留在原处。相同内容改名后仍只导入一次。追加 `--dry-run` 可预览，Vault 文件保持原样。
 
-订阅支持 `notify`、`capture`、`digest` 三种模式。自动精读受三重独立费用闸门保护（全局默认 `enabled=false` + 订阅设为 `mode=digest` + 本轮显式传 `--with-digest`），且绝不自动发布到正式 `wiki/`。
+`notify` 记录发现，`capture` 保存原文，`skim` 额外通过本机回环端点执行初筛和经校验的速览。`digest` 仅在全局已启用、订阅为 `digest`、本轮显式传入 `--with-digest` 且初筛推荐精读时生成深读稿。仅本地证据只发往本机回环端点，正式 `wiki/` 发布需人工审阅。
+
+CLI 同步先采集可直接获取的证据，再批量转录，随后集中初筛和速览。源站条目滚出或本地模型离线时，待办保留供下次恢复。同步执行 15 GB 磁盘守卫、ASR 分钟限额和 `runtime.max_local_llm_tasks_per_run`（默认 30）。运行记录在 `sync-state.json` 保留 14 天，`folio doctor` 会提示连败或长期未成功的订阅。
+
+传入 `--build-briefing` 可用既有证据和元数据更新日刊以及到期周刊，无需模型。时间窗关闭后，已完成条目仍可成刊。`briefing.weekly_day` 使用英文星期名，默认 `sunday`。既有 `inbox/feed-updates.md` 仍可阅读，MCP 同步继续生成旧式报告。
 
 自动精读在包含该来源版本的临时工作区中运行。自定义命令的工作目录和 `{vault}` 均指向该工作区。校验失败后可修复一次，通过的精读稿及校验报告会写回 `library/`。
 
 ```bash
 # 免费夜间采集 + 本地 ASR（macOS launchd）
-folio feed policy "$SUB_ID" --mode capture --auto-since 2026-01-01
-folio feed sync "$SUB_ID" --dry-run --window 00:00-06:00 --include-backfill --ac-only --asr qwen3-asr
+folio feed policy "$SUB_ID" --mode skim --auto-since 2026-01-01
+folio feed sync "$SUB_ID" --dry-run --build-briefing --window 00:00-06:00 --include-backfill --ac-only --asr qwen3-asr
 folio feed schedule install --at 00:30 --window 00:00-06:00 --include-backfill --ac-only --prevent-sleep --asr qwen3-asr
 folio feed schedule status
 folio feed schedule uninstall

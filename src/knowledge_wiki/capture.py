@@ -55,6 +55,7 @@ from .privacy import (
 )
 from .vault import (
     Vault,
+    assert_no_plaintext_secrets,
     atomic_write_bytes,
     atomic_write_json,
     atomic_write_text,
@@ -392,24 +393,60 @@ def _persist_capture_payload(vault: Vault, payload: CapturePayload, *, language:
     }
 
 
+def _safe_diagnostic_value(value: Any) -> Any:
+    if isinstance(value, dict):
+        safe_fields = {}
+        for key, item in value.items():
+            try:
+                assert_no_plaintext_secrets({key: None})
+            except WikiError:
+                continue
+            safe_item = _safe_diagnostic_value(item)
+            if safe_item is not None or item is None:
+                safe_fields[key] = safe_item
+        return safe_fields
+    if isinstance(value, (list, tuple)):
+        safe_items = []
+        for item in value:
+            safe_item = _safe_diagnostic_value(item)
+            if safe_item is not None or item is None:
+                safe_items.append(safe_item)
+        return safe_items
+    try:
+        assert_no_plaintext_secrets(value)
+    except WikiError:
+        return None
+    return value
+
+
+def _partial_failure_diagnostic(exc: WikiError) -> dict[str, Any]:
+    message = _safe_diagnostic_value(exc.message)
+    return {
+        "error_code": exc.error_code,
+        "stage": exc.stage,
+        "message": message if message is not None else "Diagnostic message redacted.",
+        "partial_artifacts": _safe_diagnostic_value(exc.partial_artifacts),
+    }
+
+
 def _record_partial_failure(vault: Vault, url: str, exc: WikiError) -> None:
     """Persist resumable failure diagnostics if a source_id was already determined."""
     source_id = exc.partial_artifacts.get("source_id")
-    if not source_id:
+    if not source_id or _safe_diagnostic_value(source_id) is None:
         return
+    diagnostic = _partial_failure_diagnostic(exc)
     with vault.write_lock():
         reg = _load_registry(vault, str(source_id))
         reg["source_id"] = str(source_id)
-        reg["original_url"] = url
+        safe_url = _safe_diagnostic_value(url)
+        if safe_url is not None:
+            reg["original_url"] = safe_url
+        else:
+            reg.pop("original_url", None)
         if not reg.get("current_version"):
             reg["status"] = f"partial_{exc.stage or 'failed'}"
         reg["last_attempt_at"] = utc_now_iso()
-        reg["last_error"] = {
-            "error_code": exc.error_code,
-            "stage": exc.stage,
-            "message": exc.message,
-            "partial_artifacts": exc.partial_artifacts,
-        }
+        reg["last_error"] = diagnostic
         atomic_write_json(_registry_path(vault, str(source_id)), reg)
 
 

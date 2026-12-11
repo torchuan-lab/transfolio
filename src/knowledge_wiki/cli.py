@@ -372,7 +372,7 @@ def build_parser() -> argparse.ArgumentParser:
         default=10,
         help="Number of recent items to preview on subscribe.",
     )
-    p_fadd.add_argument("--mode", choices=["notify", "capture", "digest"], default=None)
+    p_fadd.add_argument("--mode", choices=["notify", "capture", "skim", "digest"], default=None)
     p_fadd.add_argument("--auto-since", default=None)
     p_fadd.add_argument("--min-duration", type=int, default=None)
     p_fadd.add_argument("--exclude-keywords", default=None)
@@ -418,7 +418,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_human_option(p_policy)
     p_policy.add_argument("sub_id")
-    p_policy.add_argument("--mode", choices=["notify", "capture", "digest"])
+    p_policy.add_argument("--mode", choices=["notify", "capture", "skim", "digest"])
     p_policy.add_argument("--auto-since")
     p_policy.add_argument("--min-duration", type=int)
     p_policy.add_argument("--exclude-keywords")
@@ -447,6 +447,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_sync.add_argument("--ac-only", action="store_true")
     p_sync.add_argument("--prevent-sleep", action="store_true")
     p_sync.add_argument("--with-digest", action="store_true")
+    p_sync.add_argument("--build-briefing", action="store_true", help="Build deterministic daily and due weekly briefings after sync.")
     p_sync.add_argument("--max-digests", type=int, default=None)
     p_sync.add_argument(
         "--digest-backend", choices=["auto", "local", "codex", "claude", "command"], default=None
@@ -1343,6 +1344,8 @@ def main(argv: list[str] | None = None) -> int:
                     dry_run=args.dry_run,
                     clippings_only=args.clippings_only,
                     include_clippings=True,
+                    staged=True,
+                    build_briefing=args.build_briefing,
                     retry_failed=args.retry_failed,
                     window=args.window,
                     include_backfill=args.include_backfill,
@@ -1405,6 +1408,7 @@ def main(argv: list[str] | None = None) -> int:
                         with_digest=args.with_digest,
                         max_digests=args.max_digests,
                         digest_backend=args.digest_backend,
+                        build_briefing=True,
                     )
                 elif args.schedule_action == "status":
                     data = feed_schedule_status(vault, log_lines=args.lines)
@@ -1424,6 +1428,7 @@ def main(argv: list[str] | None = None) -> int:
                         with_digest=args.with_digest,
                         max_digests=args.max_digests,
                         digest_backend=args.digest_backend,
+                        build_briefing=True,
                     )
                 else:
                     data = uninstall_feed_schedule(vault, unload=not args.no_unload)

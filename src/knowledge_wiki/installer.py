@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import importlib.metadata
 import importlib.util
 import json
@@ -668,6 +669,12 @@ def run_doctor(
 
     local_default_online = _check_tcp_port("127.0.0.1", 8000)
     asr_info = _inspect_doctor_asr(vault_path, local_default_online=local_default_online)
+    feed_warnings = []
+    if vault_path is not None:
+        from .feed_sync import subscription_health
+
+        with contextlib.suppress(OSError, ValueError, WikiError):
+            feed_warnings = subscription_health(load_vault(vault_path))
 
     return {
         "python_version": platform.python_version(),
@@ -689,6 +696,7 @@ def run_doctor(
         "transfolio_command_path": str(transfolio_shim_path) if transfolio_shim_installed else shutil.which("transfolio"),
         "local_qwen_asr_online": local_default_online,
         "asr": asr_info,
+        "feed_warnings": feed_warnings,
         "vault_format": inspect_vault_format(vault_path) if vault_path is not None else None,
         "managed_dependencies": {
             pkg: (

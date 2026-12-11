@@ -34,9 +34,16 @@ ENV_VAR_RE = re.compile(r"^[A-Z_][A-Z0-9_]*$")
 SIZE_RE = re.compile(r"^\s*([\d.]+)\s*(TB|T|GB|G|MB|M|KB|K|B)?\s*$", re.IGNORECASE)
 
 
+class _LoopbackRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if urllib.parse.urlsplit(req.full_url)[:2] != urllib.parse.urlsplit(newurl)[:2]:
+            raise urllib.error.HTTPError(req.full_url, code, msg, headers, fp)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
 def _opener(url: str) -> urllib.request.OpenerDirector:
     if is_loopback_url(url):
-        return urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        return urllib.request.build_opener(urllib.request.ProxyHandler({}), _LoopbackRedirect())
     return urllib.request.build_opener()
 
 
@@ -72,6 +79,52 @@ def _request_json(url: str, timeout: float, headers: dict[str, str] | None = Non
         code = exc.code
         exc.close()
         return code, None
+
+
+def probe_loopback_slot(
+    slot: str, endpoint: str | None, model: str | None, api_key_env: str | None = None,
+    *, timeout: float = 2.0,
+) -> str:
+    """Check a configured model without loading weights or submitting evidence."""
+    if not isinstance(endpoint, str) or not endpoint or not isinstance(model, str) or not model:
+        return "unconfigured"
+    try:
+        parsed = urllib.parse.urlsplit(endpoint)
+        if parsed.scheme not in {"http", "https"} or parsed.username is not None or not is_loopback_url(endpoint):
+            return "loopback_required"
+    except ValueError:
+        return "loopback_required"
+    if api_key_env is not None and (not isinstance(api_key_env, str) or not ENV_VAR_RE.fullmatch(api_key_env)):
+        return "auth_required"
+    token = os.environ.get(api_key_env, "").strip() if api_key_env else ""
+    if api_key_env and not token:
+        return "auth_required"
+    headers = {"Authorization": f"Bearer {token}"} if token else None
+    base = _base_server_url(endpoint)
+    reachable = False
+    for path in ("/v1/models", "/api/tags", "/health"):
+        try:
+            code, payload = _request_json(base + path, timeout, headers)
+        except (OSError, ValueError):
+            continue
+        reachable = True
+        if code in {401, 403}:
+            return "auth_required"
+        if code != 200 or not isinstance(payload, dict):
+            continue
+        if path == "/health":
+            if slot == "asr" and payload.get("engine") and payload.get("model") == model and payload.get("ok") is True:
+                return "ready"
+            continue
+        entries = payload.get("data" if path == "/v1/models" else "models")
+        if isinstance(entries, list):
+            for row in entries:
+                if not isinstance(row, dict) or (row.get("id") or row.get("name")) != model:
+                    continue
+                if slot in _classify_model_entry(row, {})["slots"]:
+                    return "ready"
+            return "model_not_ready"
+    return "model_not_ready" if reachable else "offline"
 
 
 def _extract_json_object(text: str) -> Any:

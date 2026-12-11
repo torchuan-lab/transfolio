@@ -43,6 +43,10 @@ _LABELS = {
     "skim": ("Skim", "速览"),
     "reading": ("Continue reading", "继续阅读"),
     "alternate": ("Alternate source", "其他平台"),
+    "original": ("Original source", "来源链接"),
+    "feed_health": ("Subscription health", "自主信息采集汇总"),
+    "feed_failures": ("{count} consecutive checks failed", "连续 {count} 次检查失败"),
+    "feed_stale": ("no successful check in over 48 hours", "超过 48 小时未成功检查"),
     "overview": ("Weekly overview", "本周脉络"),
     "focus": ("Focus questions", "长期关注问题"),
     "memory": ("Memory review", "知识库整理提醒"),
@@ -82,6 +86,12 @@ def markdown_link(label: str, relative: str) -> str:
 
 def _issue_link(label: str, artifact: str, issue: str) -> str:
     return markdown_link(label, os.path.relpath(artifact, Path(issue).parent))
+
+
+def _public_link(label: str, raw: object) -> str | None:
+    if url := safe_alternate_url(raw):
+        return f"[{_text(label)}](<{quote(url, safe='/:?&=%')}>)"
+    return None
 
 
 def validate_item_paths(item: object) -> None:
@@ -180,13 +190,15 @@ def _item_lines(
     paths = [_issue_link(labels["evidence"], item["evidence_path"], issue)]
     if item.get("skim_path"):
         paths.insert(0, _issue_link(labels["skim"], item["skim_path"], issue))
+    if item["privacy_scope"] == "public":
+        if original := _public_link(labels["original"], item.get("original_url")):
+            paths.append(original)
     alternates = item.get("alternate_urls")
-    if isinstance(alternates, list):
+    if item["privacy_scope"] == "public" and isinstance(alternates, list):
         for raw in alternates:
             if url := safe_alternate_url(raw):
                 host = urlsplit(url).hostname
-                link = quote(url, safe="/:?&=%")
-                paths.append(f"[{labels['alternate']} · {_text(host)}](<{link}>)")
+                paths.append(_public_link(f"{labels['alternate']} · {host}", url))
     output.extend(["", labels["reading"] + " · " + " · ".join(paths)])
     return output
 
@@ -281,12 +293,32 @@ def render_briefing(vault: Vault, ir: dict[str, Any]) -> str:
             lines.append(
                 f"- {labels['pending']} · {_issue_link(row['topic_id'], row['path'], issue)}"
             )
+    health = ir.get("feed_health", {})
+    if health.get("subscriptions") or health.get("engines"):
+        lines.extend(["", f"## {labels['feed_health']}", ""])
+        for row in health.get("subscriptions", []):
+            details = []
+            if row["consecutive_failures"]:
+                details.append(labels["feed_failures"].format(count=row["consecutive_failures"]))
+            if row["stale"]:
+                details.append(labels["feed_stale"])
+            lines.append(f"- {_text(row['sub_id'])} · {' · '.join(details)}")
+        engine_labels = {
+            "offline": ("offline", "离线"), "unconfigured": ("unconfigured", "未配置"),
+            "auth_required": ("authentication required", "需要鉴权"),
+            "model_not_ready": ("model unavailable", "模型未就绪"),
+            "loopback_required": ("loopback endpoint required", "需要本机回环端点"),
+            "failed": ("processing deferred", "处理待恢复"),
+        }
+        for slot, status in health.get("engines", {}).items():
+            lines.append(f"- {_text(slot)} · {engine_labels.get(status, ('unavailable', '未就绪'))[lang]}")
     if ir.get("include_skipped_summary", True) and ir["skipped_items"]:
         lines.extend(["", f"> [!info]- {labels['skipped']}", ">"])
-        lines.extend(
-            f"> - {_text(item['title'])} · {_text(item['reason'])}"
-            for item in ir["skipped_items"]
-        )
+        for item in ir["skipped_items"]:
+            title = _text(item["title"])
+            if item["privacy_scope"] == "public":
+                title = _public_link(item["title"], item.get("url")) or title
+            lines.append(f"> - {title} · {_text(item['reason'])}")
     return "\n".join(lines) + "\n"
 
 
@@ -330,15 +362,16 @@ def validate_briefing(
         if not relative.endswith(".md"):
             continue
         for angle, plain in _LINK_RE.findall(markdown):
-            destination = unquote((angle or plain).split("#", 1)[0])
-            if not destination or urlsplit(destination).scheme in {
-                "https",
-                "http",
-            }:
+            destination = (angle or plain).split("#", 1)[0]
+            if not destination:
+                continue
+            if urlsplit(destination).scheme in {"https", "http"}:
+                if safe_alternate_url(destination) is None:
+                    raise WikiError(ErrorCode.BROKEN_LINK, "Briefing contains an unsafe source link.")
                 continue
             target = vault.checked_path(
                 vault.root
-                / os.path.normpath(Path(relative).parent / destination)
+                / os.path.normpath(Path(relative).parent / unquote(destination))
             )
             if vault.relpath(target) not in files and not target.is_file():
                 raise WikiError(

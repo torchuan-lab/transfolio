@@ -19,6 +19,7 @@ from knowledge_wiki.feeds import (
     is_youtube_channel_or_playlist_url,
     list_episodes,
     list_subscriptions,
+    normalize_subscription_policy,
     remove_subscription,
     same_show_episode,
     update_subscription_policy,
@@ -165,6 +166,15 @@ class TestFeedsAndSubscriptions(unittest.TestCase):
         self.vault.source_registry_dir.mkdir(parents=True, exist_ok=True)
         record = {"source_id": source_id, "status": status, "last_error": last_error}
         (self.vault.source_registry_dir / f"{source_id}.json").write_text(json.dumps(record), encoding="utf-8")
+
+    def test_legacy_subscription_pre_triage_default_is_mode_specific_and_read_only(self):
+        for mode in ("notify", "capture", "skim", "digest"):
+            raw = {"mode": mode}
+            self.assertEqual(normalize_subscription_policy(raw)["pre_triage_before_asr"], mode in {"skim", "digest"})
+            self.assertEqual(raw, {"mode": mode})
+        self.assertFalse(normalize_subscription_policy({"mode": "skim", "pre_triage_before_asr": False})["pre_triage_before_asr"])
+        with self.assertRaises(WikiError):
+            normalize_subscription_policy({"mode": "skim", "pre_triage_before_asr": 1})
 
     def test_legacy_subscription_policy_defaults(self) -> None:
         from knowledge_wiki.feeds import normalize_subscription_policy

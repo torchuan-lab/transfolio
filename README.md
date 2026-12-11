@@ -365,18 +365,22 @@ folio feed add "$APPLE_PODCAST_URL" --region jp
 
 Set the same `--show-group ID` on a YouTube or Bilibili channel and its podcast with `folio feed add` or `folio feed policy`. Same-name suggestions leave the association up to you. Sync reuses an existing capture and can use the matching podcast RSS if video captions are unavailable.
 
-Research topics use arXiv Atom abstracts. Automatic abstract screening uses your local model when the subscription is in `digest` mode, automatic digest is enabled, and sync receives `--with-digest`. Only selected papers proceed to full-text capture. The automated `skim` mode is planned for M2-S04.
+In `skim` and `digest` modes, research topics screen complete arXiv Atom abstracts with the local model before fetching selected papers in full. Use `capture` for direct evidence capture.
 
 Save Markdown or HTML exports in `notes/clippings/`. An unscoped `folio feed sync` also imports new clippings as local-only evidence. `folio feed sync --clippings-only` imports them offline and leaves the original files in place. Identical bytes are imported once, including across renames. Add `--dry-run` to preview the import without writing to the Vault.
 
-Subscriptions support `notify`, `capture`, and `digest` modes. Automatic LLM digesting is protected by a triple lock: global `enabled=false` default, subscription `mode=digest`, and explicit `--with-digest`. Auto-digest never publishes to `wiki/`.
+`notify` records discoveries, `capture` saves evidence, and `skim` adds loopback-only triage and validated skims. `digest` adds deep reading for `recommend_deep` sources when the global switch is enabled, the subscription is in `digest` mode, and the run includes `--with-digest`. Local-only evidence stays on loopback. Formal `wiki/` publication requires review.
+
+CLI sync collects direct evidence before batching ASR, then batches triage and skim. Pending work survives feed rotation and local model downtime. Runs respect the 15 GB disk guard, ASR minutes, and the local task limit in `runtime.max_local_llm_tasks_per_run` (default 30). The CLI keeps 14 days of run history in `sync-state.json`. `folio doctor` reports repeated failures and stale subscriptions.
+
+Use `--build-briefing` to update the daily issue and due weekly issues in local time. It uses saved evidence and metadata, runs without inference, and can finish after the window closes. Set `briefing.weekly_day` to a weekday name (default `sunday`). Existing `inbox/feed-updates.md` remains readable, and MCP sync continues to write its legacy report.
 
 Auto-digest runs in a temporary workspace containing the captured source version. For custom command backends, the working directory and `{vault}` refer to that workspace. Only the validated digest and its report are copied back to `library/`, with one repair attempt available.
 
 ```bash
 # Zero-token overnight capture & local ASR (macOS launchd)
-folio feed policy "$SUB_ID" --mode capture --auto-since 2026-01-01
-folio feed sync "$SUB_ID" --dry-run --window 00:00-06:00 --include-backfill --ac-only --asr qwen3-asr
+folio feed policy "$SUB_ID" --mode skim --auto-since 2026-01-01
+folio feed sync "$SUB_ID" --dry-run --build-briefing --window 00:00-06:00 --include-backfill --ac-only --asr qwen3-asr
 folio feed schedule install --at 00:30 --window 00:00-06:00 --include-backfill --ac-only --prevent-sleep --asr qwen3-asr
 folio feed schedule status
 folio feed schedule uninstall

@@ -11,10 +11,12 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
 from knowledge_wiki.asr import write_vault_asr_config
+from knowledge_wiki.feed_sync import sync_state_file
 from knowledge_wiki.installer import (
     _render_shim,
     install_cli_shims,
@@ -573,6 +575,34 @@ class TestInstaller(unittest.TestCase):
             self.assertEqual(uninst["removed_shims"], [str(old_wiki.resolve())])
             self.assertEqual(uninst["preserved_shims"], [str(foreign_folio.resolve())])
             self.assertTrue(foreign_folio.is_file())
+
+    def test_doctor_warns_on_three_feed_failures_or_48_hours_stale(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home = root / "home"
+            with mock.patch.dict(os.environ, self._git_env(home), clear=True):
+                init_vault(root / "vault")
+                vault = load_vault(root / "vault")
+                now = datetime.now(timezone.utc)
+                last_success = (now - timedelta(hours=49)).isoformat()
+                subscriptions = vault.state_dir / "subscriptions.json"
+                subscriptions.write_text(json.dumps({"subscriptions": [
+                    {"sub_id": name, "created_at": now.isoformat()}
+                    for name in ("fail", "stale", "healthy")
+                ]}))
+                state = sync_state_file(vault)
+                state.write_text(json.dumps({"subscription_health": {
+                    "fail": {"last_success": now.isoformat(), "consecutive_failures": 3},
+                    "stale": {"last_success": last_success, "consecutive_failures": 0},
+                    "healthy": {"last_success": now.isoformat(), "consecutive_failures": 2},
+                }}))
+                paths = (subscriptions, state, vault.config_path)
+                before = {path: path.read_bytes() for path in paths}
+                head = vault.git_head()
+                report = run_doctor(home_dir=home, vault_path=vault.root)
+                self.assertEqual({row["sub_id"] for row in report["feed_warnings"]}, {"fail", "stale"})
+                self.assertEqual(before, {path: path.read_bytes() for path in paths})
+                self.assertEqual(vault.git_head(), head)
 
     def test_doctor_inspects_vault_asr_local_and_remote_without_leaking_secrets(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

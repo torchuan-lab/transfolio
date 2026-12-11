@@ -42,6 +42,7 @@ class ScheduleSpec:
     with_digest: bool = False
     max_digests: int | None = None
     digest_backend: str | None = None
+    build_briefing: bool = False
 
     def command_argv(self) -> list[str]:
         argv = [
@@ -71,6 +72,7 @@ class ScheduleSpec:
             (self.ac_only, "--ac-only"),
             (self.prevent_sleep, "--prevent-sleep"),
             (self.with_digest, "--with-digest"),
+            (self.build_briefing, "--build-briefing"),
         ):
             if enabled:
                 argv.append(flag)
@@ -130,7 +132,33 @@ def _jsonable_spec(spec: ScheduleSpec) -> dict:
     value["vault_path"] = str(spec.vault_path)
     value["log_path"] = str(spec.log_path)
     value["daily_time"] = list(spec.daily_time) if spec.daily_time else None
+    if not spec.build_briefing:
+        value.pop("build_briefing")
     return value
+
+
+def _omlx_autostart() -> dict[str, Any]:
+    hint = "Check that oMLX starts after login so scheduled capture can resume local model work."
+    if platform.system() == "Darwin":
+        try:
+            disabled = subprocess.run(
+                ["launchctl", "print-disabled", f"gui/{os.getuid()}"],
+                capture_output=True, text=True, timeout=_LAUNCHCTL_TIMEOUT_SECONDS,
+            )
+            if disabled.returncode == 0:
+                for folder in (Path.home() / "Library/LaunchAgents", Path("/Library/LaunchAgents")):
+                    for path in folder.glob("*omlx*.plist"):
+                        try:
+                            spec = plistlib.loads(path.read_bytes())
+                        except (OSError, ValueError, plistlib.InvalidFileException, OverflowError):
+                            continue
+                        label = spec.get("Label") if isinstance(spec, dict) else None
+                        if isinstance(label, str) and (spec.get("RunAtLoad") is True or spec.get("KeepAlive") is True):
+                            if not re.search(rf'"{re.escape(label)}"\s*=>\s*(?:disabled|true)\b', disabled.stdout):
+                                return {"confirmed": True}
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    return {"confirmed": False, "hint": hint}
 
 
 class MacOSLaunchdScheduler:
@@ -478,6 +506,7 @@ def _spec(
     with_digest=False,
     max_digests=None,
     digest_backend=None,
+    build_briefing=False,
 ):
     if bool(every) == bool(at):
         raise WikiError(ErrorCode.INVALID_INPUT, "Specify exactly one of every or at")
@@ -505,6 +534,7 @@ def _spec(
         with_digest,
         max_digests,
         digest_backend,
+        build_briefing,
     )
 
 
@@ -525,8 +555,9 @@ def install_feed_schedule(
     with_digest=False,
     max_digests=None,
     digest_backend=None,
+    build_briefing=False,
 ):
-    return resolve_scheduler().install(
+    result = resolve_scheduler().install(
         vault,
         _spec(
             vault,
@@ -542,10 +573,14 @@ def install_feed_schedule(
             with_digest=with_digest,
             max_digests=max_digests,
             digest_backend=digest_backend,
+            build_briefing=build_briefing,
         ),
         load=load,
         artifact_dir=artifact_dir,
     )
+    if build_briefing:
+        result["omlx_autostart"] = _omlx_autostart()
+    return result
 
 
 def feed_schedule_status(vault: Vault, *, log_lines=10, artifact_dir=None):
@@ -570,6 +605,7 @@ def render_feed_schedule_config(
     with_digest=False,
     max_digests=None,
     digest_backend=None,
+    build_briefing=False,
 ) -> dict[str, Any]:
     """Render a read-only systemd user unit or crontab schedule configuration without writing files."""
     if target not in {"systemd", "cron"}:
@@ -592,6 +628,7 @@ def render_feed_schedule_config(
         with_digest=with_digest,
         max_digests=max_digests,
         digest_backend=digest_backend,
+        build_briefing=build_briefing,
     )
     if target == "systemd":
         tpl = _format_systemd_template(spec)

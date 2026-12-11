@@ -24,6 +24,7 @@ from knowledge_wiki.adapters.base import (
 )
 from knowledge_wiki.adapters.rss_podcast import RssPodcastAdapter
 from knowledge_wiki.errors import ErrorCode, WikiError
+from knowledge_wiki.feed_sync import inbox_updates_file
 from knowledge_wiki.installer import (
     _render_shim,
     build_agent_launch_plan,
@@ -74,6 +75,24 @@ class TestMcpProfilesAndExtensions(unittest.TestCase):
         for target in ("file:///etc/hosts", "http://127.0.0.1/private"):
             with self.subTest(target=target), self.assertRaises(URLError):
                 handler.redirect_request(request, None, 302, "Found", {}, target)
+
+    def test_legacy_mcp_feed_sync_preserves_report_and_clipping_isolation(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / "vault"
+            init_vault(root)
+            vault = load_vault(root)
+            notes = vault.notes_dir / "clippings"
+            notes.mkdir(parents=True)
+            clip = notes / "private-marker.md"
+            clip.write_text("Local clipping receipt.")
+            server = KnowledgeWikiMcpServer(default_vault=root, profile="bridge")
+            response = server.call_tool("wiki_feed_sync", {})
+            result = json.loads(response["content"][0]["text"])
+            self.assertTrue(result["ok"])
+            self.assertEqual(result["data"]["inbox_report_path"], str(inbox_updates_file(vault)))
+            self.assertNotIn("private-marker", json.dumps(result))
+            self.assertFalse(list(vault.source_registry_dir.glob("*.json")))
+            self.assertEqual(clip.read_text(), "Local clipping receipt.")
 
     def test_mcp_profiles_refuse_digest_command_backend(self):
         with tempfile.TemporaryDirectory() as td:

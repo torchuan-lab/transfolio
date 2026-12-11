@@ -331,6 +331,38 @@ def run_triage(vault: Vault, source_id: str, *, version: str | None = None, forc
     return _triage_result(vault, ctx, report, source_id=source_id, privacy=privacy, reused=False, fingerprint=fingerprint, window_tokens=window_tokens)
 
 
+def pre_triage_media(vault: Vault, item: dict[str, Any], *, client: Any = None) -> bool:
+    """Return true only for an explicit low-relevance media assessment."""
+    duration = item.get("duration_seconds")
+    description = item.get("description")
+    if not isinstance(duration, (int, float)) or not duration >= 900 or not isinstance(description, str):
+        return False
+    description = " ".join(description.split())
+    if len(description) < 120:
+        return False
+    interests, sections = read_interests_config(vault)
+    if not interests["topics"] and not interests["focus_questions"] and not sections:
+        return False
+    title = item["title"]
+    window = wrap_untrusted_content(f"Title: {title}\n\n{description[:6000]}", label="SOURCE_TRIAGE_WINDOW")
+
+    def build_window(budget: int) -> str:
+        if estimate_tokens(window) > budget:
+            raise WikiError(ErrorCode.INVALID_INPUT, "Media metadata exceeds the local triage budget.")
+        return window
+
+    try:
+        report, _ = _triage_scores(
+            vault, item["source_id"], title=title, target_language=read_preferred_language(vault)[0],
+            privacy="local_only", interests=interests, sections=sections, excluded=None,
+            build_window=build_window, client=client, hardware_override=None,
+        )
+        relevance = report["scores"]["relevance"]
+        return type(relevance) is int and relevance == 1
+    except (WikiError, OSError, TypeError, ValueError):
+        return False
+
+
 def run_arxiv_abstract_triage(
     vault: Vault, item: dict[str, Any], *, matched_sub_ids: list[str],
     client: Any = None, hardware_override: Any = None,
