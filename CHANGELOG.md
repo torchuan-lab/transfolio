@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- The English and Chinese landing pages now show how TransFolio prepares a morning brief, with localized animations, an interactive quote check, and shareable links for each language.
+
 ## [0.1.0] - 2026-12-15
 
 First public release of **TransFolio** (`folio`), a 100% local-first, note-app-agnostic, auditable research wiki engine built on plain Markdown and Git.
