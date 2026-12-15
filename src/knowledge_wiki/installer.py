@@ -54,6 +54,17 @@ AGENT_SKILL_ROOTS: tuple[tuple[str, str], ...] = (
     ("Pi (~/.pi/agent/skills)", ".pi/agent/skills"),
 )
 
+_AGENT_SKILL_DETECTORS: dict[str, tuple[str, str | None]] = {
+    ".agents/skills": (".agents", None),
+    ".codex/skills": (".codex", "codex"),
+    ".claude/skills": (".claude", "claude"),
+    ".pi/agent/skills": (".pi", "pi"),
+}
+
+
+def _agent_cli_available(cli_name: str | None) -> bool:
+    return bool(cli_name and shutil.which(cli_name))
+
 
 def package_root() -> Path:
     """Return the root directory of the TransFolio package."""
@@ -658,11 +669,17 @@ def run_doctor(
             link_path = root / link_name
             if link_path.is_symlink():
                 installed_skills.append(link_name)
+        parent_rel, cli_name = _AGENT_SKILL_DETECTORS.get(rel, (rel, None))
+        exists = root.is_dir()
+        parent_exists = (home / parent_rel).is_dir()
+        cli_available = _agent_cli_available(cli_name)
         detected_agents.append(
             {
                 "label": label,
                 "path": str(root),
-                "exists": root.is_dir(),
+                "exists": exists,
+                "cli_available": cli_available,
+                "auto_create": (not exists) and (parent_exists or cli_available),
                 "installed_skills": installed_skills,
             }
         )
@@ -1287,9 +1304,18 @@ def run_interactive_setup(
     # Step 3: Install Agent Skills & Local MCP Server
     print_fn(_style("\n[3/4] 接入 Coding Agent（Skills + 本地 MCP 采集服务）", "1;33"))
     agent_dirs = doctor["agent_skill_dirs"]
-    default_indices = [str(i + 1) for i, item in enumerate(agent_dirs) if item["exists"]]
+    default_indices = [
+        str(i + 1)
+        for i, item in enumerate(agent_dirs)
+        if item["exists"] or item.get("auto_create")
+    ]
     for i, item in enumerate(agent_dirs, start=1):
-        status = _style("已存在", "32") if item["exists"] else _style("不存在", "90")
+        if item["exists"]:
+            status = _style("已存在", "32")
+        elif item.get("auto_create"):
+            status = _style("检测到 Agent，将自动创建目录", "36")
+        else:
+            status = _style("不存在", "90")
         print_fn(f"  {i}. {item['label']}  [{status}]")
     default_sel = ",".join(default_indices) if default_indices else "none"
     raw_sel = _prompt(

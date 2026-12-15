@@ -41,6 +41,8 @@ _LABELS = {
     "quote": ("From the source", "来源原话"),
     "evidence": ("Evidence", "原文"),
     "skim": ("Skim", "速览"),
+    "digest": ("Digest", "深读"),
+    "polished": ("Polished", "精炼稿"),
     "reading": ("Continue reading", "继续阅读"),
     "alternate": ("Alternate source", "其他平台"),
     "original": ("Original source", "来源链接"),
@@ -111,6 +113,10 @@ def validate_item_paths(item: object) -> None:
                 )
                 and item.get("skim_path")
                 in (None, f"library/{source_id}/{version}/skim.md")
+                and item.get("digest_path")
+                in (None, f"library/{source_id}/{version}/digest.md")
+                and item.get("polished_path")
+                in (None, f"library/{source_id}/{version}/polished.md")
             ):
                 return
     raise WikiError(
@@ -188,6 +194,10 @@ def _item_lines(
     if featured:
         output.extend(["", *_quote_lines(featured, labels["quote"])])
     paths = [_issue_link(labels["evidence"], item["evidence_path"], issue)]
+    if item.get("polished_path"):
+        paths.insert(0, _issue_link(labels["polished"], item["polished_path"], issue))
+    if item.get("digest_path"):
+        paths.insert(0, _issue_link(labels["digest"], item["digest_path"], issue))
     if item.get("skim_path"):
         paths.insert(0, _issue_link(labels["skim"], item["skim_path"], issue))
     if item["privacy_scope"] == "public":

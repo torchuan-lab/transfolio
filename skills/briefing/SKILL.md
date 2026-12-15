@@ -35,11 +35,12 @@ In a local session, use `folio --vault "<vault>" feed sync --clippings-only` to 
 
 ```bash
 folio --vault "<vault>" briefing build
+folio --vault "<vault>" briefing build --include-captured
 folio --vault "<vault>" briefing build --week YYYY-Www
 ```
 
 When the user requests feed sync and a briefing together, run `folio --vault "<vault>" feed sync --build-briefing`. It updates the local-date issue, any issues affected by resumed feed work, and weekly issues that are due. This route renders deterministically from saved data.
 
-Use `--force` for a requested recomputation or `--rerender-only` for a local layout refresh from the pinned snapshot. The build consumes existing triage and skim cards. Formal wiki publication still requires the user's review and approval.
+Use `--force` for a requested recomputation or `--rerender-only` for a local layout refresh from the pinned snapshot. The build automatically includes sources with local skim cards, Host-Agent triage verdicts (`folio triage <id> --record <json>`), or curated `digest.md` / `polished.md` artifacts — no local LLM is required. Pass `--include-captured` to also include newly captured raw sources that have not been triaged yet. Formal wiki publication still requires the user's review and approval.
 
 If an operation reports `MODEL_UNAVAILABLE`, suggest `folio --vault "<vault>" model status` to inspect the local setup. Apply model configuration only at the user's request.

@@ -528,6 +528,7 @@ def record_triage(
             "prompt_version": TRIAGE_PROMPT_VERSION,
             "generated_at": utc_now_iso(),
             "model_id": (model_id or "host-agent").strip() or "host-agent",
+            "source": "host_agent",
         },
     }
     artifact = _bind_triage(

@@ -66,15 +66,16 @@ class TestInstaller(unittest.TestCase):
             old_env = dict(os.environ)
             try:
                 os.environ.update(self._git_env(fake_home))
-                result = run_interactive_setup(
-                    home_dir=fake_home,
-                    bin_dir=bin_dir,
-                    assume_yes=False,
-                    open_obsidian=False,
-                    configure_mcp=False,
-                    input_fn=lambda _prompt: next(answers, ""),
-                    print_fn=logs.append,
-                )
+                with mock.patch("knowledge_wiki.installer._agent_cli_available", return_value=False):
+                    result = run_interactive_setup(
+                        home_dir=fake_home,
+                        bin_dir=bin_dir,
+                        assume_yes=False,
+                        open_obsidian=False,
+                        configure_mcp=False,
+                        input_fn=lambda _prompt: next(answers, ""),
+                        print_fn=logs.append,
+                    )
             finally:
                 os.environ.clear()
                 os.environ.update(old_env)
@@ -99,16 +100,17 @@ class TestInstaller(unittest.TestCase):
             self.assertEqual(payload["data"]["count"], 0)
 
             # Re-running setup on existing vault preserves it without overwriting.
-            result2 = run_interactive_setup(
-                home_dir=fake_home,
-                bin_dir=bin_dir,
-                vault_path=vault_dir,
-                attachments_dir=attach_dir,
-                assume_yes=True,
-                open_obsidian=False,
-                configure_mcp=False,
-                print_fn=lambda _msg: None,
-            )
+            with mock.patch("knowledge_wiki.installer._agent_cli_available", return_value=False):
+                result2 = run_interactive_setup(
+                    home_dir=fake_home,
+                    bin_dir=bin_dir,
+                    vault_path=vault_dir,
+                    attachments_dir=attach_dir,
+                    assume_yes=True,
+                    open_obsidian=False,
+                    configure_mcp=False,
+                    print_fn=lambda _msg: None,
+                )
             self.assertTrue(result2["vault"]["already_initialized"])
 
             # The printed command works even when the custom bin is outside PATH.
@@ -673,6 +675,55 @@ class TestInstaller(unittest.TestCase):
                 self.assertIsNone(report_set["asr"]["reachable"])
                 self.assertTrue(report_set["asr"]["api_key_env_set"])
                 self.assertNotIn(secret_value, json.dumps(report_set))
+            finally:
+                os.environ.clear()
+                os.environ.update(old_env)
+
+    def test_setup_auto_creates_missing_skill_dirs_for_detected_agents(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fake_home = root / "home"
+            fake_home.mkdir()
+            # Parent ~/.agents exists (without skills/); codex & claude CLIs detected; pi absent.
+            (fake_home / ".agents").mkdir()
+            bin_dir = fake_home / ".local" / "bin"
+            vault_dir = root / "vault"
+            attach_dir = root / "attachments"
+
+            def fake_cli(name: str | None) -> bool:
+                return name in {"codex", "claude"}
+
+            old_env = dict(os.environ)
+            try:
+                os.environ.update(self._git_env(fake_home))
+                with mock.patch("knowledge_wiki.installer._agent_cli_available", side_effect=fake_cli):
+                    doc = run_doctor(home_dir=fake_home, bin_dir=bin_dir)
+                    by_path = {Path(item["path"]).relative_to(fake_home.resolve()).as_posix(): item for item in doc["agent_skill_dirs"]}
+                    self.assertTrue(by_path[".agents/skills"]["auto_create"])
+                    self.assertTrue(by_path[".codex/skills"]["auto_create"])
+                    self.assertTrue(by_path[".claude/skills"]["auto_create"])
+                    self.assertFalse(by_path[".pi/agent/skills"]["auto_create"])
+                    # doctor must remain strictly read-only
+                    self.assertFalse((fake_home / ".codex").exists())
+
+                    res = run_interactive_setup(
+                        home_dir=fake_home,
+                        bin_dir=bin_dir,
+                        vault_path=vault_dir,
+                        attachments_dir=attach_dir,
+                        assume_yes=True,
+                        open_obsidian=False,
+                        configure_mcp=False,
+                        print_fn=lambda _msg: None,
+                    )
+                self.assertEqual(len(res["skills"]["linked"]), 12)  # 4 skills x 3 detected targets
+                self.assertTrue((fake_home / ".agents" / "skills" / "knowledge-wiki-briefing").is_symlink())
+                self.assertTrue((fake_home / ".codex" / "skills" / "knowledge-wiki-capture").is_symlink())
+                self.assertTrue((fake_home / ".claude" / "skills" / "knowledge-wiki-llm-wiki").is_symlink())
+                self.assertFalse((fake_home / ".pi").exists())
+
+                uninst = uninstall_knowledge_wiki(home_dir=fake_home, bin_dir=bin_dir)
+                self.assertEqual(len(uninst["removed_skills"]), 12)
             finally:
                 os.environ.clear()
                 os.environ.update(old_env)

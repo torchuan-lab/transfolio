@@ -525,6 +525,87 @@ class BriefingTest(unittest.TestCase):
         self.assertEqual((source / "visuals/cover.jpg").read_bytes(), jpeg)
         self.assertIn("800", " ".join(resize.call_args.args[0]))
 
+    def test_host_agent_triage_digest_and_include_captured_without_local_llm(self):
+        from knowledge_wiki.human_format import render_human_response
+        from knowledge_wiki.triage import record_triage
+
+        day = "2026-01-03"
+        stamp = f"{day}T10:00:00+00:00"
+
+        def capture_only(name: str, body: str) -> dict[str, str]:
+            raw = self.root / f"{name}.md"
+            raw.write_text(body, encoding="utf-8")
+            with patch("knowledge_wiki.capture.utc_now_iso", return_value=stamp):
+                return import_local_file(
+                    self.vault, raw, kind="paper", title=name, source_id=name
+                )
+
+        # 1) Host-Agent recorded triage (no local LLM card.json)
+        s_triage = capture_only("jepa-triage", "I-JEPA predicts missing representations in latent space.\n")
+        record_triage(
+            self.vault,
+            s_triage["source_id"],
+            {
+                "evidence_cue": "CVPR 2023 foundational image JEPA paper.",
+                "relevance": 5,
+                "novelty": 5,
+                "rigor_utility": 5,
+                "section_id": None,
+                "matched_focus_questions": [],
+                "one_liner": "Foundational image JEPA latent prediction.",
+                "archive_reason": None,
+            },
+            model_id="codex-host",
+        )
+
+        # 2) Host-Agent curated digest.md without triage.json or card.json
+        s_digest = capture_only("awq-digest", "AWQ protects 1% salient weights for 4-bit quantization.\n")
+        digest_dir = self.vault.library_dir / s_digest["source_id"] / s_digest["version"]
+        atomic_write_text(
+            digest_dir / "digest.md",
+            "---\ntitle: AWQ Digest\nsummary: Protecting 1% salient weights preserves 4-bit LLM accuracy.\n---\n\n# AWQ\n",
+        )
+
+        # 3) Raw captured source with neither triage nor digest
+        s_raw = capture_only("raw-paper", "Freshly captured paper awaiting review.\n")
+
+        # Default build includes Host-Agent triage + curated digest automatically, skips raw-paper
+        built = build_briefing(self.vault, date_value=day)
+        featured_ids = {item["source_id"] for item in built["featured_items"]}
+        self.assertEqual(featured_ids, {"jepa-triage", "awq-digest"})
+        shown = show_briefing(self.vault, date_value=day, show_skipped=True)
+        self.assertEqual([item["source_id"] for item in shown["skipped_items"]], ["raw-paper"])
+        md = self.issue(day).read_text(encoding="utf-8")
+        self.assertIn("digest.md", md)
+        self.assertIn("Foundational image JEPA latent prediction", md)
+
+        # --include-captured via CLI also includes raw-paper (0 local LLM required)
+        code, payload = self.cli("briefing", "build", "--date", day, "--include-captured")
+        self.assertEqual(code, 0)
+        self.assertEqual(
+            {item["source_id"] for item in payload["data"]["featured_items"]},
+            {"jepa-triage", "awq-digest", s_raw["source_id"]},
+        )
+
+        # --include-captured + --rerender-only rejected cleanly
+        code_err, err = self.cli("briefing", "build", "--date", day, "--include-captured", "--rerender-only")
+        self.assertEqual(code_err, 2)
+        self.assertEqual(err["error_code"], ErrorCode.INVALID_INPUT)
+
+        # Empty briefing human rendering gives actionable Host-Agent tip
+        rendered = render_human_response(
+            "briefing-show",
+            {
+                "period": "daily",
+                "key": day,
+                "exists": True,
+                "index_path": f"briefings/daily/{day}.md",
+                "collection_summary": {"sources_discovered": 2, "sources_curated": 0},
+                "featured_items": [],
+            },
+        )
+        self.assertIn("--include-captured", rendered)
+
 
 if __name__ == "__main__":
     unittest.main()

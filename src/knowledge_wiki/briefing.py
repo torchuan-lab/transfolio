@@ -21,6 +21,7 @@ from .briefing_renderer import (
 from .capture import ready_capture, safe_alternate_url
 from .chunking import estimate_tokens
 from .errors import ErrorCode, WikiError
+from .evidence import parse_frontmatter
 from .feed_sync import ready_mirror_primary, sync_state_file
 from .lint import lint_vault
 from .local_ops import _chat_json, _route_client
@@ -401,12 +402,79 @@ def _valid_artifact(
     )
 
 
+def _source_category(metadata: dict[str, Any], record: dict[str, Any]) -> str:
+    kind = str(metadata.get("kind") or record.get("kind") or "").strip().lower()
+    adapter = str(metadata.get("adapter") or record.get("adapter") or "").strip().lower()
+    if metadata.get("earnings_context") or adapter == "earnings-ir":
+        return "earnings_ir"
+    if kind == "paper" or adapter == "arxiv":
+        return "papers"
+    if adapter == "youtube":
+        return "youtube_channel"
+    if adapter == "bilibili":
+        return "bilibili_channel"
+    if kind == "transcript" or adapter in {"rss-podcast", "podcast", "apple-podcasts", "xiaoyuzhou"}:
+        return "podcast"
+    if adapter in {"web-article", "web"}:
+        return "web_article"
+    return "local_doc"
+
+
+def _host_artifact_summary(
+    vault: Vault,
+    library: Path,
+    metadata: dict[str, Any],
+    triage: dict[str, Any],
+    title: str,
+) -> tuple[str, list[str], str | None, str | None]:
+    digest_file = vault.checked_path(library / "digest.md")
+    polished_file = vault.checked_path(library / "polished.md")
+    digest_rel = vault.relpath(digest_file) if digest_file.is_file() else None
+    polished_rel = vault.relpath(polished_file) if polished_file.is_file() else None
+
+    fm_summary = ""
+    for artifact_path in (digest_file, polished_file):
+        if not artifact_path.is_file():
+            continue
+        try:
+            fm, _ = parse_frontmatter(artifact_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError, WikiError):
+            continue
+        if isinstance(fm, dict):
+            candidate = fm.get("summary") or fm.get("description")
+            if isinstance(candidate, str) and candidate.strip():
+                fm_summary = clean_editorial(candidate, 200)
+                if fm_summary:
+                    break
+
+    details = _clean_object(metadata.get("details"))
+    meta_summary = clean_editorial(
+        details.get("abstract")
+        or details.get("summary")
+        or details.get("description")
+        or metadata.get("summary")
+        or metadata.get("description"),
+        200,
+    )
+    triage_cue = clean_editorial(triage.get("evidence_cue"), 150)
+    triage_one_liner = clean_editorial(triage.get("one_liner"), 200)
+    summary = fm_summary or triage_one_liner or meta_summary or clean_editorial(title, 200)
+    points: list[str] = []
+    if triage_cue and triage_cue != summary:
+        points.append(triage_cue)
+    if fm_summary and meta_summary and meta_summary != fm_summary and len(points) < 2:
+        points.append(clean_editorial(meta_summary, 150))
+    return summary, points, digest_rel, polished_rel
+
+
 def _collect(
     vault: Vault,
     start: datetime,
     stop: datetime,
     config: dict[str, Any],
     language: str,
+    *,
+    include_captured: bool = False,
 ) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
     selected = []
     skipped = []
@@ -524,16 +592,71 @@ def _collect(
             }
             digest = sha256_file(evidence) if evidence.is_file() else ""
             score = triage.get("overall_score")
-            if (
-                not digest
-                or not _valid_artifact(triage, source_id, version, digest)
-                or (
-                    type(score) not in (int, float)
-                    or not 1 <= score <= 5
-                    or not math.isfinite(score)
+            has_valid_triage = (
+                bool(digest)
+                and _valid_artifact(triage, source_id, version, digest)
+                and type(score) in (int, float)
+                and 1 <= score <= 5
+                and math.isfinite(score)
+            )
+            digest_file = vault.checked_path(library / "digest.md")
+            polished_file = vault.checked_path(library / "polished.md")
+            has_host_artifact = digest_file.is_file() or polished_file.is_file()
+            is_host_triage = (
+                has_valid_triage
+                and _clean_object(triage.get("provenance")).get("source") == "host_agent"
+            )
+
+            if not has_valid_triage:
+                if not digest or (not has_host_artifact and not include_captured):
+                    skipped.append({**row, "reason": pending_triage})
+                    continue
+                summary, points, digest_rel, polished_rel = _host_artifact_summary(
+                    vault, library, metadata, {}, title
                 )
-            ):
-                skipped.append({**row, "reason": pending_triage})
+                cover = vault.checked_path(source_dir / "visuals" / "cover.jpg")
+                category = _source_category(metadata, record)
+                if category not in _CATEGORIES:
+                    category = "local_doc"
+                details = _clean_object(metadata.get("details"))
+                urls = metadata.get("alternate_urls")
+                alternates = (
+                    list(dict.fromkeys(url for raw in urls if (url := safe_alternate_url(raw))))
+                    if isinstance(urls, list)
+                    else []
+                )
+                default_score = 4.0 if has_host_artifact else 3.0
+                selected.append(
+                    {
+                        **row,
+                        "category": category,
+                        "overall_score": default_score,
+                        "decision": "recommend_deep" if has_host_artifact else "skim_only",
+                        "scores": {"relevance": 4 if has_host_artifact else 3, "novelty": 4 if has_host_artifact else 3, "rigor_utility": 4 if has_host_artifact else 3},
+                        "one_liner": clean_editorial(summary, 60) or clean_editorial(title, 60),
+                        "summary": summary,
+                        "points": points,
+                        "chapters": [],
+                        "section_id": "",
+                        "matched_focus_questions": [],
+                        "channel": clean_editorial(
+                            details.get("show_name")
+                            or details.get("feed_title")
+                            or details.get("channel")
+                            or details.get("author"),
+                            100,
+                        ),
+                        "evidence_path": vault.relpath(evidence),
+                        "evidence_sha256": digest,
+                        "skim_path": None,
+                        "digest_path": digest_rel,
+                        "polished_path": polished_rel,
+                        "cover_path": vault.relpath(cover) if cover.is_file() else None,
+                        **({"alternate_urls": alternates} if alternates and privacy == "public" else {}),
+                        **({"original_url": original_url} if original_url else {}),
+                        "featured_quote": None,
+                    }
+                )
                 continue
             if triage.get("decision") == "skip":
                 skipped.append(
@@ -547,28 +670,38 @@ def _collect(
                 )
                 continue
             card = _read_json(vault, library / "card.json")
-            if triage.get("decision") not in {
-                "skim_only",
-                "recommend_deep",
-            } or (
-                not _valid_artifact(card, source_id, version, digest)
-                or _clean_object(card.get("validation")).get("passed")
-                is not True
+            has_valid_card = (
+                _valid_artifact(card, source_id, version, digest)
+                and _clean_object(card.get("validation")).get("passed") is True
+            )
+            if triage.get("decision") not in {"skim_only", "recommend_deep"} or (
+                not has_valid_card and not is_host_triage and not has_host_artifact and not include_captured
             ):
                 skipped.append({**row, "reason": pending_skim})
                 continue
-            points, chapters = _card_details(card)
+            if has_valid_card:
+                points, chapters = _card_details(card)
+                summary = clean_editorial(card.get("summary"), 200)
+                digest_rel = vault.relpath(digest_file) if digest_file.is_file() else None
+                polished_rel = vault.relpath(polished_file) if polished_file.is_file() else None
+            else:
+                summary, points, digest_rel, polished_rel = _host_artifact_summary(
+                    vault, library, metadata, triage, title
+                )
+                chapters = []
             cover = vault.checked_path(source_dir / "visuals" / "cover.jpg")
             skim = vault.checked_path(library / "skim.md")
             category = triage.get("category")
             category = (
                 category
                 if isinstance(category, str) and category in _CATEGORIES
-                else "local_doc"
+                else _source_category(metadata, record)
             )
+            if category not in _CATEGORIES:
+                category = "local_doc"
             details = _clean_object(metadata.get("details"))
             score_parts = _clean_object(triage.get("scores"))
-            featured = _clean_object(card.get("featured_quote"))
+            featured = _clean_object(card.get("featured_quote")) if has_valid_card else {}
             urls = metadata.get("alternate_urls")
             alternates = (
                 list(dict.fromkeys(url for raw in urls if (url := safe_alternate_url(raw))))
@@ -591,7 +724,7 @@ def _collect(
                     },
                     "one_liner": clean_editorial(triage.get("one_liner"), 60)
                     or clean_editorial(title, 60),
-                    "summary": clean_editorial(card.get("summary"), 200),
+                    "summary": summary,
                     "points": points,
                     "chapters": chapters,
                     "section_id": clean_editorial(triage.get("section_id"), 80),
@@ -614,6 +747,8 @@ def _collect(
                     "skim_path": vault.relpath(skim)
                     if skim.is_file()
                     else None,
+                    "digest_path": digest_rel,
+                    "polished_path": polished_rel,
                     "cover_path": vault.relpath(cover)
                     if cover.is_file()
                     else None,
@@ -1002,6 +1137,7 @@ def build_briefing(
     week_value: str | None = None,
     force: bool = False,
     rerender_only: bool = False,
+    include_captured: bool = False,
     deterministic: bool = False,
     now: datetime | None = None,
 ) -> dict[str, Any]:
@@ -1010,6 +1146,11 @@ def build_briefing(
         raise WikiError(
             ErrorCode.INVALID_INPUT,
             "--force and --rerender-only cannot be combined.",
+        )
+    if include_captured and rerender_only:
+        raise WikiError(
+            ErrorCode.INVALID_INPUT,
+            "--include-captured and --rerender-only cannot be combined.",
         )
     with vault.write_lock():
         recover_briefing(vault)
@@ -1031,7 +1172,9 @@ def build_briefing(
             else "en"
         )
         lower, upper = _window(vault, actual, start, stop, key, previous, now)
-        rows, skipped = _collect(vault, lower, upper, config, language)
+        rows, skipped = _collect(
+            vault, lower, upper, config, language, include_captured=include_captured
+        )
         runs = _read_json(vault, sync_state_file(vault)).get("runs", [])
         recent = next((
             run for run in reversed(runs)

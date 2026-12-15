@@ -755,6 +755,16 @@ def _render_briefing(command: str, data: dict[str, Any]) -> str:
     collection = data.get("collection_summary") or {}
     if "sources_curated" in collection:
         lines.append(f"  {collection['sources_curated']} sources included")
+        if (
+            collection["sources_curated"] == 0
+            and int(collection.get("sources_discovered") or 0) > 0
+        ):
+            lines.append(
+                _dim(
+                    "  Tip: without a local LLM, run `folio briefing build --include-captured` "
+                    "or record Host-Agent triage via `folio triage <id> --record <json>`."
+                )
+            )
     for key, heading in (("featured_items", "Highlights"), ("skipped_items", "Skipped")):
         if key not in data:
             continue

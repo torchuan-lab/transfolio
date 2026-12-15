@@ -956,6 +956,11 @@ def build_parser() -> argparse.ArgumentParser:
     _add_briefing_options(briefing_build)
     briefing_build.add_argument("--force", action="store_true")
     briefing_build.add_argument("--rerender-only", action="store_true")
+    briefing_build.add_argument(
+        "--include-captured",
+        action="store_true",
+        help="Include ready captured sources even without local-LLM triage or skim cards.",
+    )
 
     return parser
 
@@ -1112,6 +1117,7 @@ def main(argv: list[str] | None = None) -> int:
                 data = build_briefing(
                     vault, period=period, date_value=date_value, week_value=week_value,
                     force=args.force, rerender_only=args.rerender_only,
+                    include_captured=args.include_captured,
                 )
             _emit_result(cmd, data, human=human, vault_path=vault.root)
             return 0
