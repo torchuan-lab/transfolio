@@ -1,6 +1,6 @@
 {
   "name": "transfolio",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Local-first, citation-verified research wiki with capture, daily and weekly briefings, digest, Dreaming, and read-only Q&A.",
   "skills": "./skills/",
   "author": {

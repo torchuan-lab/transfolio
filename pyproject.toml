@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "transfolio"
-version = "0.1.0"
+version = "0.1.1"
 description = "Local-first, auditable personal research wiki with Obsidian Vault, verbatim citation sealing, Dreaming drift detection, and Git transactions"
 readme = "README.md"
 license = "Apache-2.0"

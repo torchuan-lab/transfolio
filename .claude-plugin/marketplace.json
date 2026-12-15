@@ -12,7 +12,7 @@
       "name": "transfolio",
       "displayName": "TransFolio",
       "source": "./",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "description": "Turn papers, podcasts, earnings calls, videos, and PDFs into daily and weekly briefings and a local-first research wiki with verbatim citation sealing.",
       "author": {
         "name": "torchuan-lab",

@@ -7,8 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-15
+
+### Added
+- **Stateless High-Quality Topic Paper Discovery & Filtering (`folio discover` / MCP `wiki_discover_papers`)**: Dual-track `hybrid` discovery combining OpenAlex high-citation landmark papers with title/abstract-scoped arXiv frontier papers, deterministic quality signals (peer-reviewed venue parsing, open code links, citation counts/velocity, and default filtering of arXiv `withdrawn`/`text_overlap` admin flags), plus `--sort`, `--categories`, `--since`, `--min-citations`, `--venue-only`, `--with-code`, `--exclude`, and `--include-flagged`.
+- **Host-Agent-First Triage Persistence (`folio triage <source_id> --record <json>`)**: Persist validated structured quality verdicts directly from Codex / Claude Code / Pi without requiring a local LLM, automatically updating `library/_index.md` and feeding into daily/weekly briefings.
+- **Zero-Local-LLM Briefing Support (`folio briefing build --include-captured`)**: Automatically includes sources with Host-Agent triage verdicts or curated `digest.md` / `polished.md` artifacts (linking `[Digest]` / `[Polished]` directly in rendered issues), with `--include-captured` to include newly captured raw sources when no local model is configured.
+- **CLI Version Flag**: Added `folio --version` / `-V`.
+- **Real-Data Full-Lifecycle Acceptance Runbook**: Upgraded `docs/acceptance-runbook.md` to a 6-stage (L0–L5, 19-checkpoint) verification guide including the JEPA topic discovery & filtering scenario.
+
 ### Changed
 - The English and Chinese landing pages now show how TransFolio prepares a morning brief, with localized animations, an interactive quote check, and shareable links for each language.
+- Scoped `folio feed add --topic` arXiv queries to title/abstract (`ti:`/`abs:`) to reduce bibliography noise and enriched items with deterministic quality signals.
+- Improved `--human` output for `evidence` (eliminating duplicate content printing), `feed add` (compact numbered table with normalized ISO dates), `discover`, `status`, and `briefing`.
+- Updated `folio setup --yes` to automatically create missing Agent `skills/` directories when `codex`, `claude`, or `pi` CLIs (or existing parent config directories) are detected.
+
+### Fixed
+- Follow safe HTTP/HTTPS `<meta http-equiv="refresh">` redirects in `WebArticleAdapter` (up to 2 hops, loop-guarded) and suppress `urllib3` `PySocks` `DependencyWarning` on offline `trafilatura` HTML parsing.
+- Added `expected_format` repair hints to `MISSING_SEGMENT` errors in `validate-digest`.
+- Gracefully exit on `BrokenPipeError` when piping CLI output (e.g. `| head`).
 
 ## [0.1.0] - 2026-12-15
 
