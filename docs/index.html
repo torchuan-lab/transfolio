@@ -18,7 +18,8 @@
   <meta name="twitter:image" content="https://torchuan-lab.github.io/transfolio/assets/og-default.png" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:ital,wght@0,400;0,500;0,600;1,400&family=Instrument+Serif:ital@0;1&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:ital,wght@0,400;0,500;0,600;1,400&family=Instrument+Serif:ital@0;1&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" media="print" onload="this.media='all'" />
+  <noscript><link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:ital,wght@0,400;0,500;0,600;1,400&family=Instrument+Serif:ital@0;1&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" /></noscript>
   <style>
     :root {
       --paper: #F7F4EE;
@@ -259,24 +260,27 @@
       line-height: 1.04;
       letter-spacing: -0.02em;
       color: var(--ink);
+      text-wrap: balance;
     }
 
     html[lang="zh-CN"] h1 {
       font-family: var(--font-sans);
       font-weight: 700;
-      font-size: clamp(34px, 4.2vw, 50px);
-      line-height: 1.18;
+      font-size: clamp(32px, 3.9vw, 46px);
+      line-height: 1.22;
       letter-spacing: -0.03em;
     }
 
     h1 em {
       font-style: italic;
       color: var(--seal);
+      padding-right: 0.08em;
     }
 
     html[lang="zh-CN"] h1 em {
       font-style: normal;
       color: var(--seal);
+      padding-right: 0;
     }
 
     .hero-lead {
@@ -285,6 +289,7 @@
       line-height: 1.65;
       color: var(--ink-secondary);
       max-width: 540px;
+      text-wrap: pretty;
     }
 
     .hero-cta-row {
@@ -326,6 +331,7 @@
 
     /* Interactive Seal Proof Workbench */
     .workbench {
+      min-width: 0;
       background: var(--paper-elevated);
       border: 1px solid var(--rule-strong);
       border-radius: 6px;
@@ -377,12 +383,13 @@
       appearance: none;
       border: 0;
       background: transparent;
-      padding: 4px 9px;
+      padding: 4px 8px;
       font-family: var(--font-mono);
       font-size: 11px;
       border-radius: 2px;
       color: var(--ink-secondary);
       cursor: pointer;
+      white-space: nowrap;
     }
 
     .wb-switch button.active-bad {
@@ -406,6 +413,8 @@
       display: flex;
       align-items: center;
       justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 6px;
       font-family: var(--font-mono);
       font-size: 11px;
       color: var(--ink-muted);
@@ -530,6 +539,7 @@
       font-size: clamp(32px, 3.8vw, 46px);
       line-height: 1.1;
       letter-spacing: -0.02em;
+      text-wrap: balance;
     }
 
     html[lang="zh-CN"] h2 {
@@ -544,6 +554,7 @@
       max-width: 460px;
       font-size: 15px;
       color: var(--ink-secondary);
+      text-wrap: pretty;
     }
 
     /* 3 Invariants Grid */
@@ -591,7 +602,7 @@
       border-top: 1px dashed var(--rule);
       font-family: var(--font-mono);
       font-size: 11.5px;
-      color: var(--ink-muted);
+      color: var(--ink-secondary);
     }
 
     /* Pipeline Strip */
@@ -627,12 +638,13 @@
     /* Demo & Quickstart */
     .demo-grid {
       display: grid;
-      grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr);
-      gap: 28px;
+      grid-template-columns: minmax(0, 1.02fr) minmax(0, 0.98fr);
+      gap: 24px;
       align-items: stretch;
     }
 
     .video-frame {
+      min-width: 0;
       background: var(--code-bg);
       color: var(--code-fg);
       border-radius: 6px;
@@ -711,6 +723,7 @@
     }
 
     .cli-box {
+      min-width: 0;
       background: var(--code-bg);
       color: var(--code-fg);
       border-radius: 6px;
@@ -725,9 +738,10 @@
     .cli-box pre {
       margin: 0;
       font-family: var(--font-mono);
-      font-size: 12.5px;
-      line-height: 1.7;
+      font-size: 11.5px;
+      line-height: 1.72;
       overflow-x: auto;
+      padding-bottom: 4px;
       color: #E5E0D5;
     }
 
@@ -797,6 +811,9 @@
     }
 
     .tier-price small {
+      display: block;
+      margin-top: 8px;
+      line-height: 1.4;
       font-family: var(--font-sans);
       font-size: 13px;
       font-weight: 500;
@@ -1032,18 +1049,25 @@
 
     /* Responsive */
     @media (max-width: 960px) {
-      .hero-grid, .demo-grid, .form-wrap { grid-template-columns: 1fr; }
-      .invariants-grid, .pricing-grid, .faq-list { grid-template-columns: 1fr; }
+      .hero-grid, .demo-grid, .form-wrap { grid-template-columns: minmax(0, 1fr); }
+      .invariants-grid, .pricing-grid, .faq-list { grid-template-columns: minmax(0, 1fr); }
       .pipeline { grid-template-columns: repeat(2, minmax(0, 1fr)); }
       .nav-links { display: none; }
       .folio-tag { display: none; }
     }
 
+    @media (max-width: 640px) {
+      .wb-topbar { flex-direction: column; align-items: flex-start; gap: 8px; }
+      .wb-switch { width: 100%; }
+      .wb-switch button { flex: 1; text-align: center; }
+    }
+
     @media (max-width: 560px) {
-      .hero { padding: 40px 0 40px; }
+      .hero { padding: 36px 0 36px; }
       section.band { padding: 48px 0; }
-      .field-row, .hero-metrics { grid-template-columns: 1fr; }
-      .pipeline { grid-template-columns: 1fr; }
+      .field-row, .pipeline { grid-template-columns: minmax(0, 1fr); }
+      .hero-metrics { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+      .metric-val { font-size: 15px; }
     }
   </style>
 </head>
@@ -1288,7 +1312,7 @@
             <h2 data-i18n="price_title">Free Trust Engine. Pay Only for Zero-Setup UX & Team Scale.</h2>
           </div>
           <p class="section-sub" data-i18n="price_sub">
-            Your Markdown, Git history, and `seal` verification are never paywalled. Buy Desktop Pro once—no forced rental for your own notes.
+            Your Markdown, Git history, and `seal` verification are never paywalled. Buy TransFolio for Mac once—no forced rental for your own notes.
           </p>
         </div>
 
@@ -1431,7 +1455,7 @@
         <div class="faq-list">
           <details class="faq-item" open>
             <summary data-i18n="q1">Will you ever paywall `seal`, Git export, or my Markdown files?</summary>
-            <p data-i18n="a1">Never. Your Vault is plain Markdown and Git. The open-source core (`seal`, `Dreaming`, Git transactions, local MCP, and Benchmark v1) is Apache-2.0 forever. Desktop Pro charges strictly for zero-setup UX, bundled local model management, visual diff review, and Studio templates.</p>
+            <p data-i18n="a1">Never. Your Vault is plain Markdown and Git. The open-source core (`seal`, `Dreaming`, Git transactions, local MCP, and Benchmark v1) is Apache-2.0 forever. TransFolio for Mac charges strictly for zero-setup UX, bundled local model management, meeting capture, and Studio templates.</p>
           </details>
 
           <details class="faq-item" open>
@@ -1440,7 +1464,7 @@
           </details>
 
           <details class="faq-item">
-            <summary data-i18n="q3">When does Desktop Pro ship, and how do refunds work?</summary>
+            <summary data-i18n="q3">When does TransFolio for Mac ship, and how do refunds work?</summary>
             <p data-i18n="a3">Free Public Beta for macOS Apple Silicon launches in Jan 2027 with zero upfront payment. Founding Early-Bird checkout ($49 / ¥299) opens in Feb 2027 only after you have tried the beta, backed by a 30-day unconditional refund guarantee.</p>
           </details>
 
@@ -1525,7 +1549,7 @@
         cli_note: "Core engine, MCP server, Skills, and Benchmark v1 are Apache-2.0 open source forever.",
         price_kicker: "Transparent Open-Core Pricing",
         price_title: "Free Trust Engine. Pay Only for Zero-Setup UX & Team Scale.",
-        price_sub: "Your Markdown, Git history, and `seal` verification are never paywalled. Buy Desktop Pro once—no forced rental for your own notes.",
+        price_sub: "Your Markdown, Git history, and `seal` verification are never paywalled. Buy TransFolio for Mac once—no forced rental for your own notes.",
         t1_name: "Open-Source Core",
         t1_unit: "Apache-2.0 forever",
         t1_desc: "For developers comfortable with Terminal, Python, and Codex / Claude Code.",
@@ -1584,10 +1608,10 @@
         btn_submit: "Submit & Reserve Early Bird →",
         faq_title: "Straight Answers",
         q1: "Will you ever paywall `seal`, Git export, or my Markdown files?",
-        a1: "Never. Your Vault is plain Markdown and Git. The open-source core (`seal`, `Dreaming`, Git transactions, local MCP, and Benchmark v1) is Apache-2.0 forever. Desktop Pro charges strictly for zero-setup UX, bundled local model management, visual diff review, and Studio templates.",
+        a1: "Never. Your Vault is plain Markdown and Git. The open-source core (`seal`, `Dreaming`, Git transactions, local MCP, and Benchmark v1) is Apache-2.0 forever. TransFolio for Mac charges strictly for zero-setup UX, bundled local model management, meeting capture, and Studio templates.",
         q2: "Why one-time + optional renewal instead of a monthly subscription?",
         a2: "Because TransFolio runs on your own hardware and stores files on your own drive. You should never rent access to your own notes. Pay once, keep that version forever, and renew ($39/yr) only when you want new web adapters, local model updates, and Studio improvements.",
-        q3: "When does Desktop Pro ship, and how do refunds work?",
+        q3: "When does TransFolio for Mac ship, and how do refunds work?",
         a3: "Free Public Beta for macOS Apple Silicon launches in Jan 2027 with zero upfront payment. Founding Early-Bird checkout ($49 / ¥299) opens in Feb 2027 only after you have tried the beta, backed by a 30-day unconditional refund guarantee.",
         q4: "Can my research team run TransFolio completely offline / on-prem?",
         a4: "Yes. The core engine has zero cloud dependencies; when paired with local Apple Silicon MLX or intranet Linux GPU endpoints for ASR and LLM synthesis, audio, PDFs, and notes stay inside your intranet. Select \"Team / On-Prem Pilot\" above to book a 20-minute walkthrough.",
@@ -1600,7 +1624,7 @@
         nav_early: "锁定早鸟",
         nav_faq: "常见问题",
         hero_eyebrow: "100% 离线 · Apple Silicon · 零数据上云",
-        hero_title: "Mac 上 100% 离线的隐私版 <em>NotebookLM</em>。",
+        hero_title: "Mac 上 100% 离线的<br/><em>隐私版 NotebookLM</em>。",
         hero_lead: "把保密 PDF、无机器人会议录音、iPhone 语音备忘录、播客、视频与 arXiv 论文放进本地知识库。数据零上云、零云端 API 费；每天自动生成离线晨间简报，每条 AI 回答一键跳回原文行号或原声时间戳——底层纯 Markdown 永久归你所有。",
         hero_cta_primary: "预约 1 月免费公测 + 锁早鸟名额 →",
         hero_cta_secondary: "前往 GitHub 免费使用开源 CLI ↗",
@@ -1634,7 +1658,7 @@
         cli_note: "核心引擎、本地 MCP、Agent Skills 与 Benchmark v1 以 Apache-2.0 永久免费开源。",
         price_kicker: "透明 Open-Core 分层",
         price_title: "信任内核永久免费开源，只为零配置体验与团队级需求付费。",
-        price_sub: "你的 Markdown 文件、Git 历史与 `seal` 引文校验永不设付费墙。个人桌面端买断含年更，拒绝为打开自己的笔记交月租。",
+        price_sub: "你的 Markdown 文件、Git 历史与 `seal` 引文校验永不设付费墙。Mac 桌面版一次买断，拒绝为打开自己的笔记交月租。",
         t1_name: "开源内核（CLI / MCP）",
         t1_unit: "Apache-2.0 永久免费",
         t1_desc: "适合习惯终端、Python 与 Codex / Claude Code 的开发者。",
@@ -1762,7 +1786,7 @@
       form.innerHTML = isZh
         ? `<div style="display:flex;flex-direction:column;gap:16px;">
              <div style="font-family:var(--font-mono);font-size:12px;color:var(--seal);letter-spacing:0.06em;text-transform:uppercase;">2027 年 1 月 MAC 免费公测候补</div>
-             <h3 style="margin:0;font-size:22px;line-height:1.3;">1 分钟登记邮箱，锁定公测名额与 ¥299 / $49 早鸟买断价</h3>
+             <h3 style="margin:0;font-size:22px;line-height:1.35;text-wrap:balance;">1 分钟登记邮箱，<br/>锁定公测名额与 ¥299 / $49 早鸟价</h3>
              <p style="margin:0;color:var(--ink-secondary);font-size:14.5px;line-height:1.7;">
                点击下方按钮填写候补表单。我们会在 2027 年 1 月免费公测开放时第一时间发送 Apple Silicon 安装包，并为你保留 200 席早鸟资格（今日 ¥0，2 月正式开售时再决定是否购买）。
              </p>
