@@ -3,11 +3,19 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>TransFolio — Local, Auditable Research Wiki for Your Obsidian Vault</title>
-  <meta name="description" content="Your private, auditable NotebookLM built on Obsidian & Git. Verbatim citation sealing, Dreaming drift detection, managed local Apple Silicon ASR, and Git-atomic publish/revert." />
-  <meta property="og:title" content="TransFolio — Local, Auditable Research Wiki" />
-  <meta property="og:description" content="Turn papers, podcasts, and private PDFs into a living Obsidian research wiki. Verbatim citation sealing blocks AI hallucinations before publication." />
+  <title>TransFolio — The 100% Offline NotebookLM for Mac &amp; Obsidian</title>
+  <meta name="description" content="The 100% offline NotebookLM and auditable research wiki for Mac and Obsidian. Drop confidential PDFs, meeting recordings, Voice Memos, podcasts, and papers into a local Vault with verbatim citation sealing." />
+  <link rel="icon" type="image/svg+xml" href="./assets/favicon.svg" />
+  <link rel="canonical" href="https://torchuan-lab.github.io/transfolio/" />
+  <meta property="og:title" content="TransFolio — The 100% Offline NotebookLM for Mac" />
+  <meta property="og:description" content="Drop confidential PDFs, meeting recordings, Voice Memos, podcasts, and papers into a local Markdown Vault. Zero cloud uploads, automated Morning Briefings, and verbatim citation sealing." />
   <meta property="og:type" content="website" />
+  <meta property="og:url" content="https://torchuan-lab.github.io/transfolio/" />
+  <meta property="og:image" content="https://torchuan-lab.github.io/transfolio/assets/og-default.png" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="TransFolio — The 100% Offline NotebookLM for Mac" />
+  <meta name="twitter:description" content="100% offline NotebookLM and auditable research wiki for Mac &amp; Obsidian. Verbatim citation sealing, local Apple Silicon ASR, and Git-atomic publish." />
+  <meta name="twitter:image" content="https://torchuan-lab.github.io/transfolio/assets/og-default.png" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:ital,wght@0,400;0,500;0,600;1,400&family=Instrument+Serif:ital@0;1&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
@@ -1471,8 +1479,8 @@
       CHECKOUT_URL_ZH: "",
       // Optional: YouTube / Bilibili embed URL (e.g. "https://www.youtube.com/embed/VIDEO_ID")
       DEMO_EMBED_URL: "",
-      // Fallback contact email used when both FORM_ENDPOINT and WAITLIST_URL are blank
-      CONTACT_EMAIL: "hello@transfolio.app",
+      // Optional fallback contact email used only when both FORM_ENDPOINT and WAITLIST_URL are blank
+      CONTACT_EMAIL: "",
     };
 
     const COPY = {
@@ -1851,13 +1859,20 @@
         }
       }
 
-      const subject = encodeURIComponent(`[TransFolio ${payload.tier}] ${payload.name}`);
-      const body = encodeURIComponent(JSON.stringify(payload, null, 2));
-      const mailto = `mailto:${SITE_CONFIG.CONTACT_EMAIL}?subject=${subject}&body=${body}`;
       status.className = "form-status info";
-      status.innerHTML = currentLang === "zh"
-        ? `当前为静态离线预览模式（尚未配置 FORM_ENDPOINT）。<a href="${mailto}" style="text-decoration:underline;font-weight:600;">点击用邮件发送你的早鸟登记</a>，或在部署前填入你的 Formspree / 飞书表单 Webhook。`
-        : `Static preview mode (FORM_ENDPOINT not configured yet). <a href="${mailto}" style="text-decoration:underline;font-weight:600;">Click to email your reservation</a>, or wire your Formspree / Worker endpoint in SITE_CONFIG.`;
+      if (SITE_CONFIG.CONTACT_EMAIL) {
+        const subject = encodeURIComponent(`[TransFolio ${payload.tier}] ${payload.name}`);
+        const body = encodeURIComponent(JSON.stringify(payload, null, 2));
+        const mailto = `mailto:${SITE_CONFIG.CONTACT_EMAIL}?subject=${subject}&body=${body}`;
+        status.innerHTML = currentLang === "zh"
+          ? `当前为静态离线预览模式（尚未配置 FORM_ENDPOINT）。<a href="${mailto}" style="text-decoration:underline;font-weight:600;">点击用邮件发送你的早鸟登记</a>，或在部署前填入你的 Formspree / 飞书表单 Webhook。`
+          : `Static preview mode (FORM_ENDPOINT not configured yet). <a href="${mailto}" style="text-decoration:underline;font-weight:600;">Click to email your reservation</a>, or wire your Formspree / Worker endpoint in SITE_CONFIG.`;
+      } else {
+        const fallbackUrl = SITE_CONFIG.WAITLIST_URL || `${SITE_CONFIG.GITHUB_URL}/issues`;
+        status.innerHTML = currentLang === "zh"
+          ? `请通过 <a href="${fallbackUrl}" target="_blank" rel="noopener" style="text-decoration:underline;font-weight:600;">在线候补表单</a> 提交你的公测预约。`
+          : `Please submit your beta reservation via our <a href="${fallbackUrl}" target="_blank" rel="noopener" style="text-decoration:underline;font-weight:600;">online waitlist form</a>.`;
+      }
     });
 
     // Boot
