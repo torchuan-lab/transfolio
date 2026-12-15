@@ -31,7 +31,7 @@
 | 编号 | 操作步骤 | 通过标准与留档证据 |
 | --- | --- | --- |
 | **L0-1** | 在干净终端执行 `uvx --from transfolio folio demo --human`，在 Obsidian 打开生成的 Demo Vault | 无需预装依赖即可跑通；`START_HERE.md` 与 `wiki/_index.md` 相对双链在 Obsidian 中全部可打开 |
-| **L0-2** | 执行 `./install.sh` 或 `folio setup`，随后运行 `folio --version`、`folio -V`、`folio doctor --human` 与 `folio init <vault> --preferred-language zh-CN --human` | 版本号正确输出；`doctor` 显示 Python/Git/Obsidian 状态、4 个 Skills（`capture`/`briefing`/`digest`/`llm-wiki`）软链与 MCP 客户端状态；新 Vault 含初始 Git commit、Vault v2 配置与 `START_HERE.md` |
+| **L0-2** | 执行 `./install.sh` 或 `folio setup --yes`，随后运行 `folio --version`、`folio -V`、`folio doctor --human` 与 `folio init <vault> --preferred-language zh-CN --human` | 版本号正确输出；`doctor` 显示 Python/Git/Obsidian 状态、4 个 Skills（`capture`/`briefing`/`digest`/`llm-wiki`）软链与 MCP 客户端状态；检测到 `codex`/`claude`/`pi` CLI 时即使 `skills/` 目录尚不存在也会自动创建并建链；新 Vault 含初始 Git commit、Vault v2 配置与 `START_HERE.md` |
 | **L0-3** | `cd <vault>/wiki` 后不传 `--vault` 直接运行 `folio status --human` | 向上自动发现父目录 Vault 根路径并输出正确状态 |
 
 ### Stage 1：真实多源采集、沙箱降级与异常恢复（Capture & Recovery）
@@ -66,16 +66,16 @@
 | 编号 | 操作步骤 | 通过标准与留档证据 |
 | --- | --- | --- |
 | **L4-1** | **重开新会话**（挂载 `reader` MCP 或 CLI），问 1 个库内有证题 + 1 个刻意超范围缺口题；问答前后运行下方快照脚本比对 | 有证题附带精确来源与行号/时间戳；缺口题明确声明证据不足不编造；问答前后 Git HEAD 及 `wiki/`、`reviews/`、`.knowledge-wiki/topics/` 哈希 **100% 一致** |
-| **L4-2** | `folio feed add --human` 订阅 1 个 arXiv 主题、1 个播客与 **D4** 公司 IR 源；测试 `folio feed list`、`folio feed check --mark-seen`、`folio feed sync --clippings-only`（在 `notes/clippings/` 放 1 篇剪藏）、`folio feed schedule print-config cron` 与 `folio briefing --human` | `feed add --human` 输出紧凑编号列表；剪藏成功导入为 `local_only`；调度模板与简报命令正常输出 |
+| **L4-2** | `folio feed add --human` 订阅 1 个 arXiv 主题、1 个播客与 **D4** 公司 IR 源；测试 `folio feed list`、`folio feed check --mark-seen`、`folio feed sync --clippings-only`（在 `notes/clippings/` 放 1 篇剪藏）、`folio feed schedule print-config cron` 与 `folio briefing build [--include-captured] --human` / `folio briefing show --human` | `feed add --human` 输出紧凑编号列表且日期归一化为 `YYYY-MM-DD`；剪藏成功导入为 `local_only`；调度模板正常输出；零本地 LLM 模式下 `briefing build` 自动收录带宿主 Agent 评分（`triage --record`）或 `digest.md`/`polished.md` 的来源，且 `--include-captured` 可直接纳入当日已采集原文 |
 | **L4-3** | 隐私与密钥红线演练（使用含 `SENTINEL_PRIVATE_9482` 的 **D6**）：① 试图将 D6 混入公开主题；② 通过 `reader` MCP 调 `wiki_sources` 和 `wiki_read_evidence`；③ `folio asr configure` 传入明文 `sk-...`；④ *（选测）*开启本地 oMLX 时对 D6 跑本地加工 | ① 报 `PRIVACY_BLOCKED`；② MCP `wiki_sources` 自动隐藏 D6 且直读报 `PRIVACY_BLOCKED`（哨兵词零泄露）；③ 拒存明文密钥；④ *（选测）*严格走 `127.0.0.1` 零出网 |
 
 ### Stage 5：持续运维、零锁定迁移与安全卸载（Day-30 Operations）
 
 | 编号 | 操作步骤 | 通过标准与留档证据 |
 | --- | --- | --- |
-| **L5-1** | 执行 `folio update --check --human`；用当前版本读写由前一版本（如 PyPI `0.1.0`）初始化的 Vault 并跑 `folio lint` | 更新检查清晰可控；Vault v2 跨小版本完全向后兼容 |
-| **L5-2** | 不运行任何 `folio` 进程，直接用 Obsidian、VS Code 或普通文本编辑器打开 Vault | 所有 `sources/`、`library/`、`wiki/` 与 Git 历史脱离工具后 100% 可读可用 |
-| **L5-3** | 在临时隔离 HOME 环境中执行 `install.sh` / 卸载命令 | 仅移除命令入口与 Skills 软链，用户 Vault、`notes/` 与附件目录 0 改动 |
+| **L5-1** | 执行 `folio update --check --human`；用当前版本读写由前一版本（如 PyPI `0.1.0` / `0.1.1`）初始化的 Vault 并跑 `folio lint` | 更新检查清晰可控；Vault v2 跨小版本完全向后兼容 |
+| **L5-2** | 不运行任何 `folio` 进程，直接用 Obsidian、VS Code 或普通文本编辑器打开 Vault | 所有 `sources/`、`library/`、`briefings/`、`wiki/` 与 Git 历史脱离工具后 100% 可读可用 |
+| **L5-3** | 在临时隔离空白 HOME 环境中执行 `folio setup --yes` / `folio setup --uninstall --yes`（或 `./install.sh`） | 安装时自动为已检测到的 Agent 创建缺失的 `skills/` 目录并建链；卸载仅移除命令入口、Skills 软链与 MCP 注册，用户 Vault、`notes/` 与附件目录 0 改动 |
 
 ---
 

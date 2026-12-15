@@ -10,6 +10,7 @@
 English | [中文](./README.zh-CN.md)
 
 [![CI](https://github.com/torchuan-lab/transfolio/actions/workflows/ci.yml/badge.svg)](https://github.com/torchuan-lab/transfolio/actions/workflows/ci.yml)
+[![PyPI](https://img.shields.io/pypi/v/transfolio)](https://pypi.org/project/transfolio/)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](https://www.python.org/downloads/)
 [![Offline tests and 6 benchmark tasks](https://img.shields.io/badge/tests-offline%20%2B%206%20benchmark%20tasks-brightgreen)](#advanced--developer-reference)
@@ -33,20 +34,11 @@ TransFolio keeps your Vault in plain Markdown + Git and uses **Open Knowledge Fo
 
 ## Why TransFolio?
 
-### Local cognitive operators
-
-Run `folio skim <source_id> [--local] [--force] [--refresh] [--stale-model]` for a concise card, `folio translate <source_id> [--mode full|bilingual] [--local] [--force]` for a translation, `folio polish <source_id> [--version <ver>] [--mode full|bilingual] [--force] [--human]` for a validated, evidence-anchored verbatim polish, `folio digest <source_id> [--depth deep|skim] [--local] [--backend auto|local|codex|claude|command] [--force]` for a full digest, or `folio triage <source_id> [source_id ...] [--version <ver>] [--force] [--human]` for bounded relevance scoring. Polish creates `polished.md` and `polish_validation.json` as independent artifacts. `triage.json` records scores and a recommendation alongside `skim.md`, `digest.md`, `translation.md`, and `polished.md`.
-
-For a podcast, `folio polish` processes each transcript segment independently so its text stays with the original timestamp and speaker. A fresh draft takes at least one model call per segment. On an older managed polish with verifiable per-segment text, a default run checks each passage and regenerates only those that fail. Older drafts without per-segment provenance need a full pass. For a managed local deep digest whose overview needs upgrading, run `folio digest <source_id> --local`. It reuses matching chapters and rebuilds the overview. Repeating either command reuses a current, validated draft. Running `folio validate-digest` on the unchanged digest preserves that reuse. Add `--force` to regenerate the entire managed draft. Both commands preserve manual edits.
-
-Use `folio briefing [show]` to read an issue without changing the Vault. A missing issue returns a build hint. Add `--period daily|weekly`, `--date YYYY-MM-DD`, or `--week YYYY-Www` to select an issue, `--show-skipped` to see skipped items, and `--human` for terminal output.
-
-Run `folio briefing build` to generate the selected issue at `briefings/daily/YYYY-MM-DD.md` or `briefings/weekly/YYYY-Www.md`. Open `briefings/_index.md` to browse previous issues. On a build, `--force` recomputes the issue and `--rerender-only` renders the pinned local snapshot without model calls.
-
-- **Zero Lock-In & OKF v0.3 Compatible** — Your Vault holds captured evidence, digests, review cards, and published pages. Digests and published pages use OKF v0.3-compatible frontmatter and standard relative links by default, with optional Obsidian `[[wikilinks]]`.
+- **Host-Agent-First — Zero Local LLM Required** — Works out of the box with **Claude Code**, **Codex**, **OpenCode**, and **Pi** via the unified `folio` CLI, 4 bundled Skills, and 3-profile stdio MCP server. Your Host Agent handles reading, filtering, and synthesis; `folio` handles deterministic capture, citation sealing, drift checks, Git transactions, and briefings (local LLMs remain strictly optional for air-gapped `local_only` automation, while optional Apple Silicon local ASR transcribes captionless podcasts/videos).
+- **Dual-Track High-Quality Paper Discovery (`folio discover`)** — Combines high-citation landmark papers (OpenAlex) with title/abstract-scoped frontier preprints (arXiv) using zero API keys. Automatically surfaces peer-reviewed venues, open code links, citation counts, and filters out arXiv `withdrawn` / `text_overlap` admin flags; persist Host-Agent scores via `folio triage <id> --record <json>` with no local LLM.
+- **Zero Lock-In & OKF v0.3 Compatible** — Your Vault holds captured evidence, digests, briefings, review cards, and published pages in plain Markdown + Git. Digests and published pages use OKF v0.3-compatible frontmatter and standard relative links by default, with optional Obsidian `[[wikilinks]]`.
 - **Deterministic Verbatim Citation Gate (`seal`)** — Before any wiki page can be published, a pure Python standard-library verifier checks every quoted excerpt verbatim against exact source line numbers or audio timestamps. Even a one-digit hallucination (`98.4%` → `99.4%`) is blocked (`QUOTE_NOT_FOUND`) with `closest_lines` repair hints.
 - **Evidence Drift & Wiki Health (`Dreaming` + `folio lint`)** — `Dreaming` flags shifted or broken citations for review. When new evidence changes a conclusion, you can review a draft that dates and preserves the superseded claim. Read-only `folio lint` flags orphan pages, broken links, expired `stale_after` dates, and oversized indexes.
-- **Unslop, Cross-Language & Skim-to-Deep Digests** — Preserves original-language primary evidence while automatically translating digests into your preferred language. Supports 5Cs/QALMRI paper reading, 3–5 minute podcast chunking with glossary entity correction, `skim` vs. `deep` depth switching, and targeted section rewrites.
 - **Human-Gated Publishing & Strictly Read-Only Q&A** — Review cards offer `1/2/3` to approve, request changes, or reject a draft. Publishing creates an atomic Git commit. `folio revert` prepares a rollback for your review, and Q&A over published pages is strictly read-only.
 
 <details>
@@ -66,8 +58,8 @@ Run `folio briefing build` to generate the selected issue at `briefings/daily/YY
 
 ## Who It's For: 3 Core Workflows
 
-### 1. AI & Technical Researchers — *Compare Papers and Talks with Verifiable Citations*
-- **Capture & Read**: Drop arXiv papers, YouTube talks, or local PDFs. Start with a 3-minute `skim` (Keshav 5Cs) to filter signal from noise, then upgrade to `deep` (QALMRI + experimental conditions, exact numbers, limitations, and line anchors).
+### 1. AI & Technical Researchers — *Discover High-Signal Papers & Synthesize with Verifiable Citations*
+- **Discover & Filter Before Reading**: Run `folio discover "JEPA" --categories cs.CV,cs.LG,cs.AI,cs.RO --sort hybrid --human` to surface both foundational landmarks (e.g. I-JEPA, V-JEPA 2, LeJEPA) and peer-reviewed frontier preprints while filtering out off-domain noise and arXiv `text_overlap`/`withdrawn` flags. Persist Host-Agent triage verdicts (`folio triage <id> --record <json>`), then read with `skim` (Keshav 5Cs) or `deep` (QALMRI + exact numbers, limitations, and line anchors).
 - **Compile & Evolve**: Synthesize multiple sources into `synthesis` or `concept` pages and verify the quotes with `seal`. When a replication study narrows a claim, review the original and proposed wording side by side before publishing the revision to Git.
 
 ### 2. U.S. Equity & Tech Investors (e.g. NVIDIA, Tesla) — *Track Earnings & Guidance Across Quarters*
@@ -97,25 +89,24 @@ Open **Claude Code**, **Codex**, **OpenCode**, or **Pi**, and paste this prompt 
 No Homebrew, Poppler, Node, or external web-scraping binaries are required. The core engine uses only the Python standard library; optional capture libraries (`pypdf`, `trafilatura`, `yt-dlp`) are automatically installed into a project-local `.venv/` by `./install.sh`.
 
 ```bash
+# Try instantly from PyPI with zero local setup (uvx)
+uvx --from transfolio folio demo --human
+uvx --from transfolio folio discover "JEPA" --sort hybrid --limit 10 --human
+
+# Or install the CLI globally via pipx
+pipx install transfolio
+
+# Full checkout setup (CLI + auto-linked Agent Skills + MCP + Vault init)
 git clone https://github.com/torchuan-lab/transfolio.git && cd transfolio
-./install.sh          # Interactive setup (or ./install.sh --yes for defaults)
+./install.sh          # Interactive setup (or ./install.sh --yes; auto-creates missing skills/ dirs for detected Codex/Claude/Pi CLIs)
 ```
-
-For releases available on PyPI, install the CLI with `pipx install transfolio` or run it on demand with `uvx --from transfolio folio`.
-
-To install the CLI now, run `pipx install .` from your repository checkout. With GitHub SSH access to the repository, you can also install directly:
-
-```bash
-pipx install 'git+ssh://git@github.com/torchuan-lab/transfolio.git'
-```
-
-Use `./install.sh` above for automatic Vault, Agent Skills, and MCP setup.
 
 Useful maintenance commands:
+- `folio --version` (or `folio -V`) — print installed TransFolio version.
 - `folio doctor --human` — offline, read-only health check (Python, Obsidian, active Vault ASR config, Skills, MCP clients).
 - `folio update --human` (or `folio update --check --human`) — check for or apply updates to a Git checkout or a package installed from PyPI while preserving Vaults and `.venv-asr`.
 - `folio agent` — one-click launch of Codex or Claude Code with local MCP and your Vault pre-mounted.
-- `./install.sh --uninstall` — removes managed launchers, skill symlinks, and MCP registration while preserving Vaults and notes.
+- `./install.sh --uninstall` (or `folio setup --uninstall`) — removes managed launchers, skill symlinks, and MCP registration while preserving Vaults and notes.
 
 After updating an older source checkout, rerun `./install.sh` if `folio` is missing. Once `folio` is ready, source setup and updates remove the legacy `wiki` and `transfolio` launchers managed by that checkout. Generate an updated MCP configuration with `folio mcp --print-config <client>`.
 
@@ -148,33 +139,36 @@ Talk naturally to **Claude Code, Codex, OpenCode, or Pi** (or launch directly vi
 
 ### Everyday Prompts You Can Copy & Paste
 
-1. **Find, Capture & Skim/Deep-Read Any Source (Even Without a URL)**
+1. **Discover & Filter High-Quality Topic Papers (Zero Local LLM Required)**
+   > Discover high-quality **JEPA** world-model papers in `cs.CV,cs.LG,cs.AI,cs.RO` using `folio discover "JEPA" --sort hybrid --exclude ultrasound,equities,plasma,sketch`. Show me a shortlist combining landmark high-citation papers and recent peer-reviewed frontier work with clear keep/drop reasons; after I confirm, capture my picks, record your triage scores via `folio triage --record`, and build today's briefing.
+
+2. **Find, Capture & Skim/Deep-Read Any Source (Even Without a URL)**
    > Find the latest episode of *Dwarkesh Podcast* (or capture `https://arxiv.org/abs/2505.17612`), confirm the URL with me first, then capture it and give me a `skim` digest in my preferred language so I can decide whether to upgrade it to `deep`.
 
-2. **Compile a Verified Topic or Company Entity Page (Review with `1/2/3`)**
+3. **Compile a Verified Topic or Company Entity Page (Review with `1/2/3`)**
    > Draft or update the `nvidia` entity page using my latest earnings call and 10-Q sources. Set `stale_after` to the next earnings date in `YYYY-MM-DD` format. Seal the page with verbatim quotes and show me the Review Card. Wait for my approval before publishing.
 
-3. **Evolve Notes When New Evidence Arrives (`Dreaming`) — or Undo**
+4. **Evolve Notes When New Evidence Arrives (`Dreaming`) — or Undo**
    > I just added a new replication study. Run a TransFolio Dreaming check on `local-inference`, show me which conclusions or anchors drifted, and prepare a revision card for my review.
    >
    > *(To undo a published update)*: Prepare a revert proposal for the last update to `local-inference` so I can review and roll it back safely.
 
-4. **Read-Only Q&A & Unslop Creator Material Extraction**
+5. **Read-Only Q&A & Unslop Creator Material Extraction**
    > Search my published TransFolio wiki (read-only) and pull the key verified metrics, caveats, and verbatim quotes with line/timestamp anchors on 4-bit quantization so I can write a concise X thread without any AI fluff.
 
-5. **Audit Wiki Health (`folio lint`) & Follow Channels Overnight**
+6. **Audit Wiki Health (`folio lint`) & Follow Channels Overnight**
    > Run `folio lint` on my Vault to check for orphan pages, broken links, expired `stale_after` pages, or index bloat.
    >
    > *(Zero-token overnight sync)*: Show the latest 10 episodes of this YouTube channel / podcast (flagging Shorts), subscribe in `capture` mode, and schedule overnight `00:00–06:00` AC-only local ASR backfill without enabling auto-digest.
 
 ### Supported Sources
 
-- **arXiv papers** — full metadata, authors/abstracts, and line-numbered full-text extraction.
+- **arXiv papers & topic discovery (`folio discover`)** — stateless dual-track topic discovery combining OpenAlex citations/venues with title/abstract-scoped arXiv search (open code links + automatic `withdrawn`/`text_overlap` filtering), plus full-text line-numbered paper capture.
 - **YouTube videos & channels** — single videos (`watch`, `youtu.be`, `live`, `shorts`) with manual captions preferred; channel/playlist URLs render a 10-episode discovery card with Shorts tagged so you pick only what matters.
 - **Bilibili videos** support public `BV`, `av`, and `b23.tv` links with `folio capture`. It captures part 1 by default and accepts `?p=N` to select another part. Clips up to 90 seconds are marked as Shorts. When public JSON or SRT subtitles are unavailable or require login, configured ASR can transcribe public audio. To resume a `partial_asr` capture, retry the same part after setting up ASR or run `folio import "<file>" --kind transcript --source-id "<source-id>"` with the returned ID.
 - **Podcasts & recurring feeds** — public RSS/Atom feeds, Apple Podcasts, and Xiaoyuzhou FM (小宇宙), with unified subscription tracking for YouTube, podcasts, and arXiv topics.
 - **Company earnings & investor relations (IR)** — [follow public RSS/Atom feeds](#follow-company-investor-relations-feeds) and capture earnings calls, releases, and filings from supported video, audio, web, or PDF sources.
-- **Web articles, local PDFs & restricted-platform fallback** — clean Markdown extraction for web pages, page-anchored (`## Page N`) PDF extraction, and platform-specific `folio import` fallback guidance for paywalled pages, WeChat, X, or scanned PDFs (never storing plaintext credentials).
+- **Web articles, local PDFs & restricted-platform fallback** — clean Markdown extraction for web pages (following safe `<meta http-equiv="refresh">` redirects automatically), page-anchored (`## Page N`) PDF extraction, and platform-specific `folio import` fallback guidance for paywalled pages, WeChat, X, or scanned PDFs (never storing plaintext credentials).
 - Use `folio capture <url> --local-only` or `folio import <file> --kind <kind> --local-only` to mark sensitive material local-only. Adding it to a published public topic requires `folio prepare <topic> --source <id> --promote-topic-local-only`; MCP redacts local-only items by default (`privacy.mcp_expose_local_only = false`).
 
 ---
@@ -190,7 +184,8 @@ Digests and published wiki pages use OKF v0.3-compatible frontmatter and standar
 | --- | --- |
 | `START_HERE.md` | Welcome guide and safety quick-reference |
 | `sources/` | Immutable captured evidence with line numbers, timestamps & metadata |
-| `library/` | OKF-compatible `skim` / `deep` reading digests and validation reports |
+| `library/` | OKF-compatible `skim` / `deep` reading digests, translations, polished transcripts, triage verdicts & `_index.md` |
+| `briefings/` | Rendered daily (`daily/YYYY-MM-DD.md`) and weekly (`weekly/YYYY-Www.md`) issues & `_index.md` archive |
 | `reviews/` | Isolated pending review cards, side-by-side diffs, and verified quote tables |
 | `wiki/` | Approved published pages (`synthesis`, `concept`, `entity`, `comparison`, `overview`), hot index `_index.md`, and timeline `_log.md` |
 
@@ -236,11 +231,11 @@ In the `bridge` profile, `wiki_feed_sync` rejects `with_digest`, `digest_backend
 
 | Profile | Default For | Tools | Included Capabilities |
 | --- | --- | --- | --- |
-| `bridge` | `codex`, `claude-code`, `folio agent` | 6 | Host-network tools (`wiki_capture`, `wiki_list_episodes`, `wiki_feed_*`, `wiki_asr_status`) while Skills + CLI handle local Vault work |
-| `reader` | `claude-desktop`, `cursor`, `windsurf` | 8 | `wiki_topics`, `wiki_search`, `wiki_show`, `wiki_read_evidence`, `wiki_sources`, `wiki_status`, `wiki_lint`, and `wiki_capture`, plus read-only Resources and Prompts. Of these tools, only `wiki_capture` writes to the Vault. |
-| `full` | Direct `folio mcp` | 26 | Capture, feeds, schedule, digest and translation validation, prepare, review, proposals, status, lint, and recovery |
+| `bridge` | `codex`, `claude-code`, `folio agent` | 7 | Host-network tools (`wiki_capture`, `wiki_discover_papers`, `wiki_list_episodes`, `wiki_feed_*`, `wiki_asr_status`) while Skills + CLI handle local Vault work |
+| `reader` | `claude-desktop`, `cursor`, `windsurf` | 9 | `wiki_topics`, `wiki_search`, `wiki_show`, `wiki_read_evidence`, `wiki_sources`, `wiki_status`, `wiki_lint`, `wiki_discover_papers`, and `wiki_capture`, plus read-only Resources and Prompts. Of these tools, only `wiki_capture` writes to the Vault. |
+| `full` | Direct `folio mcp` | 27 | Paper discovery, capture, feeds, schedule, digest and translation validation, prepare, review, proposals, status, lint, and recovery |
 
-To generate ready-to-paste client configs, run the commands below. Add `--uvx` once TransFolio is published on PyPI:
+To generate ready-to-paste client configs, run the commands below. Add `--uvx` to launch directly from PyPI without a local checkout:
 
 ```bash
 folio mcp --print-config claude-desktop --human
@@ -279,7 +274,23 @@ Lifecycle commands: `folio asr status --human`, `folio asr watch`, `folio asr lo
 </details>
 
 <details>
-<summary><strong>Local Model Runtime</strong></summary>
+<summary><strong>Briefings &amp; Optional Local Cognitive Operators</strong></summary>
+
+Use `folio briefing [show]` to read an issue without changing the Vault. A missing issue returns a build hint. Add `--period daily|weekly`, `--date YYYY-MM-DD`, or `--week YYYY-Www` to select an issue, `--show-skipped` to see skipped items, and `--human` for terminal output.
+
+Run `folio briefing build` to generate `briefings/daily/YYYY-MM-DD.md` or `briefings/weekly/YYYY-Www.md` (with archive at `briefings/_index.md`). **No local LLM is required**: builds automatically include sources with Host-Agent triage verdicts (`folio triage <id> --record <json>`), curated `digest.md` / `polished.md` artifacts, or local `skim` cards. Pass `--include-captured` to also include newly captured raw sources, `--force` to recompute, or `--rerender-only` to re-render the pinned local snapshot deterministically.
+
+**Optional local cognitive operators** (for strict `local_only` / air-gapped batch processing when a local loopback model is configured):
+- `folio skim <source_id> [--local] [--force] [--refresh] [--stale-model]` — concise structured card (`card.json` + `skim.md`)
+- `folio translate <source_id> [--mode full|bilingual] [--local] [--force]` — standalone full or bilingual translation
+- `folio polish <source_id> [--version <ver>] [--mode full|bilingual] [--force] [--human]` — per-segment evidence-anchored transcript polish (`polished.md` + `polish_validation.json`, preserving manual edits and regenerating only failed passages)
+- `folio digest <source_id> [--depth deep|skim] [--local] [--backend auto|local|codex|claude|command] [--force]` — layered digest
+- `folio triage <source_id> [source_id ...] [--version <ver>] [--force] [--record <json|->] [--model-id <id>] [--human]` — bounded relevance scoring via local model, or direct Host-Agent verdict persistence via `--record`
+
+</details>
+
+<details>
+<summary><strong>Optional Local Model Runtime (for strict <code>local_only</code> automation)</strong></summary>
 
 ```bash
 folio model detect --human
@@ -300,12 +311,18 @@ All commands below auto-detect your active Vault (from current/parent Vault dire
 #### Common Workflow Commands
 
 ```bash
-# Capture, import & validate manuscripts
-folio capture https://arxiv.org/abs/2505.17612
+# Discover & filter high-quality topic papers (stateless, zero API keys)
+folio discover "JEPA" --categories cs.CV,cs.LG,cs.AI,cs.RO --sort hybrid --exclude ultrasound,equities,plasma,sketch --human
+folio discover "JEPA" --sort citations --since 2023 --min-citations 200 --human
+
+# Capture, import, record Host-Agent triage & validate manuscripts
+folio capture https://arxiv.org/abs/2301.08243
 folio capture 'https://www.youtube.com/watch?v=dQw4w9WgXcQ'
 folio capture 'https://www.xiaoyuzhoufm.com/episode/EPISODE_ID' --asr qwen3-asr # Replace EPISODE_ID
 folio capture /path/to/local-paper.pdf
 folio import /path/to/local-paper.pdf --kind paper
+folio triage "$SOURCE_ID" --record verdict.json --human
+folio briefing build --include-captured --human
 folio sources --human
 folio validate-digest "$SOURCE_ID" "$DIGEST_PATH" --version "$SOURCE_VERSION"
 folio validate-translation "$SOURCE_ID" "library/$SOURCE_ID/$SOURCE_VERSION/translation.md" --version "$SOURCE_VERSION"
@@ -402,20 +419,25 @@ Existing Vaults without a saved preference use the system language. Run `folio -
 
 | Command | Arguments / Role |
 | --- | --- |
+| `--version` / `-V` | Print installed `folio` CLI version |
 | `init` | `[vault] [--attachments <dir>] [--preferred-language <lang>]` (defaults to `./vault` and the system language) |
-| `setup` | `[--preferred-language <lang>]` sets the language when initializing a fresh Vault |
+| `setup` | `[--yes] [--uninstall] [--preferred-language <lang>]` — installs launcher, auto-creates detected Agent `skills/` dirs, registers MCP, and initializes Vault |
 | `config` | `[--preferred-language <lang>]` reads or updates the Vault preference |
 | `doctor` | `[--bin-dir <dir>] [--human]` — offline, read-only environment & active Vault ASR check |
 | `update` | `[--check] [--remote <name>] [--branch <name>] [--skip-deps\|--sync-deps] [--bin-dir <dir>] [--human]` — check for or apply safe TransFolio updates |
+| `discover` | `<query> [--sort hybrid\|citations\|recent\|relevance] [--categories ...] [--since YYYY] [--min-citations N] [--venue-only] [--with-code] [--exclude ...] [--include-flagged] [--limit N] [--human]` — read-only high-quality topic paper discovery & filtering |
 | `capture` | `<url-or-pdf> [--asr <auto\|none\|qwen3-asr\|whisper>] [--asr-endpoint <url>] [--lang <tag>] [--download-media] [--episode <hint>]` |
-| `import` | `<path> --kind <paper\|transcript\|article> [--title <title>] [--source-id <id>] [--url <url>] [--lang <tag>] [--public-safe]` |
+| `import` | `<path> --kind <paper\|transcript\|article> [--title <title>] [--source-id <id>] [--url <url>] [--lang <tag>] [--public-safe\|--local-only]` |
 | `sources` / `evidence` | List registered sources / read line-numbered `evidence.md` window (`--start-line`, `--max-lines`) |
 | `episodes` | `<url> [--limit <n>]` — list recent channel, playlist, podcast, or company IR feed items with capture status, Shorts labels, and earnings context when available |
+| `triage` | `<source-id>... [--record <json\|->] [--model-id <id>] [--version <ver>] [--force] [--human]` — persist Host-Agent triage scores (no local LLM) or run local-model scoring |
+| `briefing` | `[show\|build] [--period daily\|weekly] [--date YYYY-MM-DD] [--week YYYY-Www] [--show-skipped] [--include-captured] [--force\|--rerender-only] [--human]` |
 | `feed` | `add` / `policy` / `sync` / `digest-config` / `schedule {install,status,uninstall,print-config <systemd\|cron>}` / `list` / `check` / `remove` |
 | `asr` | `setup` / `configure` / `start` / `restart` / `status` / `watch` / `logs` / `stop` / `disable` |
 | `validate-digest` | `<source-id> <digest.md> [--version <version>] [--depth skim\|deep]` |
 | `validate-translation` | `<source-id> <translation.md> [--version <version>] [--mode full\|bilingual]` |
-| `polish` | `<source-id> [--version <version>] [--mode full\|bilingual] [--force] [--human]` |
+| `skim` / `translate` / `digest` / `polish` | Optional local-first processing operators (`--mode`, `--depth`, `--force`, `--human`) |
+| `model` | `detect` / `setup` / `configure` / `status` — optional local model runtime configuration |
 | `prepare` | `<topic> [--title <title>] [--source <id>]... [--dream [--remove-source <id>]...]` |
 | `seal` / `amend` | Seal a candidate (`<run-id> <candidate.md> --summary <summary.md>`) or revise a pending proposal |
 | `review` / `proposals` | Inspect sealed `review_card` (`--human`) / list proposals (`--status pending\|published\|rejected\|superseded\|all`) |
@@ -449,7 +471,7 @@ Existing Vaults without a saved preference use the system language. Run `folio -
 <details>
 <summary><strong>For Contributors: Offline Tests &amp; Benchmark v1</strong></summary>
 
-Run the deterministic offline test suite (zero external API calls) and all **6 tasks** in the immutable Benchmark v1.
+Run the deterministic offline test suite (**547** unit tests, zero external API calls) and all **6 tasks** in the immutable Benchmark v1.
 
 ```bash
 PYTHONPATH=src python3 -m unittest discover -s tests -v
