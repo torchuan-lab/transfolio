@@ -5,10 +5,11 @@ from __future__ import annotations
 import html
 import json
 import re
+import warnings
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 from ..asr import ASRAdapter
 from ..errors import ErrorCode, WikiError
@@ -22,6 +23,11 @@ from .base import (
 from .pdf import STDLIB_PDF_WARNING, extract_pdf_bytes, render_pdf_evidence_md
 
 _HTML_HINT_RE = re.compile(r"<(?:!doctype|html|head|body|article|main|div|p)\b", re.IGNORECASE)
+_META_REFRESH_URL_RE = re.compile(
+    r"""(?:^|;)\s*url\s*=\s*(?:"([^"]+)"|'([^']+)'|([^;\s>]+))""",
+    re.IGNORECASE,
+)
+_MAX_META_REFRESH_HOPS = 2
 _PUBLICATION_CLASSES = {"article-date", "module_date-text", "publication-date", "publish-date", "published-date"}
 _X_HOSTS = {"x.com", "twitter.com", "mobile.twitter.com"}
 _X_STATUS_PATH = re.compile(r"/[A-Za-z0-9_]{1,15}/status/([0-9]+)/?")
@@ -62,6 +68,7 @@ class _WebArticleHtmlParser(HTMLParser):
     def __init__(self, *, x_status: bool = False) -> None:
         super().__init__(convert_charrefs=True)
         self.meta: dict[str, str] = {}
+        self.refresh_url: str = ""
         self.language = ""
         self.canonical: str = ""
         self.page_title: str = ""
@@ -93,6 +100,15 @@ class _WebArticleHtmlParser(HTMLParser):
         if t == "html":
             self.language = amap.get("lang", "")
         if t == "meta":
+            if (
+                not self.refresh_url
+                and amap.get("http-equiv", "").lower() == "refresh"
+            ):
+                match = _META_REFRESH_URL_RE.search(amap.get("content", ""))
+                if match:
+                    self.refresh_url = (
+                        match.group(1) or match.group(2) or match.group(3) or ""
+                    ).strip()
             key = (amap.get("property") or amap.get("name") or amap.get("itemprop") or "").lower()
             content = amap.get("content", "")
             if key and content:
@@ -316,7 +332,11 @@ def extract_web_article_html(raw_html: str, *, fallback_url: str, use_managed_li
 
     if use_managed_libs:
         try:
-            import trafilatura
+            # trafilatura only parses already-fetched HTML here; silence
+            # urllib3's import-time PySocks warning when SOCKS is unused.
+            with warnings.catch_warnings():
+                warnings.filterwarnings("ignore", message=".*PySocks.*")
+                import trafilatura
 
             md_body = trafilatura.extract(
                 raw_html,
@@ -404,6 +424,19 @@ def _article_repair_hints(url: str, source_id: str, exc: BaseException | None = 
     return hints
 
 
+def _extract_meta_refresh_target(raw_html: str, current_url: str) -> str | None:
+    """Resolve an HTTP(S) target from an HTML meta-refresh redirect stub."""
+    parser = _WebArticleHtmlParser()
+    parser.feed(raw_html)
+    if not parser.refresh_url:
+        return None
+    target = urljoin(current_url, parser.refresh_url)
+    parsed = urlparse(target)
+    if parsed.scheme.lower() not in {"http", "https"} or not parsed.netloc:
+        return None
+    return target
+
+
 class WebArticleAdapter:
     """Catch-all capture adapter for public HTTP/HTTPS web articles and direct PDF URLs."""
 
@@ -425,97 +458,116 @@ class WebArticleAdapter:
         fetcher: HttpFetcher | None = None,
     ) -> CapturePayload:
         cleaned_url = url.strip()
-        parsed = urlparse(cleaned_url)
+        active_url = cleaned_url
+        parsed = urlparse(active_url)
         host = (parsed.hostname or "web").lower().removeprefix("www.")
         source_id = web_article_source_id(cleaned_url)
         http_get = fetcher or default_http_get
+        visited_urls = {active_url}
 
-        try:
-            raw_bytes = http_get(cleaned_url, 30)
-        except Exception as exc:
-            raise WikiError(
-                ErrorCode.FETCH_FAILED,
-                f"Failed to fetch web URL {cleaned_url}: {exc}",
-                stage="fetch_page",
-                partial_artifacts={"source_id": source_id},
-                repair_hints=_article_repair_hints(cleaned_url, source_id, exc),
-            ) from exc
-
-        # Direct web PDF link!
-        if raw_bytes.startswith(b"%PDF-"):
-            filename = Path(parsed.path).name or f"{source_id}.pdf"
+        for _hop in range(_MAX_META_REFRESH_HOPS + 1):
             try:
-                pdf_info = extract_pdf_bytes(raw_bytes, filename_hint=filename)
-            except WikiError as exc:
-                exc.partial_artifacts["source_id"] = source_id
-                exc.repair_hints["source_id"] = source_id
-                if exc.repair_hints.get("fallback_command"):
-                    exc.repair_hints["fallback_command"] += f" --source-id {source_id}"
-                raise
-            title = pdf_info["title"] or Path(filename).stem.replace("-", " ").replace("_", " ").strip() or host
-            attachments: list[dict[str, Any]] = []
-            if download_media:
-                dest = attachments_dir / "pdfs" / f"{source_id}.pdf"
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                dest.write_bytes(raw_bytes)
-                attachments.append(
-                    {
-                        "kind": "pdf",
-                        "relative_path": f"pdfs/{dest.name}",
-                        "url": cleaned_url,
-                        "sha256": pdf_info["sha256"],
-                        "size_bytes": len(raw_bytes),
-                    }
+                raw_bytes = http_get(active_url, 30)
+            except Exception as exc:
+                raise WikiError(
+                    ErrorCode.FETCH_FAILED,
+                    f"Failed to fetch web URL {active_url}: {exc}",
+                    stage="fetch_page",
+                    partial_artifacts={"source_id": source_id},
+                    repair_hints=_article_repair_hints(active_url, source_id, exc),
+                ) from exc
+
+            # Direct web PDF link!
+            if raw_bytes.startswith(b"%PDF-"):
+                filename = Path(parsed.path).name or f"{source_id}.pdf"
+                try:
+                    pdf_info = extract_pdf_bytes(raw_bytes, filename_hint=filename)
+                except WikiError as exc:
+                    exc.partial_artifacts["source_id"] = source_id
+                    exc.repair_hints["source_id"] = source_id
+                    if exc.repair_hints.get("fallback_command"):
+                        exc.repair_hints["fallback_command"] += f" --source-id {source_id}"
+                    raise
+                title = pdf_info["title"] or Path(filename).stem.replace("-", " ").replace("_", " ").strip() or host
+                attachments: list[dict[str, Any]] = []
+                if download_media:
+                    dest = attachments_dir / "pdfs" / f"{source_id}.pdf"
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    dest.write_bytes(raw_bytes)
+                    attachments.append(
+                        {
+                            "kind": "pdf",
+                            "relative_path": f"pdfs/{dest.name}",
+                            "url": active_url,
+                            "sha256": pdf_info["sha256"],
+                            "size_bytes": len(raw_bytes),
+                        }
+                    )
+                evidence_md = render_pdf_evidence_md(
+                    source_id=source_id,
+                    kind="paper",
+                    title=title,
+                    canonical_url=active_url,
+                    pdf_info=pdf_info,
+                    filename=filename,
                 )
-            evidence_md = render_pdf_evidence_md(
-                source_id=source_id,
-                kind="paper",
-                title=title,
-                canonical_url=cleaned_url,
-                pdf_info=pdf_info,
-                filename=filename,
-            )
-            return CapturePayload(
-                source_id=source_id,
-                kind="paper",
-                title=title,
-                original_url=cleaned_url,
-                canonical_url=cleaned_url,
-                evidence_md=evidence_md,
-                public_safe=True,
-                source_revision=pdf_info["sha256"][:12],
-                attachments=attachments,
-                warnings=[STDLIB_PDF_WARNING] if pdf_info["extractor"] == "stdlib" else [],
-                metadata={
-                    "domain": host,
-                    "filename": filename,
-                    "page_count": pdf_info["page_count"],
-                    "extractor": pdf_info["extractor"],
-                    "pdf_sha256": pdf_info["sha256"],
-                    **{key: pdf_info[key] for key in ("author", "creation_date") if pdf_info.get(key)},
-                },
-            )
+                return CapturePayload(
+                    source_id=source_id,
+                    kind="paper",
+                    title=title,
+                    original_url=cleaned_url,
+                    canonical_url=active_url,
+                    evidence_md=evidence_md,
+                    public_safe=True,
+                    source_revision=pdf_info["sha256"][:12],
+                    attachments=attachments,
+                    warnings=[STDLIB_PDF_WARNING] if pdf_info["extractor"] == "stdlib" else [],
+                    metadata={
+                        "domain": host,
+                        "filename": filename,
+                        "page_count": pdf_info["page_count"],
+                        "extractor": pdf_info["extractor"],
+                        "pdf_sha256": pdf_info["sha256"],
+                        **{key: pdf_info[key] for key in ("author", "creation_date") if pdf_info.get(key)},
+                    },
+                )
 
-        raw_text = raw_bytes.decode("utf-8", errors="replace")
-        if parsed.path.lower().endswith((".md", ".txt")) or not _HTML_HINT_RE.search(raw_text[:2000]):
-            first_heading = next(
-                (line.lstrip("# ").strip() for line in raw_text.splitlines() if line.strip().startswith("# ")),
-                "",
-            )
-            extracted = {
-                "title": first_heading or Path(parsed.path).stem or host,
-                "author": "",
-                "published": "",
-                "description": "",
-                "canonical_url": cleaned_url,
-                "body_md": raw_text.strip(),
-                "extractor": "plain-text",
-            }
-        else:
-            extracted = extract_web_article_html(raw_text, fallback_url=cleaned_url)
+            raw_text = raw_bytes.decode("utf-8", errors="replace")
+            is_html = not parsed.path.lower().endswith((".md", ".txt")) and bool(_HTML_HINT_RE.search(raw_text[:2000]))
+            if not is_html:
+                first_heading = next(
+                    (line.lstrip("# ").strip() for line in raw_text.splitlines() if line.strip().startswith("# ")),
+                    "",
+                )
+                extracted = {
+                    "title": first_heading or Path(parsed.path).stem or host,
+                    "author": "",
+                    "published": "",
+                    "description": "",
+                    "canonical_url": active_url,
+                    "body_md": raw_text.strip(),
+                    "extractor": "plain-text",
+                }
+            else:
+                extracted = extract_web_article_html(raw_text, fallback_url=active_url)
 
-        body_md = str(extracted.get("body_md") or "").strip()
-        hints = _article_repair_hints(cleaned_url, source_id)
+            body_md = str(extracted.get("body_md") or "").strip()
+            hints = _article_repair_hints(active_url, source_id)
+            if (
+                is_html
+                and len(body_md) < 40
+                and hints["failure_category"] != "platform_anti_crawl"
+                and _hop < _MAX_META_REFRESH_HOPS
+            ):
+                refresh_target = _extract_meta_refresh_target(raw_text, active_url)
+                if refresh_target and refresh_target not in visited_urls:
+                    visited_urls.add(refresh_target)
+                    active_url = refresh_target
+                    parsed = urlparse(active_url)
+                    host = (parsed.hostname or "web").lower().removeprefix("www.")
+                    continue
+            break
+
         # Generic browser shells from unsupported platforms can look like long text pages.
         browser_shell = hints["failure_category"] == "platform_anti_crawl" and extracted["extractor"] != "x-article-html"
         if host == "mp.weixin.qq.com" and re.search(r'\bid=["\']js_content["\']', raw_text):
@@ -530,7 +582,7 @@ class WebArticleAdapter:
             )
 
         title = extracted.get("title") or host
-        canonical_url = extracted.get("canonical_url") or cleaned_url
+        canonical_url = extracted.get("canonical_url") or active_url
         md_lines = [
             "---",
             f"source_id: {source_id}",

@@ -10,6 +10,7 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
+from . import __version__
 from .asr import resolve_asr_adapter
 from .asr_manager import (
     DEFAULT_ASR_IDLE_TIMEOUT,
@@ -144,6 +145,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog=CLI_NAME,
         description="TransFolio CLI: local-first research vault, capture, and wiki workflow.",
+    )
+    parser.add_argument(
+        "-V",
+        "--version",
+        action="version",
+        version=f"%(prog)s {__version__}",
     )
     parser.add_argument(
         "--vault",

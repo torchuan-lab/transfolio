@@ -189,8 +189,9 @@ def _render_status(data: dict[str, Any]) -> str:
         for src in sources:
             ver = src.get("current_version") or "-"
             status = src.get("status") or "-"
+            kind = src.get("kind") or "?"
             title = src.get("title") or ""
-            lines.append(f"  - {src.get('source_id')} [{src.get('kind', '?')} | {ver} | {status}] {title}".rstrip())
+            lines.append(f"  - {src.get('source_id')} [{kind} | {ver} | {status}] {title}".rstrip())
 
     topics = data.get("topics") or []
     lines.extend(["", _section(f"Published Topics ({len(topics)})")])
@@ -780,6 +781,81 @@ def _render_briefing(command: str, data: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def _render_evidence(data: dict[str, Any]) -> str:
+    source_id = str(data.get("source_id") or "-")
+    version = str(data.get("version") or "-")
+    title = str(data.get("title") or source_id)
+    start_line = data.get("start_line", 1)
+    end_line = data.get("end_line", start_line)
+    total_lines = data.get("total_lines", "?")
+    ev_path = str(data.get("evidence_path") or "-")
+    lines: list[str] = [
+        _heading(f"Evidence: {title} ({source_id}@{version})"),
+        _dim(f"Lines {start_line}-{end_line} of {total_lines} | {ev_path}"),
+        "",
+    ]
+    body = str(data.get("numbered_content") or data.get("content") or "").rstrip()
+    if body:
+        lines.append(body)
+    if data.get("has_more") and data.get("next_start_line"):
+        next_cmd = shlex.join(
+            [
+                "folio",
+                "evidence",
+                source_id,
+                "--version",
+                version,
+                "--start-line",
+                str(data["next_start_line"]),
+            ]
+        )
+        lines.extend(["", _dim(f"Next window: {next_cmd}")])
+    return "\n".join(lines)
+
+
+def _render_feed_add(data: dict[str, Any]) -> str:
+    sub = data.get("subscription") or {}
+    created = bool(data.get("created", True))
+    label = "Subscription Added" if created else "Subscription Already Exists"
+    name = str(sub.get("name") or sub.get("sub_id") or "-")
+    sub_id = str(sub.get("sub_id") or "-")
+    lines: list[str] = [
+        _heading(f"{label}: {name} ({sub_id})"),
+        f"  Kind:   {sub.get('kind', '?')} | Mode: {sub.get('mode', 'notify')}",
+        f"  Target: {sub.get('target') or '-'}",
+    ]
+    categories = sub.get("categories") or []
+    if categories:
+        lines.append(f"  Categories: {', '.join(str(c) for c in categories)}")
+    feed_url = sub.get("resolved_feed_url")
+    if feed_url:
+        lines.append(f"  Feed:   {feed_url}")
+
+    recent = data.get("recent_items") or []
+    if isinstance(recent, list) and recent:
+        lines.extend(["", _section(f"Recent Items ({len(recent)})")])
+        for idx, item in enumerate(recent[:10], start=1):
+            pub = str(item.get("published") or "-")[:10]
+            title = str(item.get("title") or item.get("source_id") or "Untitled")
+            item_id = item.get("source_id") or item.get("resolved_id") or ""
+            suffix = f" ({item_id})" if item_id else ""
+            lines.append(f"  {idx:>2}. [{pub}] {title}{suffix}")
+        if len(recent) > 10:
+            lines.append(_dim(f"  ... and {len(recent) - 10} more items"))
+
+    suggestions = data.get("show_group_suggestions") or []
+    if suggestions:
+        lines.extend(["", _section("Possible show associations")])
+        for suggestion in suggestions:
+            peer = suggestion["sub_id"]
+            group = suggestion["canonical_show_group"]
+            lines.append(f"  {suggestion['name']} ({peer})")
+            for candidate_id in (sub_id, peer):
+                lines.append(f"    folio feed policy {candidate_id} --show-group {group}")
+
+    return "\n".join(lines)
+
+
 def render_human_response(
     command: str,
     data: dict[str, Any],
@@ -799,6 +875,8 @@ def render_human_response(
         return _render_topics(data)
     if command == "sources":
         return _render_sources(data)
+    if command == "evidence":
+        return _render_evidence(data)
     if command == "show":
         return _render_show(data)
     if command in {"skim", "translate", "digest", "polish"}:
@@ -836,15 +914,8 @@ def render_human_response(
         return _render_asr_setup(data)
     if command == "asr-status":
         return format_asr_status_panel(data)
-    if command == "feed-add" and (suggestions := data.get("show_group_suggestions")):
-        details = {key: value for key, value in data.items() if key != "show_group_suggestions"}
-        lines = [_render_generic(command, details), _section("Possible show associations")]
-        for suggestion in suggestions:
-            peer, group = suggestion["sub_id"], suggestion["canonical_show_group"]
-            lines.append(f"  {suggestion['name']} ({peer})")
-            for sub_id in (data["subscription"]["sub_id"], peer):
-                lines.append(f"    folio feed policy {sub_id} --show-group {group}")
-        return "\n".join(lines)
+    if command == "feed-add":
+        return _render_feed_add(data)
     if command == "feed-sync":
         return _render_feed_sync(data)
     if command == "feed-schedule" and "snippet" in data:

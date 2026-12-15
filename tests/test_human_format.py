@@ -448,6 +448,93 @@ class TestHumanFormat(unittest.TestCase):
         self.assertIn("uv_tool", pkg_updated)
         self.assertIn("0.1.0 -> 0.2.0", pkg_updated)
 
+    def test_version_flag_and_refined_human_formatters(self) -> None:
+        from knowledge_wiki import __version__
+
+        for flag in ("--version", "-V"):
+            proc = _run_cli([flag], env_override=self.env)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual(proc.stdout.strip(), f"folio {__version__}")
+
+        # `evidence --human` prints numbered lines once without duplicating raw `content`.
+        ev_rendered = render_human_response(
+            "evidence",
+            {
+                "source_id": "demo-paper",
+                "version": "abc123",
+                "title": "Demo Paper",
+                "evidence_path": "sources/demo-paper/abc123/evidence.md",
+                "start_line": 1,
+                "end_line": 2,
+                "total_lines": 10,
+                "has_more": True,
+                "next_start_line": 3,
+                "content": "Unique body line",
+                "numbered_content": "1: Unique body line\n2: Second line",
+            },
+        )
+        self.assertEqual(ev_rendered.count("Unique body line"), 1)
+        self.assertIn("Lines 1-2 of 10", ev_rendered)
+        self.assertIn("--start-line 3", ev_rendered)
+
+        # `feed-add --human` renders compact recent items without raw abstract JSON blobs.
+        feed_rendered = render_human_response(
+            "feed-add",
+            {
+                "created": True,
+                "subscription": {
+                    "sub_id": "sub-topic-q",
+                    "kind": "research_topic",
+                    "name": "quantization",
+                    "mode": "notify",
+                    "target": "topic:quantization",
+                    "categories": ["cs.LG"],
+                },
+                "recent_items": [
+                    {
+                        "published": "2026-12-15",
+                        "title": "Fast 4-bit KV Cache",
+                        "source_id": "arxiv-2612.00001",
+                        "abstract": "VERY_LONG_ABSTRACT_SHOULD_NOT_FLOOD_HUMAN_TERMINAL",
+                    }
+                ],
+                "show_group_suggestions": [
+                    {
+                        "sub_id": "sub-peer",
+                        "name": "Peer Show",
+                        "canonical_show_group": "grp-1",
+                    }
+                ],
+            },
+        )
+        self.assertIn("Subscription Added: quantization (sub-topic-q)", feed_rendered)
+        self.assertIn("Fast 4-bit KV Cache (arxiv-2612.00001)", feed_rendered)
+        self.assertNotIn("VERY_LONG_ABSTRACT_SHOULD_NOT_FLOOD_HUMAN_TERMINAL", feed_rendered)
+        self.assertIn("Possible show associations", feed_rendered)
+
+        # `status --human` renders missing kind as `?` rather than `None`.
+        status_rendered = render_human_response(
+            "status",
+            {
+                "vault_path": "/tmp/v",
+                "git_head": "abcdef123456",
+                "sources_count": 1,
+                "topics_count": 0,
+                "pending_proposals_count": 0,
+                "subscriptions_count": 0,
+                "sources": [
+                    {
+                        "source_id": "web-partial",
+                        "kind": None,
+                        "current_version": None,
+                        "status": "partial_extract_article",
+                    }
+                ],
+            },
+        )
+        self.assertIn("[? | - | partial_extract_article]", status_rendered)
+        self.assertNotIn("[None |", status_rendered)
+
 
 if __name__ == "__main__":
     unittest.main()

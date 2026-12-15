@@ -604,6 +604,56 @@ class TestExtendedAdapters(unittest.TestCase):
             capture_url(self.vault, str(bad_pdf))
         self.assertEqual(ctx.exception.error_code, ErrorCode.INVALID_INPUT)
 
+    def test_web_article_follows_meta_refresh_redirect_and_guards_loops(self) -> None:
+        stub_html = (
+            b'<!doctype html><html><head>'
+            b'<meta http-equiv="refresh" content="0; url=/essay/local-first">'
+            b'</head></html>'
+        )
+        target_html = (
+            b'<!doctype html><html lang="en"><head><title>Local-First Software</title></head>'
+            b'<body><article><h1>Local-First Software</h1>'
+            b'<p>Local-first software keeps primary user data on the local device with zero cloud lock-in.</p>'
+            b'</article></body></html>'
+        )
+        responses = {
+            "https://example.org/local-first/": stub_html,
+            "https://example.org/essay/local-first": target_html,
+        }
+        seen_urls: list[str] = []
+
+        def fake_fetch(url: str, _timeout: int) -> bytes:
+            seen_urls.append(url)
+            return responses[url]
+
+        res = capture_url(self.vault, "https://example.org/local-first/", fetcher=fake_fetch)
+        self.assertEqual(seen_urls, [
+            "https://example.org/local-first/",
+            "https://example.org/essay/local-first",
+        ])
+        self.assertEqual(res["source_id"], web_article_source_id("https://example.org/local-first/"))
+        self.assertEqual(res["title"], "Local-First Software")
+        ev_text = (self.vault_dir / res["evidence_path"]).read_text(encoding="utf-8")
+        self.assertIn("zero cloud lock-in", ev_text)
+        self.assertIn("https://example.org/essay/local-first", ev_text)
+
+        # Non-HTTP meta-refresh targets and redirect loops must fail cleanly.
+        for bad_url, html_bytes in (
+            (
+                "https://example.org/bad-scheme",
+                b'<!doctype html><html><head><meta http-equiv="refresh" content="0; url=file:///etc/passwd"></head></html>',
+            ),
+            (
+                "https://example.org/loop",
+                b'<!doctype html><html><head><meta http-equiv="refresh" content="0; url=/loop"></head></html>',
+            ),
+        ):
+            with self.subTest(url=bad_url):
+                with self.assertRaises(WikiError) as ctx:
+                    capture_url(self.vault, bad_url, fetcher=lambda _u, _t, b=html_bytes: b)
+                self.assertEqual(ctx.exception.error_code, ErrorCode.FETCH_FAILED)
+                self.assertEqual(ctx.exception.stage, "extract_article")
+
 
 if __name__ == "__main__":
     unittest.main()

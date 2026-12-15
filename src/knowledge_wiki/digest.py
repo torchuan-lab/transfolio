@@ -623,7 +623,13 @@ def _validate_transcript(
             {
                 "error_code": ErrorCode.MISSING_SEGMENT,
                 "message": f"{len(missing_segments)} of {total} non-empty transcript segment(s) are not mapped in digest.",
-                "repair_hints": {"missing_segments": missing_segments[:20]},
+                "repair_hints": {
+                    "missing_segments": missing_segments[:20],
+                    "expected_format": (
+                        'Use timestamp headings like "## 00:00:00 - 00:05:00 | Topic" '
+                        'or explicit "[SEG-0001]" markers in body blocks.'
+                    ),
+                },
             }
         )
 
