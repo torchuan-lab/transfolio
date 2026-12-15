@@ -29,7 +29,7 @@ TransFolio is designed as a **local-first, auditable personal research wiki**. B
 Please **do not** report security vulnerabilities through public GitHub issues.
 
 Instead, report them privately via GitHub Security Advisories:
-- https://github.com/tonylt/transfolio/security/advisories/new
+- https://github.com/torchuan-lab/transfolio/security/advisories/new
 
 Include:
 - A description of the vulnerability and potential impact (e.g., path traversal outside Vault root, secret leakage, citation seal bypass, arbitrary command execution, or SSRF).

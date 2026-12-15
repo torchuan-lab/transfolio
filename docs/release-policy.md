@@ -72,7 +72,7 @@ Share the successful manual Release run and its `dist` artifact for internal tes
 version=0.3.0rc1
 run_id=123456789
 notes=preview-notes.md
-repo=tonylt/transfolio
+repo=torchuan-lab/transfolio
 tag="preview/v${version}"
 tested_commit=$(gh run view "$run_id" --repo "$repo" --json workflowName,event,conclusion,headSha \
   --jq 'select(.workflowName == "Release" and .event == "workflow_dispatch" and .conclusion == "success") | .headSha') &&

@@ -22,7 +22,7 @@ version, put the directory containing a supported `python3` first on `PATH`.
 
 ```bash
 python3 --version
-git clone https://github.com/tonylt/transfolio.git
+git clone https://github.com/torchuan-lab/transfolio.git
 cd transfolio
 
 # Optional: run interactive bootstrap to install optional capture deps into ./.venv

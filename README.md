@@ -5,18 +5,20 @@
   </picture>
 </h1>
 
-<!-- mcp-name: io.github.tonylt/transfolio -->
+<!-- mcp-name: io.github.torchuan-lab/transfolio -->
 
 English | [中文](./README.zh-CN.md)
 
-[![CI](https://github.com/tonylt/transfolio/actions/workflows/ci.yml/badge.svg)](https://github.com/tonylt/transfolio/actions/workflows/ci.yml)
+[![CI](https://github.com/torchuan-lab/transfolio/actions/workflows/ci.yml/badge.svg)](https://github.com/torchuan-lab/transfolio/actions/workflows/ci.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](https://www.python.org/downloads/)
 [![Offline tests and 6 benchmark tasks](https://img.shields.io/badge/tests-offline%20%2B%206%20benchmark%20tasks-brightgreen)](#advanced--developer-reference)
 [![OKF v0.3 compatible](https://img.shields.io/badge/OKF-v0.3%20Compatible-blueviolet)](#browse-your-vault-obsidian-notion-logseq-or-any-markdown-editor)
-[![TransFolio website](https://img.shields.io/badge/Website-transfolio-blue)](https://tonylt.github.io/transfolio/)
+[![TransFolio website](https://img.shields.io/badge/Website-transfolio-blue)](https://torchuan-lab.github.io/transfolio/)
 
-> **A local-first, note-app-agnostic LLM Wiki engine. Turn papers, podcasts, earnings calls, videos, and PDFs into a zero-lock-in research wiki with verifiable quotes.**
+> **The 100% offline, note-app-agnostic NotebookLM & LLM Wiki engine. Turn confidential PDFs, podcasts, papers, earnings calls, and videos into a zero-lock-in research wiki with verifiable quotes.**
+
+> **Prefer a zero-config native Mac App?** **TransFolio for Mac** (Apple Silicon offline NotebookLM + bot-free meeting capture & Voice Memos + overnight Morning Briefings) enters **Free Public Beta in Jan 2027**. [Join the waitlist & lock the $49 Founding License →](https://tally.so/r/laNxAX) *(no payment today)*
 
 TransFolio keeps your Vault in plain Markdown + Git and uses **Open Knowledge Format (OKF v0.3)**-compatible metadata for digests and wiki pages. Read the files in **Obsidian**, **Logseq**, or any Markdown editor, or import the Markdown into **Notion**. Give your AI agent a link, a PDF, or just a paper or podcast title. TransFolio captures evidence locally with line or timestamp anchors, and your agent drafts a digest in your preferred language. `seal` checks each listed quote word-for-word before you review and approve publication.
 
@@ -84,7 +86,7 @@ Works on **macOS, Linux, and Windows (WSL)** with **Python 3.11+**. You do **not
 
 Open **Claude Code**, **Codex**, **OpenCode**, or **Pi**, and paste this prompt directly:
 
-> Please help me install and set up TransFolio (`https://github.com/tonylt/transfolio.git`) on this computer:
+> Please help me install and set up TransFolio (`https://github.com/torchuan-lab/transfolio.git`) on this computer:
 > 1. Download the repository to a clean local folder and run `./install.sh` (automatically installing the `folio` command, Agent Skills, local MCP server, and initializing a personal TransFolio Vault — handle any local prerequisites automatically without asking me to run Git commands).
 > 2. Run `folio doctor --human` to confirm everything is healthy.
 > 3. Tell me the exact Vault folder path I can open in Obsidian (or my Markdown editor), and ask if I'd like to create a 30-second sample demo Vault first.
@@ -95,7 +97,7 @@ Open **Claude Code**, **Codex**, **OpenCode**, or **Pi**, and paste this prompt 
 No Homebrew, Poppler, Node, or external web-scraping binaries are required. The core engine uses only the Python standard library; optional capture libraries (`pypdf`, `trafilatura`, `yt-dlp`) are automatically installed into a project-local `.venv/` by `./install.sh`.
 
 ```bash
-git clone https://github.com/tonylt/transfolio.git && cd transfolio
+git clone https://github.com/torchuan-lab/transfolio.git && cd transfolio
 ./install.sh          # Interactive setup (or ./install.sh --yes for defaults)
 ```
 
@@ -104,7 +106,7 @@ For releases available on PyPI, install the CLI with `pipx install transfolio` o
 To install the CLI now, run `pipx install .` from your repository checkout. With GitHub SSH access to the repository, you can also install directly:
 
 ```bash
-pipx install 'git+ssh://git@github.com/tonylt/transfolio.git'
+pipx install 'git+ssh://git@github.com/torchuan-lab/transfolio.git'
 ```
 
 Use `./install.sh` above for automatic Vault, Agent Skills, and MCP setup.
@@ -226,7 +228,7 @@ python3 scripts/run_demo_walkthrough.py --fast
 <details>
 <summary><strong>MCP Clients &amp; Profiles (Claude Desktop, Cursor, Windsurf, Codex, Claude Code)</strong></summary>
 
-TransFolio's zero-dependency local MCP stdio server (`io.github.tonylt/transfolio`) exposes profiled toolsets plus read-only Resources and Prompts:
+TransFolio's zero-dependency local MCP stdio server (`io.github.torchuan-lab/transfolio`) exposes profiled toolsets plus read-only Resources and Prompts:
 
 Local-only sources and topics are redacted from MCP by default; set `privacy.mcp_expose_local_only = true` in the Vault config only when the MCP client is trusted.
 

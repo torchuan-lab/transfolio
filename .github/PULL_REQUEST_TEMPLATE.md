@@ -12,7 +12,7 @@
 ## Verification
 
 Set up the lint tools, run the checks from the repository root, and paste the
-results below. [Lint setup](https://github.com/tonylt/transfolio/blob/main/CONTRIBUTING.md#code-style-and-lint)
+results below. [Lint setup](https://github.com/torchuan-lab/transfolio/blob/main/CONTRIBUTING.md#code-style-and-lint)
 
 ```bash
 ruff check .

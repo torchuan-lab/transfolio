@@ -4,11 +4,11 @@
   "description": "Local-first, citation-verified research wiki with capture, daily and weekly briefings, digest, Dreaming, and read-only Q&A.",
   "skills": "./skills/",
   "author": {
-    "name": "tonylt",
-    "url": "https://github.com/tonylt"
+    "name": "torchuan-lab",
+    "url": "https://github.com/torchuan-lab"
   },
-  "homepage": "https://tonylt.github.io/transfolio/",
-  "repository": "https://github.com/tonylt/transfolio",
+  "homepage": "https://torchuan-lab.github.io/transfolio/",
+  "repository": "https://github.com/torchuan-lab/transfolio",
   "license": "Apache-2.0",
   "keywords": [
     "llm-wiki",

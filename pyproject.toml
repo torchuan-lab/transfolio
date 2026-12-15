@@ -37,10 +37,10 @@ dependencies = [
 ]
 
 [project.urls]
-Homepage = "https://tonylt.github.io/transfolio/"
-Repository = "https://github.com/tonylt/transfolio"
-Issues = "https://github.com/tonylt/transfolio/issues"
-Changelog = "https://github.com/tonylt/transfolio/blob/main/CHANGELOG.md"
+Homepage = "https://torchuan-lab.github.io/transfolio/"
+Repository = "https://github.com/torchuan-lab/transfolio"
+Issues = "https://github.com/torchuan-lab/transfolio/issues"
+Changelog = "https://github.com/torchuan-lab/transfolio/blob/main/CHANGELOG.md"
 
 [project.scripts]
 folio = "knowledge_wiki.cli:main"

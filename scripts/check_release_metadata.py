@@ -130,8 +130,8 @@ def validate_release_metadata(
         )
 
     manifest = json.loads((repo_root / "server.json").read_text(encoding="utf-8"))
-    if manifest.get("name") != "io.github.tonylt/transfolio":
-        raise ValueError('server.json name must be "io.github.tonylt/transfolio"')
+    if manifest.get("name") != "io.github.torchuan-lab/transfolio":
+        raise ValueError('server.json name must be "io.github.torchuan-lab/transfolio"')
     if manifest.get("version") != version:
         raise ValueError("server.json version does not match pyproject.toml")
     packages = manifest.get("packages")
@@ -144,8 +144,8 @@ def validate_release_metadata(
         raise ValueError("server.json description must contain between 1 and 100 characters")
 
     readme = (repo_root / "README.md").read_text(encoding="utf-8")
-    if "mcp-name: io.github.tonylt/transfolio" not in readme:
-        raise ValueError('README.md is missing "mcp-name: io.github.tonylt/transfolio"')
+    if "mcp-name: io.github.torchuan-lab/transfolio" not in readme:
+        raise ValueError('README.md is missing "mcp-name: io.github.torchuan-lab/transfolio"')
 
     _validate_agent_plugins(repo_root, version)
 

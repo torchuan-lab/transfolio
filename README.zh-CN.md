@@ -7,14 +7,16 @@
 
 [English](./README.md) | 中文
 
-[![CI](https://github.com/tonylt/transfolio/actions/workflows/ci.yml/badge.svg)](https://github.com/tonylt/transfolio/actions/workflows/ci.yml)
+[![CI](https://github.com/torchuan-lab/transfolio/actions/workflows/ci.yml/badge.svg)](https://github.com/torchuan-lab/transfolio/actions/workflows/ci.yml)
 [![许可证 Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](https://www.python.org/downloads/)
 [![离线单测与 6 项基准任务](https://img.shields.io/badge/tests-%E7%A6%BB%E7%BA%BF%E5%8D%95%E6%B5%8B%20%2B%206%20%E9%A1%B9%E5%9F%BA%E5%87%86%E4%BB%BB%E5%8A%A1-brightgreen)](#进阶与开发者参考)
 [![兼容 OKF v0.3](https://img.shields.io/badge/OKF-v0.3%20%E5%85%BC%E5%AE%B9-blueviolet)](#浏览你的知识库支持-obsidiannotionlogseq-与任意-markdown-工具)
-[![TransFolio 官网](https://img.shields.io/badge/Website-transfolio-blue)](https://tonylt.github.io/transfolio/)
+[![TransFolio 官网](https://img.shields.io/badge/Website-transfolio-blue)](https://torchuan-lab.github.io/transfolio/)
 
-> **本地优先、零锁定的 LLM Wiki 引擎。把论文、播客、财报电话会、视频和 PDF 整理成引文可核查的长期知识库，自由选择笔记工具。**
+> **100% 本地优先、零锁定的离线版 NotebookLM 与 LLM Wiki 引擎。把保密 PDF、论文、播客、财报电话会和视频整理成引文可核查的长期知识库，自由选择笔记工具。**
+
+> **不想折腾命令行或环境配置？** **TransFolio Mac 原生桌面版**（Apple Silicon 离线隐私版 NotebookLM + 无机器人会议录音与语音备忘录同步 + 夜间本地晨间简报）将于 **2027 年 1 月开启免费公测**。[立即预约公测并锁定 $49 / ¥299 早鸟买断名额 →](https://tally.so/r/laNxAX) *（当前无需付款）*
 
 TransFolio 用标准 Markdown + Git 保存本地 Vault，整理稿和正式知识页采用 **Open Knowledge Format（OKF v0.3）** 兼容元数据。你可以在 **Obsidian**、**Logseq** 或任意 Markdown 编辑器中阅读，也可以将 Markdown 导入 **Notion**。把链接、PDF、节目名或论文标题交给 AI 助手。TransFolio 在本地保存带行号或时间戳的原始证据，助手按你的常用语言起草整理稿。`seal` 逐字核对草稿列出的引文，由你审阅并决定是否发布。
 
@@ -82,7 +84,7 @@ TransFolio 用标准 Markdown + Git 保存本地 Vault，整理稿和正式知�
 
 打开 **Claude Code**、**Codex**、**OpenCode** 或 **Pi**，直接复制粘贴下面这段话即可：
 
-> 请帮我在这台电脑上安装并配置 TransFolio（`https://github.com/tonylt/transfolio.git`）：
+> 请帮我在这台电脑上安装并配置 TransFolio（`https://github.com/torchuan-lab/transfolio.git`）：
 > 1. 将仓库下载到本地合适目录并运行 `./install.sh`（自动安装 `folio` 命令、接入 Agent Skills、注册本地 MCP 服务并初始化我的个人 Vault；如缺少本地前置配置请自动帮我处理，不要让我手动敲 Git 命令）。
 > 2. 运行 `folio doctor --human` 确认环境正常。
 > 3. 告诉我可以在 Obsidian（或其他 Markdown 工具）中直接打开的 Vault 文件夹路径，并询问我是否先创建一个 30 秒离线演示库体验一下。
@@ -93,7 +95,7 @@ TransFolio 用标准 Markdown + Git 保存本地 Vault，整理稿和正式知�
 不依赖 Homebrew、Poppler、Node 或外部网页抓取工具；核心引擎仅使用 Python 标准库，解析 PDF / 网页 / YouTube 所需的 3 个 Python 库（`pypdf`、`trafilatura`、`yt-dlp`）会由 `./install.sh` 自动安装进项目内隔离的 `.venv/`。
 
 ```bash
-git clone https://github.com/tonylt/transfolio.git && cd transfolio
+git clone https://github.com/torchuan-lab/transfolio.git && cd transfolio
 ./install.sh          # 交互式安装向导（或使用 ./install.sh --yes 一键按默认配置安装）
 ```
 
@@ -102,7 +104,7 @@ git clone https://github.com/tonylt/transfolio.git && cd transfolio
 现在可以在已克隆的仓库根目录运行 `pipx install .` 安装 CLI。如果你的 GitHub SSH 密钥有权访问该仓库，也可以直接安装：
 
 ```bash
-pipx install 'git+ssh://git@github.com/tonylt/transfolio.git'
+pipx install 'git+ssh://git@github.com/torchuan-lab/transfolio.git'
 ```
 
 如果需要自动初始化 Vault、安装 Agent Skills 和注册 MCP，请运行上面的 `./install.sh`。
@@ -224,7 +226,7 @@ python3 scripts/run_demo_walkthrough.py --fast
 <details>
 <summary><strong>MCP 客户端接入与 Profile 说明（Claude Desktop / Cursor / Windsurf / Codex / Claude Code）</strong></summary>
 
-TransFolio 内置零依赖本地 stdio MCP 服务（`io.github.tonylt/transfolio`），支持按场景分层的 Profile 及只读 Resources / Prompts：
+TransFolio 内置零依赖本地 stdio MCP 服务（`io.github.torchuan-lab/transfolio`），支持按场景分层的 Profile 及只读 Resources / Prompts：
 
 MCP 默认隐藏本地专属来源和主题；仅在信任 MCP 客户端时，才在 Vault 配置中设置 `privacy.mcp_expose_local_only = true`。
 

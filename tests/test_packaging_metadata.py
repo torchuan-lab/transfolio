@@ -34,10 +34,10 @@ class PackagingMetadataTests(unittest.TestCase):
 
     def test_registry_manifest_contract(self):
         self.assertEqual(self.manifest["$schema"], "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json")
-        self.assertEqual(self.manifest["name"], "io.github.tonylt/transfolio")
+        self.assertEqual(self.manifest["name"], "io.github.torchuan-lab/transfolio")
         self.assertGreater(len(self.manifest["description"]), 0)
         self.assertLessEqual(len(self.manifest["description"]), 100)
-        self.assertEqual(self.manifest["repository"]["url"], "https://github.com/tonylt/transfolio")
+        self.assertEqual(self.manifest["repository"]["url"], "https://github.com/torchuan-lab/transfolio")
         self.assertEqual(self.package["registryType"], "pypi")
         # VS Code inserts --index-url before the package identifier, which must follow --from.
         self.assertNotIn("registryBaseUrl", self.package)
@@ -53,7 +53,7 @@ class PackagingMetadataTests(unittest.TestCase):
         env = self.package["environmentVariables"]
         vault = next(item for item in env if item["name"] == "TRANSFOLIO_VAULT")
         self.assertFalse(vault["isSecret"])
-        self.assertIn("mcp-name: io.github.tonylt/transfolio", self.readme)
+        self.assertIn("mcp-name: io.github.torchuan-lab/transfolio", self.readme)
 
     def test_project_urls_present(self):
         urls = self.project["urls"]

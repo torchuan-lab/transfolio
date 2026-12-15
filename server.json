@@ -1,12 +1,12 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
-  "name": "io.github.tonylt/transfolio",
+  "name": "io.github.torchuan-lab/transfolio",
   "title": "TransFolio",
   "description": "Local-first Obsidian research wiki with verbatim citation sealing, Dreaming drift checks, and Q&A.",
   "version": "0.1.0",
-  "websiteUrl": "https://tonylt.github.io/transfolio/",
+  "websiteUrl": "https://torchuan-lab.github.io/transfolio/",
   "repository": {
-    "url": "https://github.com/tonylt/transfolio",
+    "url": "https://github.com/torchuan-lab/transfolio",
     "source": "github"
   },
   "packages": [
