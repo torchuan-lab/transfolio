@@ -904,9 +904,46 @@ def build_parser() -> argparse.ArgumentParser:
     _add_human_option(polish); polish.add_argument("--vault", default=argparse.SUPPRESS)
     polish.add_argument("source_id"); polish.add_argument("--version"); polish.add_argument("--mode", choices=["full", "bilingual"], default="full"); polish.add_argument("--force", action="store_true")
 
+    p_discover = sub.add_parser(
+        "discover",
+        help="Discover and filter high-quality topic papers (arXiv + OpenAlex signals, read-only).",
+    )
+    _add_human_option(p_discover)
+    p_discover.add_argument("--vault", default=argparse.SUPPRESS)
+    p_discover.add_argument("query", help="Topic or keywords (e.g. 'JEPA', 'world models').")
+    p_discover.add_argument(
+        "--sort",
+        choices=["hybrid", "citations", "recent", "relevance"],
+        default="hybrid",
+        help="Discovery strategy: hybrid (landmarks + frontier), citations, recent, or relevance.",
+    )
+    p_discover.add_argument(
+        "--categories",
+        default=None,
+        help="Comma-separated arXiv categories (e.g. cs.CV,cs.LG,cs.AI).",
+    )
+    p_discover.add_argument("--since", type=int, default=None, help="Minimum publication year (e.g. 2023).")
+    p_discover.add_argument("--min-citations", type=int, default=None, help="Minimum OpenAlex citation count.")
+    p_discover.add_argument("--venue-only", action="store_true", help="Keep only papers with a peer-reviewed venue signal.")
+    p_discover.add_argument("--with-code", action="store_true", help="Keep only papers with open code/project links.")
+    p_discover.add_argument("--exclude", default=None, help="Comma-separated keywords to exclude from title/abstract.")
+    p_discover.add_argument("--include-flagged", action="store_true", help="Include arXiv admin-flagged (withdrawn/overlap) papers.")
+    p_discover.add_argument("--no-citations", action="store_true", help="Skip OpenAlex citation enrichment (arXiv only).")
+    p_discover.add_argument("--limit", type=int, default=15, help="Maximum papers to return (1-50, default 15).")
+
     triage = sub.add_parser("triage", help="Score one or more sources for your interests.")
     _add_human_option(triage); triage.add_argument("--vault", default=argparse.SUPPRESS)
     triage.add_argument("source_ids", nargs="+"); triage.add_argument("--version"); triage.add_argument("--force", action="store_true")
+    triage.add_argument(
+        "--record",
+        default=None,
+        help="Persist a Host-Agent triage JSON file (or '-' for stdin) without calling a local LLM.",
+    )
+    triage.add_argument(
+        "--model-id",
+        default="host-agent",
+        help="Provenance model_id when using --record (default: host-agent).",
+    )
 
     briefing = sub.add_parser("briefing", help="Read or explicitly build daily and weekly briefings.")
     _add_briefing_options(briefing)
@@ -999,12 +1036,60 @@ def main(argv: list[str] | None = None) -> int:
             data = run_polish(vault, args.source_id, version=args.version, mode=args.mode, force=args.force, progress_fn=_stderr_progress)
             _emit_result(cmd, data, human=human, vault_path=vault.root); return 0
 
+        if cmd == "discover":
+            from .papers import discover_papers
+
+            resolved_vault = _resolve_vault_arg(getattr(args, "vault", None))
+            vault_obj = (
+                load_vault(resolved_vault)
+                if (resolved_vault / ".knowledge-wiki" / "config.json").is_file()
+                else None
+            )
+            cats = [c.strip() for c in (args.categories or "").split(",") if c.strip()] or None
+            excludes = [w.strip() for w in (args.exclude or "").split(",") if w.strip()] or None
+            data = discover_papers(
+                args.query,
+                sort=args.sort,
+                categories=cats,
+                since_year=args.since,
+                min_citations=args.min_citations,
+                venue_only=bool(args.venue_only),
+                with_code_only=bool(args.with_code),
+                exclude_keywords=excludes,
+                include_flagged=bool(args.include_flagged),
+                enrich_citations=not bool(args.no_citations),
+                limit=args.limit,
+                vault=vault_obj,
+            )
+            _emit_result(cmd, data, human=human, vault_path=vault_obj.root if vault_obj else None)
+            return 0
+
         if cmd == "triage":
-            from .triage import run_triage, run_triage_batch
+            from .triage import record_triage, run_triage, run_triage_batch
             if len(args.source_ids) > 1 and args.version:
                 raise WikiError(ErrorCode.INVALID_INPUT, "--version can only be used with one source.")
             vault = load_vault(_resolve_vault_arg(getattr(args, "vault", None)))
-            data = run_triage(vault, args.source_ids[0], version=args.version, force=args.force) if len(args.source_ids) == 1 else run_triage_batch(vault, args.source_ids, force=args.force)
+            if args.record is not None:
+                if len(args.source_ids) != 1:
+                    raise WikiError(ErrorCode.INVALID_INPUT, "--record accepts exactly one source_id.")
+                raw_json = (
+                    sys.stdin.read()
+                    if args.record == "-"
+                    else Path(args.record).read_text(encoding="utf-8")
+                )
+                try:
+                    assessment = json.loads(raw_json)
+                except ValueError as exc:
+                    raise WikiError(ErrorCode.INVALID_INPUT, f"Invalid JSON for --record: {exc}") from exc
+                data = record_triage(
+                    vault,
+                    args.source_ids[0],
+                    assessment,
+                    version=args.version,
+                    model_id=args.model_id,
+                )
+            else:
+                data = run_triage(vault, args.source_ids[0], version=args.version, force=args.force) if len(args.source_ids) == 1 else run_triage_batch(vault, args.source_ids, force=args.force)
             _emit_result("triage", data, human=human, vault_path=vault.root); return 0
 
         if cmd == "briefing":
@@ -1508,6 +1593,8 @@ def main(argv: list[str] | None = None) -> int:
         else:
             raise WikiError(ErrorCode.INVALID_INPUT, f"Unknown command: {cmd}")
         _emit_result(cmd, data, human=human, vault_path=vault.root)
+        return 0
+    except BrokenPipeError:
         return 0
     except WikiError as exc:
         _emit_error(cmd, exc, human=human)

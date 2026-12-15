@@ -63,7 +63,9 @@ def _atom_entry_metadata(entry: ET.Element, resolved_id: str) -> dict[str, Any]:
          if link.get("title") == "pdf" and link.get("href")),
         f"https://arxiv.org/pdf/{resolved_id}.pdf",
     )
-    return {
+    comment = " ".join((entry.findtext("arxiv:comment", "", ARXIV_NS) or "").split())
+    journal_ref = " ".join((entry.findtext("arxiv:journal_ref", "", ARXIV_NS) or "").split())
+    metadata: dict[str, Any] = {
         "resolved_id": resolved_id,
         "title": " ".join((entry.findtext("atom:title", "", ARXIV_NS) or "").split()),
         "abstract": " ".join((entry.findtext("atom:summary", "", ARXIV_NS) or "").split()),
@@ -76,6 +78,11 @@ def _atom_entry_metadata(entry: ET.Element, resolved_id: str) -> dict[str, Any]:
         "updated": (entry.findtext("atom:updated", "", ARXIV_NS) or "")[:10],
         "pdf_url": pdf_url,
     }
+    if comment:
+        metadata["comment"] = comment
+    if journal_ref:
+        metadata["journal_ref"] = journal_ref
+    return metadata
 
 
 def parse_arxiv_atom_entries(xml_bytes: bytes) -> list[dict[str, Any]]:

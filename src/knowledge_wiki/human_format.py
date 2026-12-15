@@ -813,6 +813,76 @@ def _render_evidence(data: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def _format_short_date(raw: Any) -> str:
+    text = str(raw or "").strip()
+    if not text:
+        return "-"
+    if len(text) >= 10 and text[4:5] == "-" and text[7:8] == "-":
+        return text[:10]
+    try:
+        from email.utils import parsedate_to_datetime
+
+        return parsedate_to_datetime(text).date().isoformat()
+    except (TypeError, ValueError, OverflowError):
+        return text[:10]
+
+
+def _render_discover(data: dict[str, Any]) -> str:
+    query = str(data.get("query") or "-")
+    sort = str(data.get("sort") or "hybrid")
+    items = data.get("items") or []
+    lines: list[str] = [
+        _heading(f"Paper Discovery: {query} ({sort}, {len(items)} shown / {data.get('unique_candidates', len(items))} unique)"),
+    ]
+    filters = data.get("filters") or {}
+    active_filters: list[str] = []
+    if filters.get("categories"):
+        active_filters.append("cats=" + ",".join(filters["categories"]))
+    if filters.get("since_year") is not None:
+        active_filters.append(f"since>={filters['since_year']}")
+    if filters.get("min_citations") is not None:
+        active_filters.append(f"cites>={filters['min_citations']}")
+    if filters.get("venue_only"):
+        active_filters.append("venue-only")
+    if filters.get("with_code_only"):
+        active_filters.append("with-code")
+    if filters.get("exclude_keywords"):
+        active_filters.append("exclude=" + ",".join(filters["exclude_keywords"]))
+    if active_filters:
+        lines.append("  Filters: " + " | ".join(active_filters))
+    filtered_out = int(data.get("filtered_out_count") or 0)
+    if filtered_out:
+        reasons = data.get("filtered_out_reasons") or {}
+        reason_text = ", ".join(f"{k}={v}" for k, v in reasons.items())
+        lines.append(f"  Filtered out: {filtered_out} ({reason_text})")
+    if not items:
+        lines.append("  (no matching papers)")
+    else:
+        lines.append("")
+        tier_labels = {
+            "landmark": "LANDMARK",
+            "peer_reviewed": "VENUE",
+            "frontier_with_code": "CODE",
+            "frontier_preprint": "PREPRINT",
+            "flagged": "FLAGGED",
+        }
+        for idx, item in enumerate(items, start=1):
+            pub = _format_short_date(item.get("published"))
+            tier = tier_labels.get(str(item.get("signal_tier") or ""), "PAPER")
+            cites = item.get("cited_by_count")
+            cite_str = f"{cites} cites" if isinstance(cites, int) else "-"
+            venue = item.get("venue") or "-"
+            code_mark = " +code" if item.get("has_code") else ""
+            cap_mark = f" [{item['capture_status']}]" if item.get("capture_status") in {"captured", "partial"} else ""
+            title = str(item.get("title") or "Untitled")
+            aid = item.get("arxiv_id") or item.get("source_id") or ""
+            lines.append(f"  {idx:>2}. [{tier}] [{pub}] {title} ({aid}){cap_mark}")
+            lines.append(_dim(f"      {cite_str} | venue: {venue}{code_mark} | {item.get('url', '')}"))
+    for warn in data.get("warnings") or []:
+        lines.append(_style(f"  ! {warn}", "yellow"))
+    return "\n".join(lines)
+
+
 def _render_feed_add(data: dict[str, Any]) -> str:
     sub = data.get("subscription") or {}
     created = bool(data.get("created", True))
@@ -835,7 +905,7 @@ def _render_feed_add(data: dict[str, Any]) -> str:
     if isinstance(recent, list) and recent:
         lines.extend(["", _section(f"Recent Items ({len(recent)})")])
         for idx, item in enumerate(recent[:10], start=1):
-            pub = str(item.get("published") or "-")[:10]
+            pub = _format_short_date(item.get("published"))
             title = str(item.get("title") or item.get("source_id") or "Untitled")
             item_id = item.get("source_id") or item.get("resolved_id") or ""
             suffix = f" ({item_id})" if item_id else ""
@@ -914,6 +984,8 @@ def render_human_response(
         return _render_asr_setup(data)
     if command == "asr-status":
         return format_asr_status_panel(data)
+    if command == "discover":
+        return _render_discover(data)
     if command == "feed-add":
         return _render_feed_add(data)
     if command == "feed-sync":

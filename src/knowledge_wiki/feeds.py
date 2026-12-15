@@ -914,12 +914,13 @@ def inspect_research_topic(
         )
     )
     from .adapters.arxiv import fetch_arxiv_atom, parse_arxiv_atom_entries
+    from .papers import (
+        attach_paper_quality_signals,
+        build_arxiv_title_abstract_query,
+    )
 
-    query_terms = cleaned_query.replace('"', "").replace("\\", "").split()
-    if not query_terms:
-        raise WikiError(ErrorCode.INVALID_INPUT, "Research topic query must contain search terms.")
     atom_url = "https://arxiv.org/api/query?" + urlencode({
-        "search_query": " AND ".join(f'all:"{term}"' for term in query_terms if term),
+        "search_query": build_arxiv_title_abstract_query(cleaned_query),
         "sortBy": "submittedDate",
         "sortOrder": "descending",
         "max_results": 50,
@@ -934,15 +935,18 @@ def inspect_research_topic(
                 raise
             discovery_url = search_url
             raw_html = http_get(search_url, 25).decode("utf-8", errors="replace")
-            items = _parse_arxiv_search_html(raw_html, categories=cats, limit=limit)
+            items = [
+                attach_paper_quality_signals(item)
+                for item in _parse_arxiv_search_html(raw_html, categories=cats, limit=limit)
+            ]
         else:
             wanted = {category.casefold() for category in cats}
             items = [
-                {
+                attach_paper_quality_signals({
                     **item,
                     "abstract_preview": item["abstract"][:240],
                     "abstract_complete": bool(item["abstract"]),
-                }
+                })
                 for item in atom_items
                 if not wanted or wanted.intersection(tag.casefold() for tag in item["categories"])
             ][:limit]

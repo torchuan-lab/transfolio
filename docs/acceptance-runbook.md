@@ -6,11 +6,11 @@
 
 ---
 
-## 一、测试前置与 6 份真实数据准备（D1–D6）
+## 一、测试前置与 7 份真实数据准备（D1–D7）
 
 新建一个与个人日常库完全隔离的试用 Vault 目录（例如 `~/transfolio-real-dogfood-vault`），并在 Obsidian 中通过「打开文件夹作为仓库」打开该目录。
 
-准备以下 6 份真实数据（不依赖合成 Fixture）：
+准备以下 7 份真实数据（不依赖合成 Fixture）：
 
 | 编号 | 真实数据类型 | 选型标准 | 推荐公开参考示例 |
 | --- | --- | --- | --- |
@@ -20,10 +20,11 @@
 | **D4** | **公司财报 / IR 源** | 1 个真实公开公司投资者关系 RSS 或财报 PDF | `https://nvidianews.nvidia.com/releases.xml` |
 | **D5** | **限定/挑战 D1 结论的资料** | 1 篇实证限定或反驳 **D1** 某条结论的新论文或技术报告 | `https://arxiv.org/abs/2404.14047`（量化评估与退化边界） |
 | **D6** | **本地保密文件（`local_only`）** | 1 份本地 PDF 或会议纪要 Markdown，内埋唯一哨兵词 `SENTINEL_PRIVATE_9482` | 本地新建加密隔离测试稿 |
+| **D7** | **研究主题论文搜集与过滤（JEPA 专题）** | 1 个跨“奠基高引 + 前沿预印本 + 噪音干扰”的真实 AI 研究主题 | 主题词 `JEPA`（`cs.CV,cs.LG,cs.AI,cs.RO`），目标同时召回奠基论文（I-JEPA `2301.08243` / V-JEPA `2404.08471` / V-JEPA 2 `2506.09985` / LeJEPA `2511.08544`）与最新前沿论文，并过滤跨域/标记噪音 |
 
 ---
 
-## 二、全生命周期 6 阶段验证清单（18 项检查点）
+## 二、全生命周期 6 阶段验证清单（19 项检查点）
 
 ### Stage 0：陌生人 Day-0 冷启动与安装（Onboarding）
 
@@ -41,6 +42,7 @@
 | **L1-2** | 依次采集 **D1–D4**（含 `folio episodes` 选集与至少 1 个 B 站/YouTube 链接），用 `folio import` 导入 **D6**；再对 **D1** 重复采集一次 | 各信源命中正确适配器并生成 `sources/<id>/<ver>/evidence.md`；**D3** 自动跟跳 `meta-refresh` 且无 `PySocks` 警告；**D6** 自动标为 `privacy_scope: local_only`；重采 **D1** 返回 `reused: true` 且版本与 SHA-256 幂等 |
 | **L1-3** | ① 在断网沙箱会话尝试采集并观察降级路径；② 对无发布方字幕的播客/音频测试 `ASR_UNAVAILABLE` 提示与托管 ASR（或中断分片后重跑同命令续传） | ① 断网时返回 `network_restricted: true` 与宿主机 MCP 降级指引，或直接通过 `bridge` MCP 成功采集；② 缺 ASR 时登记 `partial_*` 并给出可执行 `repair_hints`，配置 ASR 或断点续跑后恢复为 `ready` |
 | **L1-4** | 输入 1 个反爬/登录墙 URL（如微信或需登录网页），按返回的 `fallback_command` 另存本地文本并用 `folio import --source-id <原ID>` 回填 | 失败时返回精准 `failure_category` 与 `fallback_command`；回填后同一 `source_id` 转为 `ready` |
+| **L1-5** | **主题论文搜集与高质量过滤（D7 · JEPA）**：① 执行 `folio discover "JEPA" --categories cs.CV,cs.LG,cs.AI,cs.RO --sort hybrid --exclude ultrasound,equities,plasma,sketch --limit 12 --human`（及 MCP `wiki_discover_papers`）；② 校验 `--venue-only` / `--min-citations` 过滤与 `admin_flagged` 自动剔除；③ 挑选高分候选执行 `folio capture` 并通过 `folio triage <id> --record <json>` 落盘宿主 Agent 评分（0 本地 LLM）；④ 编入专题页 `jepa-world-models` 完成核验发布 | ① 双轨召回奠基高引（`LANDMARK`）+ 前沿论文，同时输出 `filtered_out_reasons`；② arXiv 标题/摘要限定查询与排除词有效剔除 PDE/超声/股市/文本重叠标记噪音；③ `triage.json` 写入且自动更新 `library/_index.md`；④ `jepa-world-models` 逐字引证封存并原子发布 |
 
 ### Stage 2：精读、双语译稿与播客润色（Digest · Translate · Polish）
 
@@ -125,7 +127,7 @@ PY
 | 检查点 | 结果（PASS / FAIL / SKIP） | 关键证据（`source_id` / `seal` / commit / 错误码） | 归类（A / B / C）与备注 |
 | --- | --- | --- | --- |
 | L0-1 ~ L0-3 | | | |
-| L1-1 ~ L1-4 | | | |
+| L1-1 ~ L1-5 | | | |
 | L2-1 ~ L2-3 | | | |
 | L3-1 ~ L3-4 | | | |
 | L4-1 ~ L4-3 | | | |

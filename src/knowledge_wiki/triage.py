@@ -471,6 +471,85 @@ def rerank_triage_ties(vault: Vault, triage_items: list[dict[str, Any]], *, top_
             lease.__exit__(None, None, None)
 
 
+def record_triage(
+    vault: Vault,
+    source_id: str,
+    assessment: dict[str, Any],
+    *,
+    version: str | None = None,
+    model_id: str = "host-agent",
+    matched_sub_ids: list[str] | None = None,
+) -> dict[str, Any]:
+    """Validate and persist a Host-Agent or curated triage verdict without a local LLM."""
+    if not isinstance(assessment, dict):
+        raise WikiError(ErrorCode.INVALID_INPUT, "Triage record payload must be a JSON object.", stage="triage")
+    errors = _valid_response(assessment)
+    if errors:
+        raise WikiError(
+            ErrorCode.INVALID_INPUT,
+            "Invalid triage record payload.",
+            stage="triage",
+            repair_hints={"stage": "triage", "validation_errors": errors},
+        )
+    ctx = _context(vault, source_id, version)
+    privacy = effective_source_privacy_by_id(vault, source_id, version=ctx["version"])
+    interests, sections = read_interests_config(vault)
+    fingerprint = interests_fingerprint(interests, sections)
+    visuals_hash = _visuals_hash(ctx)
+
+    scores = {key: int(assessment[key]) for key in _SCORE_KEYS}
+    overall = compute_overall_score(**scores)
+    decision = compute_triage_decision(
+        overall,
+        skim_threshold=float(interests["skim_score_threshold"]),
+        deep_threshold=float(interests["deep_score_threshold"]),
+    )
+    allowed = interests.get("focus_questions", [])
+    raw_matched = assessment.get("matched_focus_questions")
+    if isinstance(raw_matched, list):
+        if isinstance(allowed, list) and allowed:
+            matched = list(dict.fromkeys(q for q in raw_matched if isinstance(q, str) and q in allowed))
+        else:
+            matched = list(dict.fromkeys(q.strip() for q in raw_matched if isinstance(q, str) and q.strip()))
+    else:
+        matched = []
+    report = {
+        "interests_fingerprint": fingerprint,
+        "evidence_cue": " ".join(str(assessment["evidence_cue"]).split()),
+        "scores": scores,
+        "overall_score": overall,
+        "decision": decision,
+        "section_id": _resolve_section_id(assessment.get("section_id"), sections, f"{ctx['title']} {assessment['one_liner']}"),
+        "matched_focus_questions": matched,
+        "one_liner": " ".join(str(assessment["one_liner"]).split())[:60],
+        "archive_reason": (str(assessment.get("archive_reason") or "").strip()[:160] or None) if decision == "skip" else None,
+        "provenance": {
+            "folio_version": __version__,
+            "prompt_version": TRIAGE_PROMPT_VERSION,
+            "generated_at": utc_now_iso(),
+            "model_id": (model_id or "host-agent").strip() or "host-agent",
+        },
+    }
+    artifact = _bind_triage(
+        source_id,
+        ctx,
+        report,
+        privacy=privacy,
+        visuals_hash=visuals_hash,
+        matched_sub_ids=list(matched_sub_ids or []),
+    )
+    _write(vault, ctx, artifact)
+    return _triage_result(
+        vault,
+        ctx,
+        artifact,
+        source_id=source_id,
+        privacy=privacy,
+        reused=False,
+        fingerprint=fingerprint,
+    )
+
+
 def run_triage_batch(vault: Vault, source_ids: list[str], *, force: bool = False, client: Any = None, hardware_override: Any = None) -> dict[str, Any]:
     results = [run_triage(vault, source_id, force=force, client=client, hardware_override=hardware_override) for source_id in dict.fromkeys(source_ids)]
     rerank = rerank_triage_ties(vault, results, client=client, hardware_override=hardware_override)

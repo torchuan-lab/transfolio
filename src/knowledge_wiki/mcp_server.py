@@ -44,6 +44,7 @@ from .feeds import (
     update_subscription_policy,
 )
 from .lint import lint_vault
+from .papers import discover_papers
 from .privacy import (
     effective_source_privacy_by_id,
     effective_topic_privacy,
@@ -720,20 +721,53 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 "vault": {"type": "string"},
             },
         },
-    }
+    },
+    {
+        "name": "wiki_discover_papers",
+        "description": "Discover and filter high-quality topic papers (combining arXiv title/abstract search with zero-key OpenAlex citation, venue, open-code, and admin-flag signals). Read-only; does not mutate subscriptions or Vault state.",
+        "annotations": {
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": True,
+        },
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "Research topic or keywords (e.g. 'JEPA', 'world models')."},
+                "sort": {
+                    "type": "string",
+                    "enum": ["hybrid", "citations", "recent", "relevance"],
+                    "default": "hybrid",
+                },
+                "categories": {"type": "array", "items": {"type": "string"}},
+                "since_year": {"type": "integer"},
+                "min_citations": {"type": "integer"},
+                "venue_only": {"type": "boolean", "default": False},
+                "with_code_only": {"type": "boolean", "default": False},
+                "exclude_keywords": {"type": "array", "items": {"type": "string"}},
+                "include_flagged": {"type": "boolean", "default": False},
+                "enrich_citations": {"type": "boolean", "default": True},
+                "limit": {"type": "integer", "default": 15},
+                "vault": {"type": "string"},
+            },
+            "required": ["query"],
+        },
+    },
 ]
 
 MCP_PROFILES: dict[str, tuple[str, ...]] = {
-    "bridge": ("wiki_capture", "wiki_list_episodes", "wiki_feed_add", "wiki_feed_check", "wiki_feed_sync", "wiki_asr_status"),
+    "bridge": ("wiki_capture", "wiki_discover_papers", "wiki_list_episodes", "wiki_feed_add", "wiki_feed_check", "wiki_feed_sync", "wiki_asr_status"),
     "reader": (
         "wiki_topics", "wiki_search", "wiki_show", "wiki_read_evidence", "wiki_sources", "wiki_status", "wiki_capture",
-        "wiki_lint",
+        "wiki_discover_papers", "wiki_lint",
     ),
     "full": tuple(item["name"] for item in TOOL_DEFINITIONS),
 }
 
 _CLI_SUBCOMMANDS = {
     "asr-status": "asr status",
+    "discover-papers": "discover",
     "feed-schedule-status": "feed schedule status",
     "list-episodes": "episodes",
     "read-evidence": "evidence",
@@ -802,6 +836,44 @@ class KnowledgeWikiMcpServer:
                         "cli_alternative": f"folio {cli_subcommand}",
                     },
                 )
+            if name == "wiki_discover_papers":
+                query = str(args.get("query") or "").strip()
+                if not query:
+                    raise WikiError(ErrorCode.INVALID_INPUT, "Missing required argument: query")
+                vault_obj: Any = None
+                try:
+                    resolved = self._resolve_vault(args.get("vault"))
+                    if (resolved / ".knowledge-wiki" / "config.json").is_file():
+                        vault_obj = load_vault(resolved)
+                except WikiError:
+                    vault_obj = None
+                cats = args.get("categories")
+                if isinstance(cats, str):
+                    cats = [c.strip() for c in cats.split(",") if c.strip()]
+                excludes = args.get("exclude_keywords")
+                if isinstance(excludes, str):
+                    excludes = [w.strip() for w in excludes.split(",") if w.strip()]
+                data = discover_papers(
+                    query,
+                    sort=str(args.get("sort") or "hybrid"),
+                    categories=cats if isinstance(cats, list) else None,
+                    since_year=int(args["since_year"]) if args.get("since_year") is not None else None,
+                    min_citations=int(args["min_citations"]) if args.get("min_citations") is not None else None,
+                    venue_only=bool(args.get("venue_only", False)),
+                    with_code_only=bool(args.get("with_code_only", False)),
+                    exclude_keywords=excludes if isinstance(excludes, list) else None,
+                    include_flagged=bool(args.get("include_flagged", False)),
+                    enrich_citations=bool(args.get("enrich_citations", True)),
+                    limit=int(args.get("limit", 15)),
+                    vault=vault_obj,
+                    fetcher=self.fetcher,
+                )
+                payload = ok_response(cmd_label, data)
+                return {
+                    "content": [{"type": "text", "text": json.dumps(payload, ensure_ascii=False, indent=2)}],
+                    "isError": False,
+                }
+
             vault = load_vault(self._resolve_vault(args.get("vault")))
 
             if name == "wiki_capture":
