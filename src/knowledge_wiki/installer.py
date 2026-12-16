@@ -527,7 +527,12 @@ def build_agent_launch_plan(
         )
 
     home = (home_dir or Path.home()).expanduser().resolve()
-    work_dir = (cwd or (resolved_vault.parent if resolved_vault.name == "vault" else resolved_vault)).expanduser().resolve()
+    default_work_dir = (
+        resolved_vault.parent
+        if resolved_vault.name == "vault" and (resolved_vault.parent / ".git").exists()
+        else resolved_vault
+    )
+    work_dir = (cwd or default_work_dir).expanduser().resolve()
     extra = list(extra_args or [])
 
     if tool not in ("auto", "codex", "claude"):
@@ -570,15 +575,22 @@ def build_agent_launch_plan(
     )
 
     if selected_tool == "codex":
-        argv = [
-            selected_bin,
-            "-C",
-            str(work_dir),
+        has_sandbox_override = any(
+            arg in ("-s", "--sandbox", "--dangerously-bypass-approvals-and-sandbox")
+            or arg.startswith("--sandbox=")
+            for arg in extra
+        )
+        argv = [selected_bin, "-C", str(work_dir)]
+        if not has_sandbox_override:
+            argv.extend(["-s", "workspace-write"])
+        argv.extend([
+            "--add-dir",
+            str(resolved_vault),
             "-c",
             f"mcp_servers.{MCP_SERVER_NAME}.command={json.dumps(mcp_cmd[0])}",
             "-c",
             f"mcp_servers.{MCP_SERVER_NAME}.args={json.dumps(mcp_cmd[1:])}",
-        ]
+        ])
         for k, v in mcp_env.items():
             argv.extend(["-c", f"mcp_servers.{MCP_SERVER_NAME}.env.{k}={json.dumps(v)}"])
         argv.extend(extra)
@@ -587,7 +599,7 @@ def build_agent_launch_plan(
         if mcp_env:
             server_spec["env"] = mcp_env
         mcp_json = json.dumps({"mcpServers": {MCP_SERVER_NAME: server_spec}}, ensure_ascii=False)
-        argv = [selected_bin, "--mcp-config", mcp_json, *extra]
+        argv = [selected_bin, "--add-dir", str(resolved_vault), "--mcp-config", mcp_json, *extra]
 
     return {
         "tool": selected_tool,

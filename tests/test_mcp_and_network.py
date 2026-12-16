@@ -705,6 +705,11 @@ class TestMcpAndNetworkDiagnostics(unittest.TestCase):
                     which_fn=lambda name: f"/usr/local/bin/{name}",
                 )
                 self.assertEqual(codex_plan["tool"], "codex")
+                self.assertEqual(codex_plan["cwd"], str(vault_dir.resolve()))
+                self.assertIn("-s", codex_plan["argv"])
+                self.assertEqual(codex_plan["argv"][codex_plan["argv"].index("-s") + 1], "workspace-write")
+                self.assertIn("--add-dir", codex_plan["argv"])
+                self.assertEqual(codex_plan["argv"][codex_plan["argv"].index("--add-dir") + 1], str(vault_dir.resolve()))
                 self.assertEqual(codex_plan["mcp_command"][0], str(Path(shim["path"]).resolve()))
                 self.assertIn("--vault", codex_plan["mcp_command"])
                 self.assertIn("--profile", codex_plan["mcp_command"])
@@ -714,6 +719,18 @@ class TestMcpAndNetworkDiagnostics(unittest.TestCase):
                 self.assertIn("mcp", codex_plan["mcp_command"])
                 self.assertEqual(codex_plan["env_overrides"]["KW_VAULT"], str(vault_dir.resolve()))
 
+                # Respect explicit user sandbox override when supplied in extra_args.
+                codex_ro = build_agent_launch_plan(
+                    vault_path=vault_dir,
+                    tool="codex",
+                    extra_args=["-s", "read-only"],
+                    home_dir=root / "home",
+                    bin_dir=bin_dir,
+                    which_fn=lambda name: f"/usr/local/bin/{name}",
+                )
+                self.assertEqual(codex_ro["argv"].count("-s"), 1)
+                self.assertEqual(codex_ro["argv"][codex_ro["argv"].index("-s") + 1], "read-only")
+
                 claude_plan = build_agent_launch_plan(
                     vault_path=vault_dir,
                     tool="claude",
@@ -722,6 +739,8 @@ class TestMcpAndNetworkDiagnostics(unittest.TestCase):
                     which_fn=lambda name: f"/usr/local/bin/{name}",
                 )
                 self.assertEqual(claude_plan["tool"], "claude")
+                self.assertIn("--add-dir", claude_plan["argv"])
+                self.assertEqual(claude_plan["argv"][claude_plan["argv"].index("--add-dir") + 1], str(vault_dir.resolve()))
                 self.assertIn("--mcp-config", claude_plan["argv"])
                 cfg_json = json.loads(claude_plan["argv"][claude_plan["argv"].index("--mcp-config") + 1])
                 self.assertIn("knowledge-wiki", cfg_json["mcpServers"])
