@@ -59,8 +59,8 @@ class TestInstaller(unittest.TestCase):
             # 3) init vault -> y
             # 4) vault path -> vault_dir
             # 5) attachments path -> attach_dir
-            # 6) open in obsidian (if detected) -> n
-            answers = iter(["y", "2,3", "y", str(vault_dir), str(attach_dir), "n"])
+            # 6) confirm setup plan -> y
+            answers = iter(["y", "2,3", "y", str(vault_dir), str(attach_dir), "y"])
             logs: list[str] = []
 
             old_env = dict(os.environ)
@@ -951,6 +951,356 @@ class TestInstaller(unittest.TestCase):
             self.assertIn("回车默认", agent_prompt)
             self.assertNotIn("[1,2,3,4]", agent_prompt)
             self.assertEqual(len(res["skills"]["linked"]), 16)
+
+    def test_wizard_backtracking_prefills_answers_and_review_allows_step_jump(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            fake_home = root / "home"
+            for rel in (".agents/skills", ".codex/skills", ".claude/skills", ".pi/agent/skills"):
+                (fake_home / rel).mkdir(parents=True)
+            bin_dir = fake_home / ".local" / "bin"
+            vault_dir = root / "chosen-vault"
+            attach_dir = root / "chosen-attachments"
+
+            # Flow:
+            # 1) shim -> y
+            # 2) skills -> 2,3
+            # 3) vault confirm -> y (accidental Enter!)
+            # 4) vault path -> b (back to vault confirm)
+            # 5) vault confirm -> b (back to skills; prompt should pre-fill [2,3])
+            # 6) skills -> all
+            # 7) vault confirm -> y
+            # 8) vault path -> vault_dir
+            # 9) attachments -> attach_dir
+            # 10) review -> 2 (jump straight to edit skills; returns straight to review)
+            # 11) skills -> 2 (Codex only)
+            # 12) review -> b (back to attachments; pre-fills attach_dir)
+            # 13) attachments -> "" (keep attach_dir)
+            # 14) review -> y (apply!)
+            answers = iter([
+                "y",
+                "2,3",
+                "y",
+                "b",
+                "b",
+                "all",
+                "y",
+                str(vault_dir),
+                str(attach_dir),
+                "2",
+                "2",
+                "b",
+                "",
+                "y",
+            ])
+            prompts: list[str] = []
+
+            def fake_input(prompt_text: str) -> str:
+                prompts.append(prompt_text)
+                return next(answers)
+
+            old_env = dict(os.environ)
+            try:
+                env = self._git_env(fake_home)
+                env.pop("TRANSFOLIO_VAULT", None)
+                os.environ.clear()
+                os.environ.update(env)
+                with mock.patch("knowledge_wiki.installer._agent_cli_available", return_value=False):
+                    res = run_interactive_setup(
+                        home_dir=fake_home,
+                        cwd=root,
+                        bin_dir=bin_dir,
+                        assume_yes=False,
+                        open_obsidian=False,
+                        configure_mcp=False,
+                        input_fn=fake_input,
+                        print_fn=lambda _msg: None,
+                    )
+            finally:
+                os.environ.clear()
+                os.environ.update(old_env)
+
+            # Second time visiting skills must pre-fill the prior choice [2,3].
+            skill_prompts = [p for p in prompts if "Agent 编号" in p]
+            self.assertEqual(len(skill_prompts), 3)
+            self.assertIn("[all]:", skill_prompts[0])
+            self.assertIn("[2,3]:", skill_prompts[1])
+            self.assertIn("[all]:", skill_prompts[2])
+            # Only Codex (4 skills) was finally linked after jump-edit from review.
+            self.assertEqual(len(res["skills"]["linked"]), 4)
+            self.assertTrue((fake_home / ".codex" / "skills" / "knowledge-wiki-capture").is_symlink())
+            self.assertFalse((fake_home / ".claude" / "skills" / "knowledge-wiki-capture").exists())
+            self.assertEqual(res["vault"]["vault_path"], str(vault_dir))
+            self.assertEqual(res["vault"]["attachments_dir"], str(attach_dir))
+
+    def test_wizard_cancel_and_ctrl_c_leave_zero_side_effects(self) -> None:
+        for mode in ("quit_at_review", "ctrl_c_midway"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp).resolve()
+                fake_home = root / "home"
+                (fake_home / ".codex" / "skills").mkdir(parents=True)
+                bin_dir = fake_home / ".local" / "bin"
+                vault_dir = root / "never-created-vault"
+                attach_dir = root / "never-created-attachments"
+                logs: list[str] = []
+
+                if mode == "quit_at_review":
+                    seq = iter(["y", "all", "y", str(vault_dir), str(attach_dir), "q"])
+
+                    def fake_input(_p: str, _it=seq) -> str:
+                        return next(_it)
+                else:
+                    seq = iter(["y", "all"])
+
+                    def fake_input(_p: str, _it=seq) -> str:
+                        try:
+                            return next(_it)
+                        except StopIteration:
+                            raise KeyboardInterrupt() from None
+
+                old_env = dict(os.environ)
+                try:
+                    env = self._git_env(fake_home)
+                    env.pop("TRANSFOLIO_VAULT", None)
+                    os.environ.clear()
+                    os.environ.update(env)
+                    with mock.patch("knowledge_wiki.installer._agent_cli_available", return_value=False):
+                        res = run_interactive_setup(
+                            home_dir=fake_home,
+                            cwd=root,
+                            bin_dir=bin_dir,
+                            assume_yes=False,
+                            open_obsidian=False,
+                            configure_mcp=False,
+                            input_fn=fake_input,
+                            print_fn=logs.append,
+                        )
+                finally:
+                    os.environ.clear()
+                    os.environ.update(old_env)
+
+                self.assertTrue(res.get("cancelled"))
+                self.assertFalse((bin_dir / "folio").exists())
+                self.assertEqual(list((fake_home / ".codex" / "skills").iterdir()), [])
+                self.assertFalse(vault_dir.exists())
+                self.assertFalse(attach_dir.exists())
+                self.assertIn("已取消安装，未修改任何文件", "\n".join(logs))
+
+    def test_wizard_guards_non_empty_non_vault_dir_and_prefers_existing_vault(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            fake_home = root / "home"
+            (fake_home / ".codex" / "skills").mkdir(parents=True)
+            bin_dir = fake_home / ".local" / "bin"
+
+            # Unrelated repo containing a non-empty ./vault directory (like her/vault).
+            other_repo = root / "other-project"
+            other_vault = other_repo / "vault"
+            other_vault.mkdir(parents=True)
+            (other_vault / "my-notes.md").write_text("# Private notes\n", encoding="utf-8")
+
+            clean_vault = root / "transfolio-vault"
+            clean_attach = root / "transfolio-attachments"
+            logs: list[str] = []
+            # 1) shim -> y
+            # 2) skills -> all
+            # 3) vault confirm -> y
+            # 4) vault path -> "" (tries default other_repo/vault -> triggers non-empty warning!)
+            # 5) confirm non-empty dir -> "" (defaults to N -> loops back to vault path!)
+            # 6) vault path -> clean_vault
+            # 7) attachments -> clean_attach
+            # 8) review -> y
+            answers = iter(["y", "all", "y", "", "", str(clean_vault), str(clean_attach), "y"])
+
+            old_env = dict(os.environ)
+            try:
+                env = self._git_env(fake_home)
+                env.pop("TRANSFOLIO_VAULT", None)
+                os.environ.clear()
+                os.environ.update(env)
+                with mock.patch("knowledge_wiki.installer._agent_cli_available", return_value=False):
+                    res = run_interactive_setup(
+                        home_dir=fake_home,
+                        cwd=other_repo,
+                        bin_dir=bin_dir,
+                        assume_yes=False,
+                        open_obsidian=False,
+                        configure_mcp=False,
+                        input_fn=lambda _p: next(answers),
+                        print_fn=logs.append,
+                    )
+            finally:
+                os.environ.clear()
+                os.environ.update(old_env)
+
+            self.assertFalse((other_vault / ".knowledge-wiki").exists())
+            self.assertTrue((clean_vault / ".knowledge-wiki" / "config.json").is_file())
+            self.assertEqual(res["vault"]["vault_path"], str(clean_vault))
+            self.assertIn("已存在且非空，但不是 TransFolio Vault", "\n".join(logs))
+
+            # Now initialize ~/.transfolio/vault and verify setup auto-detects it even from other_repo
+            # AND skips the redundant attachments prompt when reusing an existing Vault.
+            home_vault = fake_home / ".transfolio" / "vault"
+            old_env = dict(os.environ)
+            try:
+                env = self._git_env(fake_home)
+                env.pop("TRANSFOLIO_VAULT", None)
+                os.environ.clear()
+                os.environ.update(env)
+                init_vault(home_vault, attachments_dir=fake_home / ".transfolio" / "attachments")
+                prompts2: list[str] = []
+                # All Enter ("") should reuse home_vault and skip attachments prompt cleanly!
+                with mock.patch("knowledge_wiki.installer._agent_cli_available", return_value=False):
+                    res2 = run_interactive_setup(
+                        home_dir=fake_home,
+                        cwd=other_repo,
+                        bin_dir=bin_dir,
+                        assume_yes=False,
+                        open_obsidian=False,
+                        configure_mcp=False,
+                        input_fn=lambda p: (prompts2.append(p), "")[1],
+                        print_fn=lambda _msg: None,
+                    )
+            finally:
+                os.environ.clear()
+                os.environ.update(old_env)
+
+            self.assertEqual(res2["vault"]["vault_path"], str(home_vault))
+            self.assertTrue(res2["vault"]["already_initialized"])
+            self.assertFalse(any("外置附件目录" in p for p in prompts2))
+
+    def test_setup_wizard_key_decoder_and_cjk_clipping(self) -> None:
+        from knowledge_wiki.setup_wizard import (
+            clip_to_width,
+            decode_key_bytes,
+            sanitize_pasted_input,
+            visible_width,
+        )
+
+        def _feed(seq: list[bytes]) -> str:
+            it = iter(seq)
+            return decode_key_bytes(lambda _timeout: next(it, b""))
+
+        self.assertEqual(_feed([b"\x1b", b"[", b"A"]), "UP")
+        self.assertEqual(_feed([b"\x1b", b"[", b"B"]), "DOWN")
+        self.assertEqual(_feed([b"\x1b", b"[", b"C"]), "RIGHT")
+        self.assertEqual(_feed([b"\x1b", b"[", b"D"]), "LEFT")
+        self.assertEqual(_feed([b"\x1b", b"[", b"Z"]), "SHIFT_TAB")
+        self.assertEqual(_feed([b"\x1b"]), "ESC")
+        self.assertEqual(_feed([b"\x03"]), "CTRL_C")
+        self.assertEqual(_feed([b"\r"]), "ENTER")
+        self.assertEqual(_feed([b" "]), "SPACE")
+        self.assertEqual(_feed([b"B"]), "b")
+        # Extended CSI sequence (e.g. bracketed paste start) drains cleanly.
+        self.assertEqual(_feed([b"\x1b", b"[", b"2", b"0", b"0", b"~"]), "OTHER")
+
+        # CJK clipping keeps exact terminal width budget and preserves ANSI reset.
+        colored = "\033[36m中文标题测试VeryLongPath/with/segments\033[0m"
+        clipped = clip_to_width(colored, 16)
+        self.assertLessEqual(visible_width(clipped), 16)
+        self.assertTrue(clipped.endswith("\033[0m"))
+        self.assertEqual(sanitize_pasted_input("\x1b[200~/tmp/vault\x1b[201~"), "/tmp/vault")
+
+    def test_tty_pty_arrow_backtrack_and_esc_cancel(self) -> None:
+        try:
+            import pty
+            import select as sel
+        except ImportError:
+            self.skipTest("pty not available on this platform")
+
+        def _run_in_pty(home: Path, cwd: Path, script: list[tuple[str, bytes]]) -> tuple[int, str]:
+            env = self._git_env(home)
+            env["PYTHONPATH"] = str(PKG_ROOT / "src")
+            env["TERM"] = "xterm-256color"
+            env["PATH"] = os.defpath
+            env.pop("TRANSFOLIO_VAULT", None)
+            env.pop("TRANSFOLIO_PLAIN_SETUP", None)
+            master_fd, slave_fd = pty.openpty()
+            proc = subprocess.Popen(
+                [sys.executable, "-m", "knowledge_wiki", "setup", "--bin-dir", str(home / ".local" / "bin")],
+                cwd=str(cwd),
+                env=env,
+                stdin=slave_fd,
+                stdout=slave_fd,
+                stderr=slave_fd,
+                close_fds=True,
+            )
+            os.close(slave_fd)
+            buf = ""
+            search_from = 0
+            step_idx = 0
+            deadline = 20.0
+            import time
+
+            start = time.monotonic()
+            try:
+                while time.monotonic() - start < deadline:
+                    ready, _, _ = sel.select([master_fd], [], [], 0.08)
+                    if ready:
+                        try:
+                            chunk = os.read(master_fd, 4096)
+                        except OSError:
+                            break
+                        if not chunk:
+                            break
+                        buf += chunk.decode("utf-8", errors="replace")
+                    if step_idx < len(script):
+                        marker, payload = script[step_idx]
+                        found = buf.find(marker, search_from)
+                        if found != -1:
+                            search_from = found + len(marker)
+                            time.sleep(0.08)
+                            os.write(master_fd, payload)
+                            step_idx += 1
+                    if proc.poll() is not None and not ready:
+                        break
+                proc.wait(timeout=5)
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait(timeout=5)
+                os.close(master_fd)
+            return proc.returncode, buf
+
+        # 1. Press Esc inside real TTY menu (after footer confirms cbreak mode is active)
+        #    -> exit 130, zero traceback, zero files written.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            home = root / "home"
+            (home / ".codex" / "skills").mkdir(parents=True)
+            rc, out = _run_in_pty(home, root, [("Esc 取消", b"\x1b")])
+            self.assertEqual(rc, 130, out)
+            self.assertNotIn("Traceback", out)
+            self.assertIn("已取消安装，未修改任何文件", out)
+            self.assertFalse((home / ".local" / "bin" / "folio").exists())
+            self.assertFalse((root / "vault").exists())
+
+        # 2. Full TTY flow with real LEFT-arrow backtracking, review box, and Enter apply.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            home = root / "home"
+            (home / ".codex" / "skills").mkdir(parents=True)
+            rc, out = _run_in_pty(
+                home,
+                root,
+                [
+                    ("Esc 取消", b"\r"),  # Step 2 shim menu ready
+                    ("Esc 取消", b"\r"),  # Step 3 skills multiselect ready
+                    ("Esc 取消", b"\x1b[D"),  # Step 4 vault confirm ready -> LEFT arrow back!
+                    ("Esc 取消", b"\r"),  # Step 3 skills multiselect ready again
+                    ("Esc 取消", b"\r"),  # Step 4 vault confirm ready again
+                    ("Vault 目录路径", b"\r"),
+                    ("外置附件目录", b"\r"),
+                    ("Esc 取消", b"\r"),  # Review summary menu ready -> confirm & apply!
+                ],
+            )
+            self.assertEqual(rc, 0, out)
+            self.assertIn("返回上一步", out)
+            self.assertIn("确认安装配置", out)
+            self.assertIn("安装完成", out)
+            self.assertTrue((home / ".local" / "bin" / "folio").is_file())
+            self.assertTrue((home / ".codex" / "skills" / "knowledge-wiki-capture").is_symlink())
+            self.assertTrue((root / "vault" / ".knowledge-wiki" / "config.json").is_file())
 
 
 if __name__ == "__main__":

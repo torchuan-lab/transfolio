@@ -25,6 +25,11 @@ from .errors import ErrorCode, WikiError
 from .hardware import probe_hardware, recommend_tier
 from .model_client import inspect_omlx_install, read_omlx_settings_hint
 from .privacy import is_loopback_url
+from .setup_wizard import (
+    collect_setup_plan,
+    detect_existing_vault,
+    parse_agent_selection,
+)
 from .vault import (
     check_git_author,
     init_vault,
@@ -1260,20 +1265,7 @@ def _confirm(
 
 
 def _parse_agent_selection(raw: str, count: int) -> list[int]:
-    cleaned = raw.strip().lower()
-    if cleaned in ("none", "skip", "0", "-"):
-        return []
-    if cleaned in ("all", "*"):
-        return list(range(count))
-    chosen: list[int] = []
-    for part in cleaned.replace(" ", ",").split(","):
-        if not part:
-            continue
-        if part.isdigit():
-            idx = int(part) - 1
-            if 0 <= idx < count and idx not in chosen:
-                chosen.append(idx)
-    return chosen
+    return parse_agent_selection(raw, count)
 
 
 def run_interactive_setup(
@@ -1295,8 +1287,24 @@ def run_interactive_setup(
     work_dir = (cwd or Path.cwd()).expanduser().resolve()
     target_bin = (bin_dir or (home / ".local" / "bin")).expanduser().resolve()
 
-    print_fn(_style("\n=== TransFolio 交互式安装向导 ===", "1;36"))
-    candidate_vault = (vault_path or default_vault_path(work_dir)).expanduser().resolve()
+    if assume_yes:
+        print_fn(_style("\n=== TransFolio 交互式安装向导 ===", "1;36"))
+    else:
+        print_fn(_style("\n╭──────────────────────────────────────────────────────╮", "1;36"))
+        print_fn(_style("│  TransFolio 交互式安装向导                           │", "1;36"))
+        print_fn(_style("│  提示：← / b 返回上一步 · Esc / q / Ctrl+C 随时取消  │", "36"))
+        print_fn(_style("│       （最终确认前不会修改任何文件）                 │", "36"))
+        print_fn(_style("╰──────────────────────────────────────────────────────╯", "1;36"))
+
+    detected_vault: Path | None = None
+    detected_source: str | None = None
+    if vault_path is None:
+        detected_vault, detected_source = detect_existing_vault(
+            home_dir=home,
+            work_dir=work_dir,
+            mcp_entries=[_codex_mcp_entry(home), _claude_mcp_entry(home)],
+        )
+    candidate_vault = (vault_path or detected_vault or default_vault_path(work_dir)).expanduser().resolve()
     doctor_vault = candidate_vault if (candidate_vault / ".knowledge-wiki" / "config.json").is_file() else None
     doctor = run_doctor(home_dir=home, bin_dir=target_bin, vault_path=doctor_vault)
 
@@ -1334,8 +1342,6 @@ def run_interactive_setup(
             repair_hints={"doctor": doctor},
         )
 
-    # Step 2: Install the folio command
-    print_fn(_style("\n[2/4] 安装全局 `folio` 命令", "1;33"))
     source = (package_root() / "src").resolve()
     folio_path = target_bin / CLI_NAME
     shim_result: dict[str, Any] = {
@@ -1353,12 +1359,48 @@ def run_interactive_setup(
             console_launcher = folio_path
         elif _is_folio_console_script(Path(sys.argv[0])):
             console_launcher = Path(sys.argv[0]).resolve()
+
+    available_mcp = [c for c in doctor["mcp_clients"] if c["cli_available"]]
+
+    # Phase 1: Collect & confirm all setup decisions before touching the filesystem.
+    plan = collect_setup_plan(
+        doctor=doctor,
+        work_dir=work_dir,
+        target_bin=target_bin,
+        console_launcher=console_launcher,
+        available_mcp=available_mcp,
+        default_vault=candidate_vault,
+        detected_vault_source=detected_source,
+        explicit_vault_path=vault_path,
+        explicit_attachments_dir=attachments_dir,
+        default_attachments_fn=default_attachments_path,
+        configure_mcp=configure_mcp,
+        assume_yes=assume_yes,
+        input_fn=input_fn,
+        print_fn=print_fn,
+    )
+    if plan is None:
+        return {
+            "cancelled": True,
+            "doctor": doctor,
+            "shim": shim_result,
+            "skills": {"linked": [], "skipped": []},
+            "mcp": {"registered": [], "skipped": [], "errors": []},
+            "vault": None,
+        }
+
+    # Phase 2: Apply confirmed configuration.
+    if not assume_yes:
+        print_fn(_style("\n正在应用配置…", "1;36"))
+
     if console_launcher is not None:
         shim_result["installed"] = True
         shim_result["path"] = str(console_launcher)
         shim_result["preserved_shims"] = [str(console_launcher)]
-        print_fn(f"  {_style('✓', '32')} 使用已安装命令: {console_launcher}")
-    elif _confirm(f"是否将 `folio` 命令安装到 {target_bin}？（零依赖可编辑启动器）", default=True, input_fn=input_fn, assume_yes=assume_yes):
+        if assume_yes:
+            print_fn(_style("\n[2/4] 安装全局 `folio` 命令", "1;33"))
+            print_fn(f"  {_style('✓', '32')} 使用已安装命令: {console_launcher}")
+    elif plan.install_shim:
         shim_result = install_cli_shims(bin_dir=target_bin)
         for installed_path in shim_result["installed_shims"]:
             print_fn(f"  {_style('✓', '32')} 已安装: {installed_path}")
@@ -1392,38 +1434,10 @@ def run_interactive_setup(
         if (source / "knowledge_wiki").is_dir():
             cli_cmd = f"PYTHONPATH={shlex.quote(str(source))} {cli_cmd}"
 
-    # Step 3: Install Agent Skills & Local MCP Server
-    print_fn(_style("\n[3/4] 接入 Coding Agent（Skills + 本地 MCP 采集服务）", "1;33"))
     agent_dirs = doctor["agent_skill_dirs"]
-    default_indices = [
-        str(i + 1)
-        for i, item in enumerate(agent_dirs)
-        if item["exists"] or item.get("auto_create")
-    ]
-    for i, item in enumerate(agent_dirs, start=1):
-        if item["exists"]:
-            status = _style("已存在", "32")
-        elif item.get("auto_create"):
-            status = _style("检测到 Agent，将自动创建目录", "36")
-        else:
-            status = _style("不存在", "90")
-        print_fn(f"  {i}. {item['label']}  [{status}]")
-    if agent_dirs and len(default_indices) == len(agent_dirs):
-        default_sel = "all"
-    elif default_indices:
-        default_sel = ",".join(default_indices)
-    else:
-        default_sel = "none"
-    raw_sel = _prompt(
-        "选择要接入的 Agent 编号（逗号分隔 / all / none，回车默认）",
-        default=default_sel,
-        input_fn=input_fn,
-        assume_yes=assume_yes,
-    )
-    selected_indices = _parse_agent_selection(raw_sel, len(agent_dirs))
     skill_result: dict[str, Any] = {"linked": [], "skipped": []}
-    if selected_indices:
-        chosen_paths = [Path(agent_dirs[i]["path"]) for i in selected_indices]
+    if plan.selected_agent_indices:
+        chosen_paths = [Path(agent_dirs[i]["path"]) for i in plan.selected_agent_indices]
         skill_result = install_skills_to_dirs(chosen_paths)
         if skill_result["linked"]:
             print_fn(f"  {_style('✓', '32')} 已软链 {len(skill_result['linked'])} 个 Skill 入口（capture / briefing / digest / llm-wiki）")
@@ -1436,62 +1450,30 @@ def run_interactive_setup(
     else:
         print_fn("  - 已跳过全局 Skill 软链接")
 
-    available_mcp = [c for c in doctor["mcp_clients"] if c["cli_available"]]
-    mcp_result: dict[str, Any] = {"registered": [], "skipped": [], "errors": []}
-    want_mcp = False
-    if available_mcp:
-        names_str = ", ".join(c["label"] for c in available_mcp)
-        want_mcp = (
-            configure_mcp
-            if configure_mcp is not None
-            else _confirm(
-                f"是否为 {names_str} 注册本地 MCP 服务 `{MCP_SERVER_NAME}`？（推荐：让 Agent 在默认沙盒内也能直接联网采集论文/播客）",
-                default=True,
-                input_fn=input_fn,
-                assume_yes=assume_yes,
-            )
-        )
-        if not want_mcp:
-            print_fn(f"  - 已跳过 MCP 服务注册（Codex 配置可用 `{cli_cmd} mcp --print-config codex` 生成）")
+    if available_mcp and not plan.want_mcp:
+        print_fn(f"  - 已跳过 MCP 服务注册（Codex 配置可用 `{cli_cmd} mcp --print-config codex` 生成）")
     print_fn(f"  {_style('i', '36')} 其他客户端（Cursor / Windsurf / Claude Desktop）可运行：{cli_cmd} mcp --print-config <cursor|windsurf|claude-desktop>")
 
-    # Step 4: Initialize Vault
-    print_fn(_style("\n[4/4] 初始化个人研究 Vault", "1;33"))
-    default_vault = str(vault_path or default_vault_path(work_dir))
     vault_result: dict[str, Any] | None = None
-    chosen_vault: Path | None = None
-    should_init = vault_path is not None or _confirm(
-        "是否现在初始化（或检查）一个专用 TransFolio Vault？",
-        default=True,
-        input_fn=input_fn,
-        assume_yes=assume_yes,
-    )
-    if should_init:
-        chosen_vault_str = _prompt("Vault 目录路径（不存在时自动新建）", default=default_vault, input_fn=input_fn, assume_yes=assume_yes)
-        chosen_vault = Path(chosen_vault_str).expanduser().resolve()
-        default_attach = str(attachments_dir or default_attachments_path(chosen_vault))
-        chosen_attach_str = _prompt("外置附件目录（存放原始 PDF/音频）", default=default_attach, input_fn=input_fn, assume_yes=assume_yes)
-        chosen_attach = Path(chosen_attach_str).expanduser().resolve()
-
+    chosen_vault: Path | None = plan.vault_path if plan.init_vault else None
+    if chosen_vault is not None:
         if (chosen_vault / ".knowledge-wiki" / "config.json").is_file():
             print_fn(f"  {_style('✓', '32')} 检测到已有 Vault，保留不覆盖: {chosen_vault}")
             vault_result = {"vault_path": str(chosen_vault), "already_initialized": True}
         else:
-            # Ensure Git author is configured (locally in the new vault if missing globally).
             if not doctor["git_author_configured"]:
-                print_fn("  未检测到全局 Git 作者信息，请为本 Vault 设置提交作者：")
-                author_name = _prompt("Git 用户名", default="Researcher", input_fn=input_fn, assume_yes=assume_yes)
-                author_email = _prompt("Git 邮箱", default="researcher@local.invalid", input_fn=input_fn, assume_yes=assume_yes)
+                author_name = plan.git_author_name or "Researcher"
+                author_email = plan.git_author_email or "researcher@local.invalid"
                 chosen_vault.mkdir(parents=True, exist_ok=True)
                 if not (chosen_vault / ".git").exists():
                     run_git(chosen_vault, ["init", "-b", "main"])
                 run_git(chosen_vault, ["config", "user.name", author_name])
                 run_git(chosen_vault, ["config", "user.email", author_email])
             else:
-                # Double-check author works cleanly
                 if (chosen_vault / ".git").exists():
                     check_git_author(chosen_vault)
 
+            chosen_attach = plan.attachments_path or default_attachments_path(chosen_vault)
             vault_result = init_vault(chosen_vault, attachments_dir=chosen_attach, preferred_language=preferred_language)
             print_fn(f"  {_style('✓', '32')} Vault 初始化完成: {vault_result['vault_path']}")
             print_fn(f"    附件目录: {vault_result['attachments_dir']}")
@@ -1525,7 +1507,8 @@ def run_interactive_setup(
             vault_result["opened_obsidian"] = opened_obsidian
             vault_result["registered_in_obsidian"] = registered_in_obsidian
 
-    if available_mcp and want_mcp:
+    mcp_result: dict[str, Any] = {"registered": [], "skipped": [], "errors": []}
+    if available_mcp and plan.want_mcp:
         mcp_result = register_mcp_servers(
             [c["id"] for c in available_mcp],
             home_dir=home,
@@ -1548,7 +1531,7 @@ def run_interactive_setup(
         print_fn(f'  export PATH="{target_bin}:$PATH"')
         print_fn(f'  # 永久生效：echo \'export PATH="{target_bin}:$PATH"\' >> ~/.zshrc  # 或 ~/.bashrc\n')
 
-    vault_display = vault_result["vault_path"] if vault_result else str(default_vault_path(work_dir))
+    vault_display = vault_result["vault_path"] if vault_result else str(candidate_vault)
     print_fn("可在终端设置默认 Vault（可选，同样兼容 KW_VAULT）：")
     print_fn(f'  export TRANSFOLIO_VAULT="{vault_display}"')
 

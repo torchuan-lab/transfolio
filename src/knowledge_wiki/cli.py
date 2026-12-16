@@ -1171,17 +1171,22 @@ def main(argv: list[str] | None = None) -> int:
                 return 0
             target_vault = Path(args.target_vault) if args.target_vault else None
             attachments = Path(args.attachments) if args.attachments else None
-            data = run_interactive_setup(
-                bin_dir=bin_dir,
-                vault_path=target_vault,
-                attachments_dir=attachments,
-                preferred_language=args.preferred_language,
-                assume_yes=args.yes,
-                print_fn=(lambda _msg: None) if args.json_output else print,
-            )
+            try:
+                data = run_interactive_setup(
+                    bin_dir=bin_dir,
+                    vault_path=target_vault,
+                    attachments_dir=attachments,
+                    preferred_language=args.preferred_language,
+                    assume_yes=args.yes,
+                    print_fn=(lambda _msg: None) if args.json_output else print,
+                )
+            except KeyboardInterrupt:
+                if not args.json_output:
+                    print("\n已取消安装，未修改任何文件。", file=sys.stderr)
+                return 130
             if args.json_output:
                 _emit(ok_response(cmd, data))
-            return 0
+            return 130 if data.get("cancelled") else 0
 
         if cmd == "asr":
             action = args.asr_action
