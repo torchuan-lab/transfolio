@@ -1354,10 +1354,11 @@ def run_interactive_setup(
         "skipped_shims": [],
     }
     console_launcher: Path | None = None
-    if not (source / "knowledge_wiki").is_dir():
+    invoked_console = _is_folio_console_script(Path(sys.argv[0]))
+    if not (source / "knowledge_wiki").is_dir() or invoked_console:
         if _is_folio_console_script(folio_path):
             console_launcher = folio_path
-        elif _is_folio_console_script(Path(sys.argv[0])):
+        elif invoked_console:
             console_launcher = Path(sys.argv[0]).resolve()
 
     available_mcp = [c for c in doctor["mcp_clients"] if c["cli_available"]]
