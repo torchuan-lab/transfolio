@@ -76,35 +76,36 @@ TransFolio 用标准 Markdown + Git 保存本地 Vault，整理稿和正式知�
 
 打开 **Claude Code**、**Codex**、**OpenCode** 或 **Pi**，直接复制粘贴下面这段话即可：
 
-> 请帮我在这台电脑上安装并配置 TransFolio（`https://github.com/torchuan-lab/transfolio.git`）：
-> 1. 将仓库下载到本地合适目录并运行 `./install.sh`（自动安装 `folio` 命令、接入 Agent Skills、注册本地 MCP 服务并初始化我的个人 Vault；如缺少本地前置配置请自动帮我处理，不要让我手动敲 Git 命令）。
+> 请帮我在这台电脑上安装并配置 TransFolio：
+> 1. 优先用 `uv tool install transfolio`（或 `pipx install transfolio`；若均未安装则克隆 `https://github.com/torchuan-lab/transfolio.git` 并运行 `./install.sh`）从 PyPI 安装，然后执行 `folio setup --yes`（自动配置 `folio` 命令、内置 4 个 Agent Skills、本地 MCP 服务并初始化我的个人 Vault；如缺少本地前置配置请自动处理）。
 > 2. 运行 `folio doctor --human` 确认环境正常。
 > 3. 告诉我可以在 Obsidian（或其他 Markdown 工具）中直接打开的 Vault 文件夹路径，并询问我是否先创建一个 30 秒离线演示库体验一下。
 
 <details>
-<summary><strong>进阶：手动终端安装（可选，适合开发者）</strong></summary>
+<summary><strong>进阶：手动终端安装（PyPI 正式安装 / 零安装体验 / 源码安装）</strong></summary>
 
-不依赖 Homebrew、Poppler、Node 或外部网页抓取工具；核心引擎仅使用 Python 标准库，解析 PDF / 网页 / YouTube 所需的 3 个 Python 库（`pypdf`、`trafilatura`、`yt-dlp`）会由 `./install.sh` 自动安装进项目内隔离的 `.venv/`。
+不依赖 Homebrew、Poppler、Node 或外部网页抓取工具。PyPI 发行包已内置核心引擎、抓取依赖（`pypdf`、`trafilatura`、`yt-dlp`）及全部 4 个 Agent Skills（`capture`、`briefing`、`digest`、`llm-wiki`），**无需 `git clone`**。
 
 ```bash
-# 直接从 PyPI 零安装体验（uvx）
+# 正式安装（推荐：免 git clone，一次装齐 CLI + 全部 4 个 Skills + MCP + Vault）
+uv tool install transfolio   # 或：pipx install transfolio
+folio setup                  # 交互式向导（或 folio setup --yes 一键默认配置）
+
+# 30 秒零安装体验（uvx）
 uvx --from transfolio folio demo --human
 uvx --from transfolio folio discover "JEPA" --sort hybrid --limit 10 --human
 
-# 或通过 pipx 全局安装 CLI
-pipx install transfolio
-
-# 完整仓库安装（CLI + 自动为检测到的 Codex/Claude/Pi 建 Skill 软链 + MCP + Vault 初始化）
+# 可选：源码仓库安装（适合开发者 / 贡献者）
 git clone https://github.com/torchuan-lab/transfolio.git && cd transfolio
-./install.sh          # 交互式安装向导（或 ./install.sh --yes 一键按默认配置安装）
+./install.sh          # 创建隔离 .venv 并运行 folio setup
 ```
 
 常用维护命令：
 - `folio --version`（或 `folio -V`）：查看已安装的 TransFolio 版本号。
 - `folio doctor --human`：只读离线体检（检查 Python、Obsidian、当前 Vault 的 ASR 配置、Skills 与 MCP 状态）。
-- `folio update --human`（或 `folio update --check --human`）：检查或更新 Git 检出目录或从 PyPI 安装的发行包，保留 Vault 和 `.venv-asr`。
+- `folio update --human`（或 `folio update --check --human`）：检查或更新 PyPI（`uv tool` / `pipx`）发行包或 Git 检出目录，保留 Vault 和 `.venv-asr`。
 - `folio agent`：一键启动 Codex 或 Claude Code，自动挂载本地 MCP 与当前 Vault。
-- `./install.sh --uninstall`（或 `folio setup --uninstall`）：移除本工具管理的启动器、Skill 软链接与 MCP 注册，保留 Vault 和笔记。
+- `folio setup --uninstall`（随后按需运行 `uv tool uninstall transfolio` / `pipx uninstall transfolio`，源码安装用 `./install.sh --uninstall`）：移除本工具管理的 Skill 软链接与 MCP 注册，保留 Vault 和笔记。
 
 更新旧版源码后，如果还找不到 `folio`，请重新运行 `./install.sh`。`folio` 就绪后，源码安装和更新会移除当前检出目录所管理的旧版 `wiki` 和 `transfolio` 启动器。可运行 `folio mcp --print-config <client>` 生成最新 MCP 配置。
 

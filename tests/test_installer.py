@@ -728,6 +728,55 @@ class TestInstaller(unittest.TestCase):
                 os.environ.clear()
                 os.environ.update(old_env)
 
+    def test_bundled_wheel_skills_install_refresh_and_uninstall(self) -> None:
+        from knowledge_wiki.installer import (
+            bundled_skills_root,
+            refresh_managed_skills,
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            fake_home = root / "home"
+            claude_skills = fake_home / ".claude" / "skills"
+            claude_skills.mkdir(parents=True)
+
+            # Simulate packaged wheel layout: site-packages/knowledge_wiki/_skills/<subdir>
+            fake_pkg = root / "site-packages" / "knowledge_wiki"
+            bundled = fake_pkg / "_skills"
+            for subdir in ("capture", "briefing", "digest", "llm-wiki"):
+                (bundled / subdir).mkdir(parents=True)
+                (bundled / subdir / "SKILL.md").write_text(f"# {subdir}\n", encoding="utf-8")
+
+            # Also create a dangling symlink simulating a Python minor-version upgrade + a foreign user symlink
+            old_packaged = root / "old-python" / "site-packages" / "knowledge_wiki" / "_skills" / "capture"
+            (claude_skills / "knowledge-wiki-capture").symlink_to(old_packaged)
+            foreign_target = root / "user-custom-skill"
+            foreign_target.mkdir()
+            (claude_skills / "knowledge-wiki-digest").symlink_to(foreign_target)
+
+            with (
+                mock.patch("knowledge_wiki.installer.package_root", return_value=root / "no-checkout"),
+                mock.patch("knowledge_wiki.installer.__file__", str(fake_pkg / "installer.py")),
+            ):
+                self.assertEqual(bundled_skills_root(), bundled)
+                res = install_skills_to_dirs([claude_skills])
+                # 3 managed skills linked (including replacing dangling packaged capture symlink); foreign digest preserved
+                self.assertEqual(len(res["linked"]), 3)
+                self.assertEqual(len(res["skipped"]), 1)
+                self.assertEqual((claude_skills / "knowledge-wiki-capture").resolve(), bundled / "capture")
+                self.assertEqual((claude_skills / "knowledge-wiki-briefing").resolve(), bundled / "briefing")
+                self.assertEqual((claude_skills / "knowledge-wiki-digest").resolve(), foreign_target)
+
+                # Refresh updates managed dirs cleanly
+                refreshed = refresh_managed_skills(home_dir=fake_home)
+                self.assertEqual(refreshed["refreshed_dirs"], [str(claude_skills)])
+
+                # Uninstall removes the 3 managed packaged symlinks and preserves foreign symlink
+                uninst = uninstall_knowledge_wiki(home_dir=fake_home, bin_dir=fake_home / ".local" / "bin")
+                self.assertEqual(len(uninst["removed_skills"]), 3)
+                self.assertEqual(uninst["preserved_skills"], [str(claude_skills / "knowledge-wiki-digest")])
+                self.assertTrue((claude_skills / "knowledge-wiki-digest").is_symlink())
+
 
 if __name__ == "__main__":
     unittest.main()

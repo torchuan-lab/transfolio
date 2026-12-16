@@ -78,35 +78,36 @@ Works on **macOS, Linux, and Windows (WSL)** with **Python 3.11+**. You do **not
 
 Open **Claude Code**, **Codex**, **OpenCode**, or **Pi**, and paste this prompt directly:
 
-> Please help me install and set up TransFolio (`https://github.com/torchuan-lab/transfolio.git`) on this computer:
-> 1. Download the repository to a clean local folder and run `./install.sh` (automatically installing the `folio` command, Agent Skills, local MCP server, and initializing a personal TransFolio Vault — handle any local prerequisites automatically without asking me to run Git commands).
+> Please help me install and set up TransFolio on this computer:
+> 1. Install `transfolio` from PyPI using `uv tool install transfolio` (or `pipx install transfolio`; fall back to cloning `https://github.com/torchuan-lab/transfolio.git` and running `./install.sh` if neither tool is installed), then run `folio setup --yes` so the `folio` CLI, all 4 bundled Agent Skills, local MCP server, and a personal TransFolio Vault are configured automatically.
 > 2. Run `folio doctor --human` to confirm everything is healthy.
 > 3. Tell me the exact Vault folder path I can open in Obsidian (or my Markdown editor), and ask if I'd like to create a 30-second sample demo Vault first.
 
 <details>
-<summary><strong>Manual Terminal Installation (Optional — for developers / advanced users)</strong></summary>
+<summary><strong>Manual Terminal Installation (Official PyPI Install, Zero-Install Demo &amp; Source Checkout)</strong></summary>
 
-No Homebrew, Poppler, Node, or external web-scraping binaries are required. The core engine uses only the Python standard library; optional capture libraries (`pypdf`, `trafilatura`, `yt-dlp`) are automatically installed into a project-local `.venv/` by `./install.sh`.
+No Homebrew, Poppler, Node, or external web-scraping binaries are required. The PyPI wheel bundles the core engine, capture dependencies (`pypdf`, `trafilatura`, `yt-dlp`), and all 4 Agent Skills (`capture`, `briefing`, `digest`, `llm-wiki`) — no `git clone` required.
 
 ```bash
-# Try instantly from PyPI with zero local setup (uvx)
+# Official installation (recommended — zero git clone, includes CLI + all 4 Skills + MCP + Vault)
+uv tool install transfolio   # or: pipx install transfolio
+folio setup                  # interactive setup (or: folio setup --yes)
+
+# 30-second zero-install trial via uvx
 uvx --from transfolio folio demo --human
 uvx --from transfolio folio discover "JEPA" --sort hybrid --limit 10 --human
 
-# Or install the CLI globally via pipx
-pipx install transfolio
-
-# Full checkout setup (CLI + auto-linked Agent Skills + MCP + Vault init)
+# Optional: source checkout install (for contributors / developers)
 git clone https://github.com/torchuan-lab/transfolio.git && cd transfolio
-./install.sh          # Interactive setup (or ./install.sh --yes; auto-creates missing skills/ dirs for detected Codex/Claude/Pi CLIs)
+./install.sh          # creates isolated .venv + runs folio setup
 ```
 
 Useful maintenance commands:
 - `folio --version` (or `folio -V`) — print installed TransFolio version.
 - `folio doctor --human` — offline, read-only health check (Python, Obsidian, active Vault ASR config, Skills, MCP clients).
-- `folio update --human` (or `folio update --check --human`) — check for or apply updates to a Git checkout or a package installed from PyPI while preserving Vaults and `.venv-asr`.
+- `folio update --human` (or `folio update --check --human`) — check for or apply updates to a PyPI (`uv tool` / `pipx`) install or Git checkout while preserving Vaults and `.venv-asr`.
 - `folio agent` — one-click launch of Codex or Claude Code with local MCP and your Vault pre-mounted.
-- `./install.sh --uninstall` (or `folio setup --uninstall`) — removes managed launchers, skill symlinks, and MCP registration while preserving Vaults and notes.
+- `folio setup --uninstall` (then `uv tool uninstall transfolio` or `pipx uninstall transfolio`; or `./install.sh --uninstall` for source installs) — removes managed skill symlinks and MCP registration while preserving Vaults and notes.
 
 After updating an older source checkout, rerun `./install.sh` if `folio` is missing. Once `folio` is ready, source setup and updates remove the legacy `wiki` and `transfolio` launchers managed by that checkout. Generate an updated MCP configuration with `folio mcp --print-config <client>`.
 

@@ -46,6 +46,8 @@ jobs:
           test ! -e /tmp/transfolio-wheel-smoke/bin/wiki
           test ! -e /tmp/transfolio-wheel-smoke/bin/transfolio
           /tmp/transfolio-wheel-smoke/bin/folio --help >/dev/null
+          /tmp/transfolio-wheel-smoke/bin/folio --version
+          /tmp/transfolio-wheel-smoke/bin/python -c 'from knowledge_wiki.installer import bundled_skills_root, SKILL_MAP; r = bundled_skills_root(); assert all((r / sub / "SKILL.md").is_file() for _, sub in SKILL_MAP), r'
           /tmp/transfolio-wheel-smoke/bin/folio demo /tmp/transfolio-smoke-vault
           /tmp/transfolio-wheel-smoke/bin/folio --vault /tmp/transfolio-smoke-vault topics
           /tmp/transfolio-wheel-smoke/bin/folio mcp --print-config claude-desktop --uvx

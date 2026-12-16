@@ -71,6 +71,29 @@ def package_root() -> Path:
     return Path(__file__).resolve().parents[2]
 
 
+def bundled_skills_root() -> Path:
+    """Return the skills directory from a source checkout or bundled wheel package."""
+    checkout = (package_root() / "skills").resolve()
+    if (checkout / "capture" / "SKILL.md").is_file():
+        return checkout
+    packaged = (Path(__file__).resolve().parent / "_skills").resolve()
+    if (packaged / "capture" / "SKILL.md").is_file():
+        return packaged
+    return checkout
+
+
+def _is_packaged_skill_link(link: Path) -> bool:
+    """Return True if a symlink points to any packaged knowledge_wiki/_skills/<name> target."""
+    if not link.is_symlink():
+        return False
+    try:
+        raw = Path(os.readlink(link))
+    except OSError:
+        return False
+    parts = raw.parts
+    return len(parts) >= 3 and parts[-3:-1] == ("knowledge_wiki", "_skills")
+
+
 def _use_color() -> bool:
     return sys.stdout.isatty() and os.environ.get("NO_COLOR") is None
 
@@ -973,7 +996,7 @@ def install_skills_to_dirs(
     skills_src_root: Path | None = None,
 ) -> dict[str, Any]:
     """Symlink prefixed Knowledge Wiki skills into chosen Agent skill directories without clobbering."""
-    src_root = (skills_src_root or (package_root() / "skills")).resolve()
+    src_root = (skills_src_root or bundled_skills_root()).resolve()
     roots = [root.expanduser().resolve() for root in skill_roots]
     for root in roots:
         root.mkdir(parents=True, exist_ok=True)
@@ -987,6 +1010,15 @@ def _skill_link_target(path: Path) -> Path | None:
         except (OSError, RuntimeError):
             pass
     return None
+
+
+def _is_managed_skill_symlink(dest: Path, src_root: Path) -> bool:
+    if not dest.is_symlink():
+        return False
+    existing_target = _skill_link_target(dest)
+    if existing_target is not None and (existing_target == src_root or existing_target.is_relative_to(src_root)):
+        return True
+    return _is_packaged_skill_link(dest)
 
 
 def _link_skills(skill_roots: list[Path], src_root: Path) -> dict[str, Any]:
@@ -1007,8 +1039,8 @@ def _link_skills(skill_roots: list[Path], src_root: Path) -> dict[str, Any]:
                 if existing_target == target_location:
                     linked.append(str(dest))
                     continue
-                # Only update symlinks pointing inside our own skills root.
-                if existing_target is not None and existing_target.is_relative_to(src_root):
+                # Only update symlinks pointing inside our own skills root or an older packaged wheel.
+                if _is_managed_skill_symlink(dest, src_root):
                     with tempfile.TemporaryDirectory(prefix=".transfolio-skill-", dir=root) as tmp:
                         replacement = Path(tmp) / link_name
                         replacement.symlink_to(target)
@@ -1054,7 +1086,7 @@ def refresh_managed_skills(
 ) -> dict[str, Any]:
     """Refresh Agent skill directories that already contain at least one managed skill symlink."""
     home = (home_dir or Path.home()).expanduser().resolve()
-    source = (skills_src_root or (package_root() / "skills")).expanduser()
+    source = (skills_src_root or bundled_skills_root()).expanduser()
     if source.is_symlink() or not source.is_dir():
         return {"refreshed_dirs": [], "linked": [], "skipped": []}
     src_root = source.resolve()
@@ -1065,8 +1097,8 @@ def refresh_managed_skills(
         if not root.is_dir() or root.resolve() != root:
             continue
         if any(
-            target is not None and target.is_relative_to(src_root)
-            for target in (_skill_link_target(root / link_name) for link_name, _ in SKILL_MAP)
+            _is_managed_skill_symlink(root / link_name, src_root)
+            for link_name, _ in SKILL_MAP
         ):
             managed_roots.append(root)
 
@@ -1085,7 +1117,7 @@ def uninstall_knowledge_wiki(
     """Remove managed folio and legacy shims, skills, and MCP registrations."""
     home = (home_dir or Path.home()).expanduser().resolve()
     target_bin = (bin_dir or (home / ".local" / "bin")).expanduser().resolve()
-    src_root = (skills_src_root or (package_root() / "skills")).resolve()
+    src_root = (skills_src_root or bundled_skills_root()).resolve()
     src_dir = package_root() / "src"
 
     mcp_cleanup = unregister_mcp_servers(home_dir=home)
@@ -1114,11 +1146,7 @@ def uninstall_knowledge_wiki(
         for link_name, _ in SKILL_MAP:
             dest = root / link_name
             if dest.is_symlink():
-                try:
-                    resolved = dest.resolve()
-                except OSError:
-                    resolved = Path()
-                if resolved == src_root or src_root in resolved.parents:
+                if _is_managed_skill_symlink(dest, src_root):
                     dest.unlink()
                     removed_skills.append(str(dest))
                 else:
@@ -1263,10 +1291,17 @@ def run_interactive_setup(
         "preserved_shims": [],
         "skipped_shims": [],
     }
-    if not (source / "knowledge_wiki").is_dir() and _is_folio_console_script(folio_path):
+    console_launcher: Path | None = None
+    if not (source / "knowledge_wiki").is_dir():
+        if _is_folio_console_script(folio_path):
+            console_launcher = folio_path
+        elif _is_folio_console_script(Path(sys.argv[0])):
+            console_launcher = Path(sys.argv[0]).resolve()
+    if console_launcher is not None:
         shim_result["installed"] = True
-        shim_result["preserved_shims"] = [str(folio_path)]
-        print_fn(f"  {_style('✓', '32')} 使用已安装命令: {folio_path}")
+        shim_result["path"] = str(console_launcher)
+        shim_result["preserved_shims"] = [str(console_launcher)]
+        print_fn(f"  {_style('✓', '32')} 使用已安装命令: {console_launcher}")
     elif _confirm(f"是否将 `folio` 命令安装到 {target_bin}？（零依赖可编辑启动器）", default=True, input_fn=input_fn, assume_yes=assume_yes):
         shim_result = install_cli_shims(bin_dir=target_bin)
         for installed_path in shim_result["installed_shims"]:
