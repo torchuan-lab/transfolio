@@ -708,6 +708,7 @@ class TestMcpAndNetworkDiagnostics(unittest.TestCase):
                 self.assertEqual(codex_plan["cwd"], str(vault_dir.resolve()))
                 self.assertIn("-s", codex_plan["argv"])
                 self.assertEqual(codex_plan["argv"][codex_plan["argv"].index("-s") + 1], "workspace-write")
+                self.assertIn("sandbox_workspace_write.network_access=true", codex_plan["argv"])
                 self.assertIn("--add-dir", codex_plan["argv"])
                 self.assertEqual(codex_plan["argv"][codex_plan["argv"].index("--add-dir") + 1], str(vault_dir.resolve()))
                 self.assertEqual(codex_plan["mcp_command"][0], str(Path(shim["path"]).resolve()))
@@ -719,7 +720,7 @@ class TestMcpAndNetworkDiagnostics(unittest.TestCase):
                 self.assertIn("mcp", codex_plan["mcp_command"])
                 self.assertEqual(codex_plan["env_overrides"]["KW_VAULT"], str(vault_dir.resolve()))
 
-                # Respect explicit user sandbox override when supplied in extra_args.
+                # Respect explicit user sandbox and network_access overrides when supplied in extra_args.
                 codex_ro = build_agent_launch_plan(
                     vault_path=vault_dir,
                     tool="codex",
@@ -730,6 +731,18 @@ class TestMcpAndNetworkDiagnostics(unittest.TestCase):
                 )
                 self.assertEqual(codex_ro["argv"].count("-s"), 1)
                 self.assertEqual(codex_ro["argv"][codex_ro["argv"].index("-s") + 1], "read-only")
+                self.assertNotIn("sandbox_workspace_write.network_access=true", codex_ro["argv"])
+
+                codex_offline = build_agent_launch_plan(
+                    vault_path=vault_dir,
+                    tool="codex",
+                    extra_args=["-c", "sandbox_workspace_write.network_access=false"],
+                    home_dir=root / "home",
+                    bin_dir=bin_dir,
+                    which_fn=lambda name: f"/usr/local/bin/{name}",
+                )
+                self.assertNotIn("sandbox_workspace_write.network_access=true", codex_offline["argv"])
+                self.assertIn("sandbox_workspace_write.network_access=false", codex_offline["argv"])
 
                 claude_plan = build_agent_launch_plan(
                     vault_path=vault_dir,

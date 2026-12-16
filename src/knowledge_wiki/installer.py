@@ -580,9 +580,15 @@ def build_agent_launch_plan(
             or arg.startswith("--sandbox=")
             for arg in extra
         )
+        has_network_override = any(
+            "sandbox_workspace_write.network_access" in arg
+            for arg in extra
+        )
         argv = [selected_bin, "-C", str(work_dir)]
         if not has_sandbox_override:
             argv.extend(["-s", "workspace-write"])
+            if not has_network_override:
+                argv.extend(["-c", "sandbox_workspace_write.network_access=true"])
         argv.extend([
             "--add-dir",
             str(resolved_vault),
