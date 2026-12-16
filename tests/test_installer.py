@@ -777,6 +777,140 @@ class TestInstaller(unittest.TestCase):
                 self.assertEqual(uninst["preserved_skills"], [str(claude_skills / "knowledge-wiki-digest")])
                 self.assertTrue((claude_skills / "knowledge-wiki-digest").is_symlink())
 
+    def test_cross_install_migrates_old_transfolio_checkout_symlinks_to_wheel(self) -> None:
+        from knowledge_wiki.installer import (
+            SKILL_MAP,
+            refresh_managed_skills,
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            fake_home = root / "home"
+            agents_skills = fake_home / ".agents" / "skills"
+            codex_skills = fake_home / ".codex" / "skills"
+            claude_skills = fake_home / ".claude" / "skills"
+            for d in (agents_skills, codex_skills, claude_skills):
+                d.mkdir(parents=True)
+
+            # Simulate an older TransFolio Git checkout (like ~/.local/share/transfolio).
+            old_checkout = fake_home / ".local" / "share" / "transfolio"
+            (old_checkout / "src" / "knowledge_wiki").mkdir(parents=True)
+            (old_checkout / "src" / "knowledge_wiki" / "installer.py").write_text("# old\n", encoding="utf-8")
+            (old_checkout / "pyproject.toml").write_text('[project]\nname = "transfolio"\n', encoding="utf-8")
+            for _, subdir in SKILL_MAP:
+                (old_checkout / "skills" / subdir).mkdir(parents=True)
+                (old_checkout / "skills" / subdir / "SKILL.md").write_text(f"# old {subdir}\n", encoding="utf-8")
+
+            # Simulate a newly installed packaged wheel (uv tool / pipx).
+            fake_pkg = root / "uv-tools" / "transfolio" / "site-packages" / "knowledge_wiki"
+            bundled = fake_pkg / "_skills"
+            for _, subdir in SKILL_MAP:
+                (bundled / subdir).mkdir(parents=True)
+                (bundled / subdir / "SKILL.md").write_text(f"# wheel {subdir}\n", encoding="utf-8")
+
+            # ~/.agents/skills points to old checkout (mix of absolute and relative symlinks).
+            for link_name, subdir in SKILL_MAP:
+                target = old_checkout / "skills" / subdir
+                if subdir == "briefing":
+                    (agents_skills / link_name).symlink_to(os.path.relpath(target, agents_skills))
+                else:
+                    (agents_skills / link_name).symlink_to(target)
+
+            # ~/.codex/skills has: dangling deleted transfolio checkout link, genuine custom skills/digest, mismatched subdir.
+            dangling_old = root / "deleted-dir" / "transfolio" / "skills" / "capture"
+            (codex_skills / "knowledge-wiki-capture").symlink_to(dangling_old)
+            custom_digest = root / "my-other-repo" / "skills" / "digest"
+            custom_digest.mkdir(parents=True)
+            (codex_skills / "knowledge-wiki-digest").symlink_to(custom_digest)
+            (codex_skills / "knowledge-wiki-llm-wiki").symlink_to(old_checkout / "skills" / "capture")
+
+            # ~/.claude/skills still points to old checkout and is NOT passed to setup; passive refresh must not hijack it.
+            (claude_skills / "knowledge-wiki-capture").symlink_to(old_checkout / "skills" / "capture")
+
+            with (
+                mock.patch("knowledge_wiki.installer.package_root", return_value=root / "no-checkout"),
+                mock.patch("knowledge_wiki.installer.__file__", str(fake_pkg / "installer.py")),
+            ):
+                res = install_skills_to_dirs([agents_skills, codex_skills])
+                # 4 migrated in agents_skills + 2 linked in codex_skills (dangling capture migrated + fresh briefing)
+                self.assertEqual(len(res["linked"]), 6)
+                self.assertEqual(len(res["skipped"]), 2)
+                for link_name, subdir in SKILL_MAP:
+                    self.assertEqual((agents_skills / link_name).resolve(), bundled / subdir)
+                self.assertEqual((codex_skills / "knowledge-wiki-capture").resolve(), bundled / "capture")
+                self.assertEqual((codex_skills / "knowledge-wiki-briefing").resolve(), bundled / "briefing")
+                # Custom user symlink and mismatched symlink are preserved with target path in reason.
+                self.assertEqual((codex_skills / "knowledge-wiki-digest").resolve(), custom_digest)
+                self.assertEqual((codex_skills / "knowledge-wiki-llm-wiki").resolve(), old_checkout / "skills" / "capture")
+                skipped_by_path = {item["path"]: item["reason"] for item in res["skipped"]}
+                self.assertIn(str(custom_digest), skipped_by_path[str(codex_skills / "knowledge-wiki-digest")])
+                self.assertIn(
+                    str(old_checkout / "skills" / "capture"),
+                    skipped_by_path[str(codex_skills / "knowledge-wiki-llm-wiki")],
+                )
+
+                # Passive refresh does not steal untouched ~/.claude/skills pointing to another checkout.
+                refreshed = refresh_managed_skills(home_dir=fake_home)
+                self.assertNotIn(str(claude_skills), refreshed["refreshed_dirs"])
+                self.assertEqual((claude_skills / "knowledge-wiki-capture").resolve(), old_checkout / "skills" / "capture")
+
+                # Explicit uninstall removes all managed wheel AND old-checkout symlinks, keeping custom/mismatched ones.
+                uninst = uninstall_knowledge_wiki(home_dir=fake_home, bin_dir=fake_home / ".local" / "bin")
+                self.assertEqual(len(uninst["removed_skills"]), 7)  # 4 agents + 2 codex + 1 claude old-checkout
+                self.assertCountEqual(
+                    uninst["preserved_skills"],
+                    [
+                        str(codex_skills / "knowledge-wiki-digest"),
+                        str(codex_skills / "knowledge-wiki-llm-wiki"),
+                    ],
+                )
+                self.assertFalse((claude_skills / "knowledge-wiki-capture").is_symlink())
+                self.assertTrue((codex_skills / "knowledge-wiki-digest").is_symlink())
+
+    def test_setup_output_avoids_misleading_zero_linked_checkmark_on_all_conflicts(self) -> None:
+        from knowledge_wiki.installer import SKILL_MAP
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            fake_home = root / "home"
+            claude_skills = fake_home / ".claude" / "skills"
+            claude_skills.mkdir(parents=True)
+            custom_root = root / "my-custom-skills"
+            for link_name, subdir in SKILL_MAP:
+                target = custom_root / subdir
+                target.mkdir(parents=True)
+                (claude_skills / link_name).symlink_to(target)
+
+            bin_dir = fake_home / ".local" / "bin"
+            vault_dir = root / "vault"
+            attach_dir = root / "attachments"
+            logs: list[str] = []
+
+            old_env = dict(os.environ)
+            try:
+                os.environ.update(self._git_env(fake_home))
+                with mock.patch("knowledge_wiki.installer._agent_cli_available", return_value=False):
+                    res = run_interactive_setup(
+                        home_dir=fake_home,
+                        bin_dir=bin_dir,
+                        vault_path=vault_dir,
+                        attachments_dir=attach_dir,
+                        assume_yes=True,
+                        open_obsidian=False,
+                        configure_mcp=False,
+                        print_fn=logs.append,
+                    )
+            finally:
+                os.environ.clear()
+                os.environ.update(old_env)
+
+            self.assertEqual(res["skills"]["linked"], [])
+            self.assertEqual(len(res["skills"]["skipped"]), 4)
+            output = "\n".join(logs)
+            self.assertNotIn("已软链 0 个 Skill 入口", output)
+            self.assertIn("未更新任何 Skill 入口", output)
+            self.assertIn(str(custom_root / "capture"), output)
+
 
 if __name__ == "__main__":
     unittest.main()

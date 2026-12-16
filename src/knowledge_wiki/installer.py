@@ -82,8 +82,12 @@ def bundled_skills_root() -> Path:
     return checkout
 
 
-def _is_packaged_skill_link(link: Path) -> bool:
-    """Return True if a symlink points to any packaged knowledge_wiki/_skills/<name> target."""
+_SKILL_SUBDIRS = frozenset(subdir for _, subdir in SKILL_MAP)
+_MANAGED_CHECKOUT_DIR_NAMES = frozenset({"transfolio", "knowledge-wiki"})
+
+
+def _is_packaged_skill_link(link: Path, subdir: str | None = None) -> bool:
+    """Return True if a symlink points to any packaged knowledge_wiki/_skills/<subdir> target."""
     if not link.is_symlink():
         return False
     try:
@@ -91,7 +95,40 @@ def _is_packaged_skill_link(link: Path) -> bool:
     except OSError:
         return False
     parts = raw.parts
-    return len(parts) >= 3 and parts[-3:-1] == ("knowledge_wiki", "_skills")
+    if len(parts) < 3 or parts[-3:-1] != ("knowledge_wiki", "_skills"):
+        return False
+    if parts[-1] not in _SKILL_SUBDIRS:
+        return False
+    return subdir is None or parts[-1] == subdir
+
+
+def _is_transfolio_checkout_skill_link(link: Path, subdir: str | None = None) -> bool:
+    """Return True if a symlink points to a TransFolio source checkout's skills/<subdir>."""
+    if not link.is_symlink():
+        return False
+    try:
+        raw = Path(os.readlink(link))
+    except OSError:
+        return False
+    candidate = raw if raw.is_absolute() else (link.parent / raw)
+    try:
+        resolved = candidate.resolve(strict=False)
+    except (OSError, RuntimeError):
+        resolved = Path(os.path.normpath(str(candidate)))
+    if resolved.parent.name != "skills":
+        return False
+    if resolved.name not in _SKILL_SUBDIRS:
+        return False
+    if subdir is not None and resolved.name != subdir:
+        return False
+    repo_root = resolved.parent.parent
+    if (
+        (repo_root / "src" / "knowledge_wiki" / "installer.py").is_file()
+        and (repo_root / "pyproject.toml").is_file()
+    ):
+        return True
+    # Also migrate/clean dangling symlinks left behind after a deleted TransFolio checkout.
+    return (not resolved.exists()) and repo_root.name.lower() in _MANAGED_CHECKOUT_DIR_NAMES
 
 
 def _use_color() -> bool:
@@ -1012,16 +1049,31 @@ def _skill_link_target(path: Path) -> Path | None:
     return None
 
 
-def _is_managed_skill_symlink(dest: Path, src_root: Path) -> bool:
+def _is_managed_skill_symlink(
+    dest: Path,
+    src_root: Path,
+    subdir: str | None = None,
+    *,
+    allow_cross_install: bool = True,
+) -> bool:
     if not dest.is_symlink():
         return False
     existing_target = _skill_link_target(dest)
     if existing_target is not None and (existing_target == src_root or existing_target.is_relative_to(src_root)):
         return True
-    return _is_packaged_skill_link(dest)
+    if _is_packaged_skill_link(dest, subdir):
+        return True
+    if allow_cross_install and _is_transfolio_checkout_skill_link(dest, subdir):
+        return True
+    return False
 
 
-def _link_skills(skill_roots: list[Path], src_root: Path) -> dict[str, Any]:
+def _link_skills(
+    skill_roots: list[Path],
+    src_root: Path,
+    *,
+    allow_cross_install: bool = True,
+) -> dict[str, Any]:
     linked: list[str] = []
     skipped: list[dict[str, str]] = []
 
@@ -1039,8 +1091,8 @@ def _link_skills(skill_roots: list[Path], src_root: Path) -> dict[str, Any]:
                 if existing_target == target_location:
                     linked.append(str(dest))
                     continue
-                # Only update symlinks pointing inside our own skills root or an older packaged wheel.
-                if _is_managed_skill_symlink(dest, src_root):
+                # Update symlinks belonging to our own skills root, a packaged wheel, or (on setup) another TransFolio checkout.
+                if _is_managed_skill_symlink(dest, src_root, subdir, allow_cross_install=allow_cross_install):
                     with tempfile.TemporaryDirectory(prefix=".transfolio-skill-", dir=root) as tmp:
                         replacement = Path(tmp) / link_name
                         replacement.symlink_to(target)
@@ -1048,7 +1100,11 @@ def _link_skills(skill_roots: list[Path], src_root: Path) -> dict[str, Any]:
                             replacement.replace(dest)
                             linked.append(str(dest))
                             continue
-                skipped.append({"path": str(dest), "reason": "Existing symlink points elsewhere; preserved."})
+                try:
+                    target_hint = os.readlink(dest)
+                except OSError:
+                    target_hint = "elsewhere"
+                skipped.append({"path": str(dest), "reason": f"Existing symlink points to {target_hint}; preserved."})
             elif dest.exists():
                 skipped.append({"path": str(dest), "reason": "Existing non-symlink directory/file; preserved."})
             else:
@@ -1097,14 +1153,14 @@ def refresh_managed_skills(
         if not root.is_dir() or root.resolve() != root:
             continue
         if any(
-            _is_managed_skill_symlink(root / link_name, src_root)
-            for link_name, _ in SKILL_MAP
+            _is_managed_skill_symlink(root / link_name, src_root, subdir, allow_cross_install=False)
+            for link_name, subdir in SKILL_MAP
         ):
             managed_roots.append(root)
 
     return {
         "refreshed_dirs": [str(r) for r in managed_roots],
-        **_link_skills(managed_roots, src_root),
+        **_link_skills(managed_roots, src_root, allow_cross_install=False),
     }
 
 
@@ -1143,10 +1199,10 @@ def uninstall_knowledge_wiki(
         root = home / rel
         if not root.is_dir():
             continue
-        for link_name, _ in SKILL_MAP:
+        for link_name, subdir in SKILL_MAP:
             dest = root / link_name
             if dest.is_symlink():
-                if _is_managed_skill_symlink(dest, src_root):
+                if _is_managed_skill_symlink(dest, src_root, subdir, allow_cross_install=True):
                     dest.unlink()
                     removed_skills.append(str(dest))
                 else:
@@ -1364,7 +1420,12 @@ def run_interactive_setup(
     if selected_indices:
         chosen_paths = [Path(agent_dirs[i]["path"]) for i in selected_indices]
         skill_result = install_skills_to_dirs(chosen_paths)
-        print_fn(f"  {_style('✓', '32')} 已软链 {len(skill_result['linked'])} 个 Skill 入口（capture / briefing / digest / llm-wiki）")
+        if skill_result["linked"]:
+            print_fn(f"  {_style('✓', '32')} 已软链 {len(skill_result['linked'])} 个 Skill 入口（capture / briefing / digest / llm-wiki）")
+        elif skill_result["skipped"]:
+            print_fn(f"  {_style('!', '33')} 未更新任何 Skill 入口（以下已有项已保留，请确认指向）")
+        else:
+            print_fn(f"  {_style('!', '33')} 未发现可安装的 Skill 模板（请检查安装包完整性）")
         for skipped in skill_result["skipped"]:
             print_fn(f"  {_style('!', '33')} 已跳过冲突项: {skipped['path']} ({skipped['reason']})")
     else:
