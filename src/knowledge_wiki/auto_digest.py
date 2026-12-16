@@ -496,6 +496,15 @@ def _snapshot_digest_inputs(vault: Vault) -> dict[Path, str]:
     }
 
 
+def _detect_active_host_agent() -> str | None:
+    """Detect whether the current process is already running inside Codex or Claude Code."""
+    if any(os.environ.get(var) for var in ("CODEX_SANDBOX", "CODEX_THREAD_ID", "CODEX_CI")):
+        return "codex"
+    if any(os.environ.get(var) for var in ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT")):
+        return "claude"
+    return None
+
+
 def _generate_digest(
     vault: Vault, staging: Vault, runner: DigestRunner, source_id: str, version: str,
     evidence_rel: str, digest_rel: str, kind: str, metadata: dict[str, Any],
@@ -505,12 +514,15 @@ def _generate_digest(
     protected = _snapshot_digest_inputs(staging)
     digest = staging.root / digest_rel
     hints = None
+    last_runner_diag: dict[str, Any] | None = None
+    active_host_agent = _detect_active_host_agent()
+    runner_backend = getattr(runner, "backend_name", None)
     for attempt in range(1, 3):
         prompt = _build_digest_prompt(
             staging, source_id, version, evidence_rel, digest_rel, kind=kind, metadata=metadata,
             context=context, repair_hints=hints,
         )
-        runner.run(staging, prompt, timeout_seconds=timeout_seconds)
+        run_result = runner.run(staging, prompt, timeout_seconds=timeout_seconds)
         if (_snapshot_digest_inputs(staging) != protected
                 or _snapshot_wiki_tree(staging) or (staging.root / ".git").exists()
                 or (_snapshot_wiki_tree(vault), vault.git_head()) != before):
@@ -519,6 +531,38 @@ def _generate_digest(
                 "Headless digest runner modified protected Vault state.",
                 stage="auto_digest",
             )
+        if isinstance(run_result, dict) and run_result.get("returncode", 0) != 0 and not digest.is_file():
+            stderr_tail = (
+                str(run_result.get("stderr") or "").strip()
+                or str(run_result.get("stdout") or "").strip()
+            )[-400:]
+            last_runner_diag = {
+                "runner_backend": runner_backend,
+                "runner_returncode": run_result.get("returncode"),
+                "runner_stderr_tail": stderr_tail,
+            }
+            if active_host_agent is not None and runner_backend in ("codex", "claude"):
+                return {
+                    "ok": False,
+                    "source_id": source_id,
+                    "version": version,
+                    "digest_path": digest_rel,
+                    "attempts": attempt,
+                    "error_code": ErrorCode.INVALID_INPUT,
+                    "message": (
+                        f"Nested `{runner_backend}` headless digest failed inside an active "
+                        f"`{active_host_agent}` session (exit {run_result.get('returncode')}). "
+                        "Draft the digest directly in the current Agent session and run `folio validate-digest`."
+                    ),
+                    "repair_hints": {
+                        "action": (
+                            f"Do not run nested `folio digest --backend {runner_backend}` inside {active_host_agent}. "
+                            f"Read `{evidence_rel}` directly, write `{digest_rel}` following skills/digest/SKILL.md, "
+                            f"and validate with `folio validate-digest {source_id} {digest_rel} --version {version}`."
+                        ),
+                        **last_runner_diag,
+                    },
+                }
         try:
             validation = validate_digest(staging, source_id, digest, version=version, depth="deep")
             if validation.get("valid") and not validation.get("errors"):
@@ -545,6 +589,7 @@ def _generate_digest(
                 "error_code": exc.error_code,
                 "message": exc.message,
                 "repair_hints": exc.repair_hints,
+                **({"runner_diagnostics": last_runner_diag} if last_runner_diag else {}),
             }
     return {
         "ok": False,

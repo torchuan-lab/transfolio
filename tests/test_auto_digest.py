@@ -193,3 +193,35 @@ class TestAutoDigest(unittest.TestCase):
             with self.assertRaises(WikiError) as caught:
                 resolve_digest_runner("codex")
         self.assertEqual(caught.exception.error_code, ErrorCode.ADAPTER_UNSUPPORTED)
+
+    def test_nested_agent_runner_failure_fails_fast_with_direct_authoring_hint(self):
+        class _FailingCodexRunner(Runner):
+            backend_name = "codex"
+
+        runner = _FailingCodexRunner(
+            lambda _vault, _attempt: {"returncode": 1, "stdout": "", "stderr": "sandbox network blocked"}
+        )
+        with patch.dict(os.environ, {"CODEX_SANDBOX": "seatbelt"}):
+            result = run_auto_digest(self.vault, self.source, runner=runner)
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["attempts"], 1)
+        self.assertEqual(len(runner.calls), 1)
+        self.assertEqual(result["error_code"], ErrorCode.INVALID_INPUT)
+        self.assertIn("Draft the digest directly", result["message"])
+        self.assertIn("sandbox network blocked", result["repair_hints"]["runner_stderr_tail"])
+
+        # Outside an active agent session, non-zero runner stderr is still surfaced in diagnostics.
+        runner2 = _FailingCodexRunner(
+            lambda _vault, _attempt: {"returncode": 2, "stdout": "", "stderr": "codex auth missing"}
+        )
+        clean_env = {
+            k: v
+            for k, v in os.environ.items()
+            if k not in {"CODEX_SANDBOX", "CODEX_THREAD_ID", "CODEX_CI", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT"}
+        }
+        with patch.dict(os.environ, clean_env, clear=True):
+            result2 = run_auto_digest(self.vault, self.source, runner=runner2)
+        self.assertFalse(result2["ok"])
+        self.assertEqual(result2["attempts"], 2)
+        self.assertEqual(result2["repair_hints"]["runner_diagnostics"]["runner_returncode"], 2)
+        self.assertIn("codex auth missing", result2["repair_hints"]["runner_diagnostics"]["runner_stderr_tail"])
