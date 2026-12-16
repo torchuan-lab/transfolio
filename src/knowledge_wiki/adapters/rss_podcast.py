@@ -366,6 +366,98 @@ def lookup_apple_podcast(
     )
 
 
+def parse_apple_lookup_episodes(
+    lookup: dict[str, Any],
+    *,
+    include_cover: bool = False,
+) -> tuple[str, list[dict[str, Any]]]:
+    """Convert Apple iTunes Lookup podcastEpisode results into normalized episode dicts."""
+    show = lookup.get("show") or {}
+    show_id = str(lookup.get("show_id") or "")
+    region = str(lookup.get("region") or "us").strip().lower() or "us"
+    show_title = (
+        str(show.get("collectionName") or show.get("trackName") or "").strip()
+        or "Untitled Podcast"
+    )
+    show_cover = (
+        _apple_feed_url(show.get("artworkUrl600") or show.get("artworkUrl100")) or ""
+        if include_cover
+        else ""
+    )
+    episodes: list[dict[str, Any]] = []
+    for item in lookup.get("results") or []:
+        if not isinstance(item, dict):
+            continue
+        if item.get("wrapperType") != "podcastEpisode" and item.get("kind") != "podcast-episode":
+            continue
+        if show_id and item.get("collectionId") is not None and str(item["collectionId"]) != show_id:
+            continue
+        title = str(item.get("trackName") or "").strip() or "(untitled)"
+        raw_guid = item.get("episodeGuid")
+        explicit_guid = isinstance(raw_guid, str) and bool(raw_guid.strip())
+        raw_track_id = item.get("trackId")
+        track_id = (
+            str(raw_track_id).strip()
+            if raw_track_id is not None and re.fullmatch(r"[0-9]+", str(raw_track_id).strip())
+            else ""
+        )
+        guid = raw_guid.strip() if explicit_guid else (track_id or title)
+        audio_url = _apple_feed_url(item.get("episodeUrl") or item.get("previewUrl")) or ""
+        ext = str(item.get("episodeFileExtension") or "").strip().lower()
+        audio_type = (
+            "audio/mp4"
+            if ext in {"m4a", "mp4"}
+            else "audio/mpeg"
+            if ext == "mp3"
+            else "audio/ogg"
+            if ext in {"ogg", "opus"}
+            else ""
+        )
+        duration_ms = item.get("trackTimeMillis")
+        duration_seconds = (
+            round(float(duration_ms) / 1000.0, 3)
+            if isinstance(duration_ms, (int, float))
+            and not isinstance(duration_ms, bool)
+            and duration_ms > 0
+            else None
+        )
+        shownotes = str(item.get("description") or item.get("shortDescription") or "").strip()
+        description = _strip_html(shownotes)
+        pub_date = str(item.get("releaseDate") or "").strip()
+        apple_ep_url = (
+            f"https://podcasts.apple.com/{region}/podcast/id{show_id}?i={track_id}"
+            if show_id and track_id
+            else (_apple_feed_url(item.get("trackViewUrl")) or "")
+        )
+        entry: dict[str, Any] = {
+            "title": title,
+            "guid": guid,
+            "explicit_guid": explicit_guid,
+            "link": apple_ep_url,
+            "pub_date": pub_date,
+            "description": description,
+            "shownotes": shownotes,
+            "language": "",
+            "duration_seconds": duration_seconds,
+            "audio_url": audio_url,
+            "audio_type": audio_type,
+            "transcript_urls": [],
+            "apple_track_id": track_id,
+        }
+        if include_cover:
+            ep_cover = (
+                _apple_feed_url(
+                    item.get("artworkUrl600")
+                    or item.get("artworkUrl160")
+                    or item.get("artworkUrl100")
+                )
+                or ""
+            )
+            entry.update(episode_cover=ep_cover, show_cover=show_cover)
+        episodes.append(entry)
+    return show_title, episodes
+
+
 def _strip_html(raw: str) -> str:
     return " ".join(html.unescape(_HTML_TAG_RE.sub(" ", raw)).split()).strip()
 
@@ -780,13 +872,17 @@ class RssPodcastAdapter:
         apple_show_id: str | None = None
         apple_episode_id: str | None = None
 
+        apple_lookup: dict[str, Any] | None = None
+        rss_fallback_warning: str | None = None
+        used_apple_fallback = False
+
         if apple_info is not None:
-            lookup = lookup_apple_podcast(url, fetcher=http_get, region=apple_region, episodes=True)
-            apple_show_id, apple_episode_id = lookup["show_id"], lookup["episode_id"]
-            feed_url = lookup["resolved_feed_url"]
-            show = lookup["show"]
+            apple_lookup = lookup_apple_podcast(url, fetcher=http_get, region=apple_region, episodes=True)
+            apple_show_id, apple_episode_id = apple_lookup["show_id"], apple_lookup["episode_id"]
+            feed_url = apple_lookup["resolved_feed_url"]
+            show = apple_lookup["show"]
             apple_show_cover = show.get("artworkUrl600") or show.get("artworkUrl100")
-            if item := lookup["episode"]:
+            if item := apple_lookup["episode"]:
                 guid, title = item.get("episodeGuid"), item.get("trackName")
                 apple_guid = guid.strip() if isinstance(guid, str) else None
                 apple_title = title.strip() if isinstance(title, str) else None
@@ -811,18 +907,35 @@ class RssPodcastAdapter:
         except WikiError:
             raise
         except Exception as exc:
-            raise WikiError(
-                ErrorCode.FETCH_FAILED,
-                f"Failed to fetch or parse RSS feed {feed_url}: {exc}",
-                stage="fetch_feed",
-                repair_hints=enrich_network_repair_hints({"feed_url": feed_url}, exc, target_url=url),
-            ) from exc
+            if apple_lookup is not None:
+                fb_title, fb_episodes = parse_apple_lookup_episodes(apple_lookup, include_cover=True)
+                if fb_episodes:
+                    show_title, episodes = fb_title, fb_episodes
+                    used_apple_fallback = True
+                    rss_fallback_warning = (
+                        f"Publisher RSS feed ({feed_url}) was unavailable ({exc}); "
+                        "used Apple Podcasts directory metadata instead."
+                    )
+                else:
+                    raise WikiError(
+                        ErrorCode.FETCH_FAILED,
+                        f"Failed to fetch or parse RSS feed {feed_url}: {exc}",
+                        stage="fetch_feed",
+                        repair_hints=enrich_network_repair_hints({"feed_url": feed_url}, exc, target_url=url),
+                    ) from exc
+            else:
+                raise WikiError(
+                    ErrorCode.FETCH_FAILED,
+                    f"Failed to fetch or parse RSS feed {feed_url}: {exc}",
+                    stage="fetch_feed",
+                    repair_hints=enrich_network_repair_hints({"feed_url": feed_url}, exc, target_url=url),
+                ) from exc
 
         episode = _select_episode(
             episodes,
             episode_hint=None if apple_episode_id else episode_hint,
             episode_guid=None if apple_episode_id else episode_guid,
-            apple_guid=apple_guid,
+            apple_guid=apple_guid or (apple_episode_id if used_apple_fallback else None),
             apple_title=apple_title,
         )
         if apple_episode_id and episode_guid is not None and episode["guid"] != episode_guid:
@@ -834,14 +947,15 @@ class RssPodcastAdapter:
         canonical_url = episode["link"] or audio_url or url
 
         if apple_show_id:
-            ep_part = apple_episode_id or sha256_bytes(episode["guid"].encode("utf-8"))[:10]
+            fallback_track_id = str(episode.get("apple_track_id") or "").strip() if used_apple_fallback else ""
+            ep_part = apple_episode_id or fallback_track_id or sha256_bytes(episode["guid"].encode("utf-8"))[:10]
             source_id = f"apple-{apple_show_id}-{ep_part}"
         else:
             feed_hash = sha256_bytes(feed_url.encode("utf-8"))[:8]
             guid_hash = sha256_bytes(episode["guid"].encode("utf-8"))[:10]
             source_id = f"rss-{feed_hash}-{guid_hash}"
 
-        return self._finalize_podcast_episode(
+        payload = self._finalize_podcast_episode(
             url=url,
             feed_url=feed_url,
             show_title=show_title,
@@ -858,6 +972,9 @@ class RssPodcastAdapter:
             progress_fn=progress_fn,
             media_leases=media_leases,
         )
+        if rss_fallback_warning:
+            payload.warnings.insert(0, rss_fallback_warning)
+        return payload
 
     def _finalize_podcast_episode(
         self,

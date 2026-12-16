@@ -670,6 +670,136 @@ class TestFeedsAndSubscriptions(unittest.TestCase):
         self.assertEqual(recent[0]["source_id"], "xyz-bulk-01")
         self.assertEqual(recent[-1]["source_id"], "xyz-bulk-10")
 
+    def test_apple_blocked_rss_falls_back_to_itunes_directory_for_episodes_subscribe_check_and_capture(self) -> None:
+        import io
+        from urllib.error import HTTPError
+
+        from knowledge_wiki.asr import TranscriptDocument, TranscriptSegment
+
+        apple_show = "https://podcasts.apple.com/us/podcast/crossing/id1729552193"
+        blocked_rss = "https://feed.xyzfm.space/68fyjknth9hj"
+        audio_url = "https://dts-api.xiaoyuzhoufm.com/track/60502e253c92d4f62c2a9577/6b1e858a8b841ef58e62a960/media.xyzcdn.net/ep1.m4a"
+        show_row = {
+            "wrapperType": "track",
+            "collectionId": 1729552193,
+            "collectionName": "十字路口Crossing",
+            "feedUrl": blocked_rss,
+            "artworkUrl600": "https://is1-ssl.mzstatic.com/show.jpg",
+        }
+        ep1 = {
+            "wrapperType": "podcastEpisode",
+            "kind": "podcast-episode",
+            "collectionId": 1729552193,
+            "collectionName": "十字路口Crossing",
+            "trackId": 1000807278406,
+            "trackName": "OpenAI 与 Anthropic 罕见联手预警之后：AI 安全是一门好生意吗？｜对话戴嘉润",
+            "episodeGuid": "6b1e858a8b841ef58e62a960",
+            "releaseDate": "2026-12-13T16:00:00Z",
+            "trackTimeMillis": 3815000,
+            "description": "对话白泽驭智创始人戴嘉润，讨论 AI 安全与后量子密码。",
+            "episodeUrl": audio_url,
+            "episodeFileExtension": "m4a",
+            "artworkUrl600": "https://is1-ssl.mzstatic.com/ep1.jpg",
+        }
+        ep2 = {
+            "wrapperType": "podcastEpisode",
+            "kind": "podcast-episode",
+            "collectionId": 1729552193,
+            "collectionName": "十字路口Crossing",
+            "trackId": 1000805421874,
+            "trackName": "【年终复盘④】对话卡兹克",
+            "episodeGuid": "6b1105341cf81347ed7f857a",
+            "releaseDate": "2026-12-03T06:25:23Z",
+            "trackTimeMillis": 3801000,
+            "description": "年终复盘第四期。",
+            "episodeUrl": "https://media.xyzcdn.net/ep2.m4a",
+            "episodeFileExtension": "m4a",
+        }
+        block_mode = {"kind": "html_403"}
+
+        def fake_fetch(url: str, _timeout: int) -> bytes:
+            if url == blocked_rss:
+                if block_mode["kind"] == "http_403":
+                    raise HTTPError(url, 403, "Forbidden", {}, io.BytesIO(b"denied by IP ACL"))
+                return b"<!doctype html><html><title>403 \xc2\xb7 \xe6\x97\xa0\xe6\xb3\x95\xe8\xae\xbf\xe9\x97\xae</title></html>"
+            if url == audio_url:
+                return b"FAKE-M4A-AUDIO-BYTES"
+            if url == "https://is1-ssl.mzstatic.com/ep1.jpg":
+                return b"\xff\xd8\xff\xe0\x00\x10JFIF"
+            if url.startswith("https://itunes.apple.com/lookup?"):
+                query = parse_qs(urlparse(url).query)
+                if query.get("entity") == ["podcast"]:
+                    return json.dumps({"results": [show_row]}).encode("utf-8")
+                return json.dumps({"results": [show_row, ep1, ep2]}).encode("utf-8")
+            raise AssertionError(f"Unexpected URL fetched: {url}")
+
+        # 1. `folio episodes` on show URL recovers cleanly from xyzfm.space 403 HTML page.
+        listed = list_episodes(self.vault, apple_show, limit=5, fetcher=fake_fetch)
+        self.assertEqual(listed["name"], "十字路口Crossing")
+        self.assertEqual(listed["resolved_feed_url"], blocked_rss)
+        self.assertEqual(listed["discovery_route"], "apple_itunes_fallback")
+        self.assertTrue(listed.get("warnings"))
+        self.assertEqual(listed["count"], 2)
+        first = listed["items"][0]
+        self.assertEqual(first["source_id"], "apple-1729552193-1000807278406")
+        self.assertEqual(first["url"], "https://podcasts.apple.com/us/podcast/id1729552193?i=1000807278406")
+        self.assertEqual(first["duration_display"], "64 分钟")
+
+        # 2. `folio episodes` also succeeds when given an Apple episode URL under HTTP 403.
+        block_mode["kind"] = "http_403"
+        listed_ep = list_episodes(self.vault, first["url"], limit=5, fetcher=fake_fetch)
+        self.assertEqual(listed_ep["count"], 2)
+        self.assertEqual(listed_ep["discovery_route"], "apple_itunes_fallback")
+
+        # 3. `folio feed add` + `folio feed check` survive blocked RSS via apple_fallback_url.
+        added = add_subscription(self.vault, url=apple_show, fetcher=fake_fetch)
+        self.assertTrue(added["created"])
+        self.assertEqual(added["discovery_route"], "apple_itunes_fallback")
+        sub_id = added["subscription"]["sub_id"]
+        checked = check_subscriptions(self.vault, sub_id=sub_id, fetcher=fake_fetch)
+        res = checked["results"][0]
+        self.assertTrue(res["ok"], res)
+        self.assertEqual(res["discovery_route"], "apple_itunes_fallback")
+        self.assertEqual(res["new_count"], 2)
+        self.assertEqual(res["items"][0]["source_id"], "apple-1729552193-1000807278406")
+
+        # 4. `folio capture` on the listed Apple episode URL downloads audio + transcribes cleanly.
+        class _StubASR:
+            name = "stub-asr"
+            model = "stub-model"
+
+            def transcribe(self, _audio_path, *, language="auto", **_kwargs):
+                return TranscriptDocument(
+                    backend="stub-asr",
+                    model="stub-model",
+                    language="zh",
+                    duration_seconds=3815.0,
+                    segments=[TranscriptSegment(id=1, start=0.0, end=45.0, text="欢迎来到十字路口。")],
+                )
+
+        cap = capture_url(self.vault, first["url"], asr_adapter=_StubASR(), fetcher=fake_fetch)
+        self.assertEqual(cap["source_id"], "apple-1729552193-1000807278406")
+        self.assertTrue(any("Apple Podcasts directory metadata" in w for w in cap["warnings"]))
+        meta = json.loads((self.vault.root / cap["metadata_path"]).read_text(encoding="utf-8"))
+        self.assertIn("戴嘉润", meta["details"]["description"])
+        self.assertEqual(meta["details"]["audio_url"], audio_url)
+
+        # After capture, `list_episodes` marks that episode as captured.
+        after = list_episodes(self.vault, apple_show, limit=5, fetcher=fake_fetch)
+        self.assertEqual(after["items"][0]["capture_status"], "captured")
+        self.assertEqual(after["items"][1]["capture_status"], "uncaptured")
+
+        # 5. If iTunes lookup also has no episodes while RSS fails, fail cleanly with FETCH_FAILED.
+        def empty_itunes(url: str, _timeout: int) -> bytes:
+            if url == blocked_rss:
+                raise HTTPError(url, 403, "Forbidden", {}, io.BytesIO())
+            return json.dumps({"results": [show_row]}).encode("utf-8")
+
+        with self.assertRaises(WikiError) as miss:
+            list_episodes(self.vault, apple_show, fetcher=empty_itunes)
+        self.assertEqual(miss.exception.error_code, ErrorCode.FETCH_FAILED)
+        self.assertEqual(miss.exception.stage, "fetch_feed")
+
 
 if __name__ == "__main__":
     unittest.main()

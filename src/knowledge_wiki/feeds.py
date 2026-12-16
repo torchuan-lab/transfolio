@@ -38,6 +38,7 @@ from .adapters.rss_podcast import (
     _discover_rss_link,
     _parse_rss_episodes,
     lookup_apple_podcast,
+    parse_apple_lookup_episodes,
     parse_apple_podcast_url,
     parse_apple_storefront,
     parse_xiaoyuzhou_podcast_show,
@@ -579,7 +580,11 @@ def _ir_article_previews(
 
 
 def _discovery_fields(data: dict[str, Any]) -> dict[str, Any]:
-    return {key: data[key] for key in ("discovery_route", "cooldown_until", "bilibili_blocked") if key in data}
+    return {
+        key: data[key]
+        for key in ("discovery_route", "cooldown_until", "bilibili_blocked", "warnings")
+        if key in data
+    }
 
 
 def _read_bilibili_cooldowns(vault: Vault) -> dict[str, str]:
@@ -670,6 +675,7 @@ def inspect_podcast_feed(
     expect_ir: bool = False,
     region: str | None = None,
     apple_origin: bool = False,
+    apple_fallback_url: str | None = None,
     include_sync_snapshot: bool = False,
 ) -> dict[str, Any]:
     """Resolve a public RSS/Atom feed, Xiaoyuzhou show, or Apple Podcasts show."""
@@ -710,10 +716,22 @@ def inspect_podcast_feed(
     if apple is None and parse_apple_podcast_url(feed_url.split("?", 1)[0]) is not None:
         raise WikiError(ErrorCode.INVALID_INPUT, "Apple Podcasts selector must identify one numeric episode ID.", stage="route")
     is_apple = apple_origin or apple is not None
+    apple_source_url = feed_url if apple is not None else apple_fallback_url
+    apple_show_id = (
+        apple[0]
+        if apple is not None
+        else (
+            parsed_fb[0]
+            if apple_fallback_url and (parsed_fb := parse_apple_podcast_url(apple_fallback_url))
+            else None
+        )
+    )
     if apple is not None:
         lookup = lookup_apple_podcast(feed_url, fetcher=http_get, region=region)
         feed_url = lookup["resolved_feed_url"]
 
+    used_apple_fallback = False
+    apple_fallback_warning: str | None = None
     try:
         feed_bytes = http_get(feed_url, 25)
         try:
@@ -731,12 +749,36 @@ def inspect_podcast_feed(
     except WikiError:
         raise
     except Exception as exc:
-        raise WikiError(
-            ErrorCode.FETCH_FAILED,
-            f"Failed to fetch RSS/Atom feed {feed_url}: {exc}",
-            stage="fetch_feed",
-            repair_hints=enrich_network_repair_hints({"feed_url": feed_url}, exc, target_url=url),
-        ) from exc
+        if apple_source_url and apple_show_id:
+            # Strip ?i=<episode_id> so show-level directory listing always returns recent episodes.
+            show_lookup_url = apple_source_url.split("?", 1)[0]
+            try:
+                fb_lookup = lookup_apple_podcast(show_lookup_url, fetcher=http_get, region=region, episodes=True)
+                fb_title, fb_episodes = parse_apple_lookup_episodes(fb_lookup, include_cover=include_sync_snapshot)
+            except Exception:
+                fb_title, fb_episodes = "", []
+            if fb_episodes:
+                show_title, episodes = fb_title, fb_episodes
+                used_apple_fallback = True
+                apple_show_id = fb_lookup["show_id"]
+                apple_fallback_warning = (
+                    f"Publisher RSS feed ({feed_url}) was unavailable ({exc}); "
+                    "using Apple Podcasts directory metadata instead."
+                )
+            else:
+                raise WikiError(
+                    ErrorCode.FETCH_FAILED,
+                    f"Failed to fetch RSS/Atom feed {feed_url}: {exc}",
+                    stage="fetch_feed",
+                    repair_hints=enrich_network_repair_hints({"feed_url": feed_url}, exc, target_url=url),
+                ) from exc
+        else:
+            raise WikiError(
+                ErrorCode.FETCH_FAILED,
+                f"Failed to fetch RSS/Atom feed {feed_url}: {exc}",
+                stage="fetch_feed",
+                repair_hints=enrich_network_repair_hints({"feed_url": feed_url}, exc, target_url=url),
+            ) from exc
 
     previews = {} if is_apple else _ir_article_previews(episodes, show_title)
     ir_feed_label = bool(_IR_FEED_RE.search(f"{show_title} {feed_url}"))
@@ -762,11 +804,19 @@ def inspect_podcast_feed(
                 items.append(preview)
                 direct_links.add(ep["link"])
             continue
+        if used_apple_fallback and apple_show_id:
+            track_id = str(ep.get("apple_track_id") or "").strip()
+            ep_part = track_id or sha256_bytes(ep["guid"].encode("utf-8"))[:10]
+            item_source_id = f"apple-{apple_show_id}-{ep_part}"
+            item_url = ep["link"] or apple_source_url or feed_url
+        else:
+            item_source_id = _rss_entry_source_id(feed_hash, ep["guid"])
+            item_url = feed_url
         item = {
-            "source_id": _rss_entry_source_id(feed_hash, ep["guid"]),
+            "source_id": item_source_id,
             "guid": ep["guid"],
             "title": ep["title"],
-            "url": feed_url,
+            "url": item_url,
             "episode_hint": ep["title"],
             "published": ep["pub_date"],
             "duration_seconds": ep["duration_seconds"],
@@ -785,7 +835,7 @@ def inspect_podcast_feed(
         if include_sync_snapshot:
             item["_episode"] = ep
         items.append(item)
-    return {
+    result: dict[str, Any] = {
         "kind": "ir_rss" if is_ir else "podcast_rss",
         "name": show_title or "Podcast Feed",
         "target": url.strip(),
@@ -793,6 +843,11 @@ def inspect_podcast_feed(
         "items": items,
         "_explicit_guids": [ep["guid"] for ep in episodes if ep.get("explicit_guid")],
     }
+    if used_apple_fallback:
+        result["discovery_route"] = "apple_itunes_fallback"
+        if apple_fallback_warning:
+            result["warnings"] = [apple_fallback_warning]
+    return result
 
 
 class _ArxivSearchAbstract(HTMLParser):
@@ -1148,6 +1203,7 @@ def list_episodes(
             expect_ir=bool(existing_sub and existing_sub.get("kind") == "ir_rss"),
             region=existing_sub.get("region") if apple and existing_sub else None,
             apple_origin=apple is not None,
+            apple_fallback_url=url if apple else None,
         )
         if apple:
             info["target"] = url.strip()
@@ -1164,7 +1220,7 @@ def list_episodes(
     for idx, item in enumerate(info["items"], start=1):
         status, captured_id = _episode_capture(item, statuses, aliases, explicit_guids)
         entry = episode_display_fields(item, idx, status)
-        if apple and not existing_sub:
+        if apple and not existing_sub and not entry["source_id"].startswith(f"apple-{apple[0]}-"):
             guid_hash = sha256_bytes(item["guid"].encode("utf-8"))[:10]
             entry["source_id"] = f"apple-{apple[0]}-{guid_hash}"
         if status == "captured" and captured_id != entry["source_id"]:
@@ -1529,6 +1585,7 @@ def check_subscriptions(
                     sub.get("resolved_feed_url") or sub["target"],
                     limit=limit, fetcher=fetcher, expect_ir=kind == "ir_rss",
                     region=sub.get("region"), apple_origin=apple is not None,
+                    apple_fallback_url=sub["target"] if apple else None,
                     include_sync_snapshot=staged,
                 )
             elif kind == "research_topic":
