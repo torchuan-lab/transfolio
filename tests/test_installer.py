@@ -911,6 +911,47 @@ class TestInstaller(unittest.TestCase):
             self.assertIn("未更新任何 Skill 入口", output)
             self.assertIn(str(custom_root / "capture"), output)
 
+    def test_setup_step3_prompts_default_all_when_all_agents_detected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            fake_home = root / "home"
+            for rel in (".agents/skills", ".codex/skills", ".claude/skills", ".pi/agent/skills"):
+                (fake_home / rel).mkdir(parents=True)
+
+            bin_dir = fake_home / ".local" / "bin"
+            vault_dir = root / "vault"
+            attach_dir = root / "attachments"
+            prompts: list[str] = []
+
+            def fake_input(prompt_text: str) -> str:
+                prompts.append(prompt_text)
+                return ""
+
+            old_env = dict(os.environ)
+            try:
+                os.environ.update(self._git_env(fake_home))
+                with mock.patch("knowledge_wiki.installer._agent_cli_available", return_value=False):
+                    res = run_interactive_setup(
+                        home_dir=fake_home,
+                        bin_dir=bin_dir,
+                        vault_path=vault_dir,
+                        attachments_dir=attach_dir,
+                        assume_yes=False,
+                        open_obsidian=False,
+                        configure_mcp=False,
+                        input_fn=fake_input,
+                        print_fn=lambda _msg: None,
+                    )
+            finally:
+                os.environ.clear()
+                os.environ.update(old_env)
+
+            agent_prompt = next(p for p in prompts if "Agent 编号" in p)
+            self.assertIn("[all]:", agent_prompt)
+            self.assertIn("回车默认", agent_prompt)
+            self.assertNotIn("[1,2,3,4]", agent_prompt)
+            self.assertEqual(len(res["skills"]["linked"]), 16)
+
 
 if __name__ == "__main__":
     unittest.main()

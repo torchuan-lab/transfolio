@@ -1408,9 +1408,14 @@ def run_interactive_setup(
         else:
             status = _style("不存在", "90")
         print_fn(f"  {i}. {item['label']}  [{status}]")
-    default_sel = ",".join(default_indices) if default_indices else "none"
+    if agent_dirs and len(default_indices) == len(agent_dirs):
+        default_sel = "all"
+    elif default_indices:
+        default_sel = ",".join(default_indices)
+    else:
+        default_sel = "none"
     raw_sel = _prompt(
-        "选择要接入的 Agent 编号（逗号分隔 / all / none）",
+        "选择要接入的 Agent 编号（逗号分隔 / all / none，回车默认）",
         default=default_sel,
         input_fn=input_fn,
         assume_yes=assume_yes,
