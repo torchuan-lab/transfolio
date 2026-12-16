@@ -350,7 +350,10 @@ status: ready
         for name, anchors in {
             "paper": ("5Cs", "QALMRI"),
             "article": ("evidence.md", "Thesis"),
-            "transcript": ("Prepared Remarks", "Non-GAAP", "〔原转录含混〕"),
+            "transcript": (
+                "节目介绍", "人物介绍", "内容总结", "核心 Takeaway", "逐字精炼稿",
+                "first person", "Prepared Remarks", "Non-GAAP", "〔原转录含混〕",
+            ),
         }.items():
             name = f"profiles/{name}.md"
             self.assertIn(name, router)

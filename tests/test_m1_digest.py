@@ -513,6 +513,101 @@ class TestM1DigestValidation(unittest.TestCase):
         self.assertGreaterEqual(ok_report["quality_metrics"]["retention_ratio"], 0.12)
         self.assertEqual(ok_report["quality_metrics"]["under_detailed_blocks"], [])
 
+    def test_six_section_podcast_template_validates_cleanly_and_isolates_overview_citations(self) -> None:
+        # 12 minutes = 24 segments * 30s, ~200 chars/seg -> ~4,800 English source chars.
+        _, digest_path, ev = self._import_synthetic_transcript(
+            "ep-podcast-6sec",
+            num_segments=24,
+            seg_duration_sec=30.0,
+            language="en",
+            line_factory=lambda i: (
+                f"Segment {i} discusses why engineering teams keep their own agent harness while taking ownership "
+                f"of inference routing, context compaction, and production latency observability."
+            ),
+        )
+        host_turn_1 = (
+            "**主持人（Alice）**：欢迎来到本期节目。过去半年很多团队都在重做自己的 Agent 框架，"
+            "但我看你一直建议保留现有 harness，把重心放到可控推理层，这背后的判断依据是什么？ [SEG-0001 - SEG-0004]"
+        )
+        guest_turn_1 = (
+            "**嘉宾（Bob）**：我们自己在线上跑过两套完全不同的架构，最后发现真正拖慢迭代的从来不是客户端编排代码，"
+            "而是模型推理层的状态管理和工具回路。我们把客户端留给本地文件读写和命令执行，让服务端承接检索、网页抓取与自动上下文压缩后，"
+            "不仅跨端行为完全一致，而且在 128 GB 本地环境对比大型 GPU 集群压测时，首 token 延迟和故障恢复路径都变得可量化、可回滚。"
+            "另外我们在 Kubernetes 队列隔离和 trace 埋点上也踩过坑，稍后我会结合具体数字展开说明。 [SEG-0005 - SEG-0012]"
+        )
+        host_turn_2 = (
+            "**主持人（Alice）**：听起来架构解耦带来了很明显的运维收益。那在规模化落地时，"
+            "你们遇到过哪些最容易被演示效果掩盖的性能边界和失败模式？ [SEG-0013 - SEG-0016]"
+        )
+        guest_turn_2 = (
+            "**嘉宾（Bob）**：最大的误区是把单机演示的流畅度直接外推到多租户生产环境。我们上线初期就遇到过长上下文缓存抖动、"
+            "工具调用重试风暴以及错误吞没导致的静默降级。后来我们定了三条硬约束：第一，所有长程上下文必须显式记录版本与压缩锚点；"
+            "第二，对每次工具失败保留可审计的回滚点，绝不把临时状态写进长期知识库；第三，压测必须同时盯住尾延迟、吞吐和单位成本，"
+            "这样才不会在流量上来后被迫推倒重来。 [SEG-0017 - SEG-0024]"
+        )
+        front_sections = [
+            "# 保留 Agent Harness，掌控自己的推理层",
+            "",
+            "## 节目介绍",
+            "- **节目 / 频道**：AI Engineer Podcast",
+            "- **平台与时间**：YouTube · 2026-12-13 · 时长 `00:12:00`",
+            f"- **原始证据**：[[{ev}|原始证据]]",
+            "- **附加资料**：节目官方仓库见官网说明 〔来自 Shownotes 补充〕",
+            "",
+            "## 人物介绍",
+            "- **主持人（Alice）**：节目主播，负责工程实践访谈。",
+            "- **嘉宾（Bob）**：推理基础设施负责人 〔根据上下文推断〕。",
+            "",
+            "## 摘要",
+            "本期围绕客户端 harness 与服务端推理层解耦展开，结合线上压测与运维边界讨论可控推理架构落地 [SEG-0001 - SEG-0024]。",
+            "",
+            "## 内容总结",
+            "| 时间段 | 主题 | 核心内容 | 锚点 |",
+            "|---|---|---|---|",
+            "| 00:00:00 - 00:06:00 | 架构解耦动机 | 客户端专注本地执行，服务端统一推理回路 | [SEG-0001 - SEG-0012] |",
+            "| 00:06:00 - 00:12:00 | 规模化边界与失败模式 | 缓存抖动、重试风暴与可审计回滚约束 | [SEG-0013 - SEG-0024] |",
+            "",
+            "- **解耦原则**：不重造 harness，优先掌控推理状态与观测链路 [SEG-0005 - SEG-0012]。",
+            "",
+            "## 核心 Takeaway",
+            "1. **优先掌控推理状态而非重写编排层**：适用于多端共用工具回路的工程团队 [SEG-0005 - SEG-0012]。",
+            "2. **压测必须覆盖尾延迟与回滚点**：避免把单机 demo 流畅度误判为生产能力 [SEG-0017 - SEG-0024]。",
+            "",
+        ]
+        full_lines = [
+            *front_sections,
+            "## 逐字精炼稿",
+            "",
+            "### 00:00:00 - 00:06:00 ｜ 为什么要保留 Harness 并掌控推理层",
+            "",
+            host_turn_1,
+            "",
+            guest_turn_1,
+            "",
+            "### 00:06:00 - 00:12:00 ｜ 规模化落地的性能边界与工程约束",
+            "",
+            host_turn_2,
+            "",
+            guest_turn_2,
+        ]
+        digest_path.write_text("\n".join(full_lines), encoding="utf-8")
+
+        report = validate_digest(self.vault, "ep-podcast-6sec", digest_path)
+        self.assertTrue(report["valid"], report["errors"])
+        self.assertEqual(report["coverage"]["coverage_ratio"], 1.0)
+        qm = report["quality_metrics"]
+        self.assertEqual(qm["block_count"], 2)
+        self.assertEqual(qm["under_detailed_blocks"], [])
+        self.assertEqual(qm["coarse_blocks"], [])
+        self.assertGreaterEqual(qm["retention_ratio"], 0.12)
+
+        # Removing 逐字精炼稿 must fail coverage even though front overview sections cite SEG ranges.
+        digest_path.write_text("\n".join(front_sections), encoding="utf-8")
+        no_body_report = validate_digest(self.vault, "ep-podcast-6sec", digest_path)
+        self.assertFalse(no_body_report["valid"])
+        self.assertIn(ErrorCode.MISSING_SEGMENT, {e["error_code"] for e in no_body_report["errors"]})
+        self.assertEqual(no_body_report["coverage"]["covered_segments"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

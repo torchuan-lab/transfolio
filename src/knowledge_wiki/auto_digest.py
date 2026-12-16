@@ -280,11 +280,17 @@ _KIND_GUIDANCE = {
         "benchmarks and experimental conditions, and identify missing inputs for virtual re-implementation."
     ),
     "transcript": (
-        "Draft in windows of 200 lines or 3–5 minutes in chronological order. Cover every non-empty "
-        "segment with [SEG-xxxx] IDs or precise timestamp windows. Keep blocks within 10 minutes and "
-        "12,000 source characters. Preserve speaker turns, arguments, concrete examples, demos, numbers "
-        "and late sections with substantive detail (target >=15% body-char retention for EN->ZH, >=12% per "
-        "block; >=30% for ZH->ZH, >=20% per block; never collapse 3-5 minutes into 2 generic sentences). "
+        "Structure deep podcast/video digests (YouTube, Podcast, Bilibili, etc.) into six ordered sections "
+        "(in the target language): 节目介绍 (Show Info), 人物介绍 (Speakers, identifying speakers from metadata, "
+        "Shownotes, introductions, and dialogue context; mark inferred identities 〔根据上下文推断〕 and never "
+        "fabricate bios), 摘要 (Summary), 内容总结 (Content Summary with a compact timestamp chapter table and "
+        "thematic synthesis), 核心 Takeaway (3–7 concrete takeaways with boundary conditions and anchors), and "
+        "逐字精炼稿 (Refined First-Person Transcript). In 逐字精炼稿, draft chronologically in 3–5 minute chapters "
+        "(### HH:MM:SS - HH:MM:SS ｜ Topic), strictly within 10 minutes and 12,000 source characters per block, "
+        "covering every non-empty segment with [SEG-xxxx] IDs. Attribute each speaking turn to the identified "
+        "speaker and write strictly in first person (我/我们), never third-person reporting, stripping filler "
+        "while preserving arguments, concrete examples, demos, numbers, caveats, and late sections (target "
+        "18%–30% body-char retention for EN->ZH, >=12% per block; 35%–55% for ZH->ZH, >=20% per block). "
         "Use 〔原转录含混〕 for unresolved ASR. For earnings calls separate Prepared Remarks and Q&A, "
         "preserving GAAP/Non-GAAP, units, YoY/QoQ, and guidance ranges and assumptions."
     ),

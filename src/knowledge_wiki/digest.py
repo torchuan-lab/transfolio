@@ -63,8 +63,22 @@ _SKIM_SECTIONS = {
     "navigation": r"导航|目录|章节|\bnavigation\b|\bcontents\b|\boutline\b|\bchapters\b",
 }
 _OVERVIEW_HEADING_RE = re.compile(
-    r"(?:摘要(?:与要点)?|速览|概览|导航|目录|summary|overview|navigation|(?:table of )?contents)"
-    r"(?:\s*[/｜|：:]\s*.*)?", re.IGNORECASE,
+    r"(?:(?:\d+[.、]|[一二三四五六七八九十]+、)\s*)?"
+    r"(?:"
+    r"节目介绍|单集介绍|视频介绍|播客介绍|节目信息|单集信息|视频信息|"
+    r"人物介绍|嘉宾介绍|主讲人介绍|说话人介绍|出场人物|说话人与嘉宾|"
+    r"摘要(?:与要点)?|内容摘要|核心摘要|速览|概览|"
+    r"内容总结|全文总结|要点总结|主题总结|结构化总结|"
+    r"核心\s*takeaways?|核心要点|核心结论|核心洞见|核心启发|核心收获|关键结论|关键要点|关键证据|"
+    r"导航|目录|章节导航|内容导航|原始证据|证据来源|参考资料|延伸链接|"
+    r"(?:show|episode|program|video)\s+(?:info|overview|introduction|metadata)|"
+    r"speakers?|guests?|participants?|speaker\s+profiles?|hosts?\s*(?:&|and)\s*guests?|cast|"
+    r"(?:executive\s+|content\s+|structured\s+)?summary|overview|synthesis|"
+    r"(?:key\s+)?takeaways?|key\s+(?:insights?|points|evidence)|"
+    r"navigation|(?:table of )?contents|source\s+evidence|references"
+    r")"
+    r"(?:\s*(?:[/｜|：:]\s*.*|[(（][^()（）]{1,40}[)）]))?",
+    re.IGNORECASE,
 )
 _DEEP_SECTIONS = {
     "paper": {
