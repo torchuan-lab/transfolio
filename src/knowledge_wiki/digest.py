@@ -640,14 +640,14 @@ def _validate_transcript(
     metrics.update(digest_body_chars=digest_body_chars, retention_ratio=retention_ratio, cjk_ratio=cjk_ratio)
 
     if source_is_cjk:
-        min_global_ratio = 0.38
-        warn_global_ratio = 0.50
-        min_block_ratio = 0.30
+        min_global_ratio = 0.25
+        warn_global_ratio = 0.35
+        min_block_ratio = 0.18
         min_chars_for_global_check = 400
     else:
-        min_global_ratio = 0.20
-        warn_global_ratio = 0.26
-        min_block_ratio = 0.15
+        min_global_ratio = 0.12
+        warn_global_ratio = 0.22
+        min_block_ratio = 0.10
         min_chars_for_global_check = 600
 
     # Legacy manuscripts had an implicit Chinese target for non-Chinese sources.

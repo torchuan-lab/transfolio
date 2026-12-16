@@ -282,7 +282,9 @@ _KIND_GUIDANCE = {
     "transcript": (
         "Draft in windows of 200 lines or 3–5 minutes in chronological order. Cover every non-empty "
         "segment with [SEG-xxxx] IDs or precise timestamp windows. Keep blocks within 10 minutes and "
-        "12,000 source characters. Preserve speaker turns, arguments, examples, numbers and late sections. "
+        "12,000 source characters. Preserve speaker turns, arguments, concrete examples, demos, numbers "
+        "and late sections with substantive detail (target >=15% body-char retention for EN->ZH, >=12% per "
+        "block; >=30% for ZH->ZH, >=20% per block; never collapse 3-5 minutes into 2 generic sentences). "
         "Use 〔原转录含混〕 for unresolved ASR. For earnings calls separate Prepared Remarks and Q&A, "
         "preserving GAAP/Non-GAAP, units, YoY/QoQ, and guidance ranges and assumptions."
     ),

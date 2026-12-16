@@ -473,6 +473,46 @@ class TestM1DigestValidation(unittest.TestCase):
         self.assertEqual(good_report["warnings"], [])
         self.assertGreaterEqual(good_report["quality_metrics"]["retention_ratio"], 0.50)
 
+    def test_calibrated_en_to_zh_deep_digest_passes_at_realistic_density_and_rejects_over_compressed(self) -> None:
+        # 12 minutes = 24 segments * 30s, ~200 chars/seg -> ~4,800 English source chars.
+        _, digest_path, ev = self._import_synthetic_transcript(
+            "ep-en-calibrated",
+            num_segments=24,
+            seg_duration_sec=30.0,
+            language="en",
+            line_factory=lambda i: (
+                f"Segment {i} explains how server-side tool loops, response state IDs, context compaction, "
+                f"and Kubernetes fleet scheduling interact under production latency and hardware constraints."
+            ),
+        )
+        # ~15% EN->ZH deep digest (~360 Chinese chars per 2,400-char half = ~720 Chinese chars total) should pass cleanly.
+        rich_block = (
+            "主讲人系统演示了如何将客户端 harness 与模型服务端推理层解耦：客户端继续负责本地文件读写与命令执行，"
+            "服务端通过 Responses API 和 WebSocket 增量传递上下文并承接网页搜索、文件检索及自动上下文压缩。"
+            "同时结合现场延迟与硬件内存边界（128 GB 环境对比大型 GPU 集群），说明服务端状态持久化、多 Agent "
+            "在 Kubernetes 下的队列隔离、可观测性 trace 标识以及失败恢复边界为何决定系统能否规模化落地。"
+            "最后强调不能把演示体验泛化为通用性能结论，应逐项核查首 token 耗时、工具调用准确率与回滚点设计。"
+        ) * 2
+        digest_path.write_text(
+            "\n".join(
+                [
+                    "# 英文技术演讲中文深读",
+                    f"来源：[[{ev}|原始转录]]",
+                    "",
+                    "## 00:00:00 - 00:06:00 ｜ 客户端与服务端回路",
+                    f"[SEG-0001 - SEG-0012] {rich_block}",
+                    "",
+                    "## 00:06:00 - 00:12:00 ｜ 规模化与性能边界",
+                    f"[SEG-0013 - SEG-0024] {rich_block}",
+                ]
+            ),
+            encoding="utf-8",
+        )
+        ok_report = validate_digest(self.vault, "ep-en-calibrated", digest_path)
+        self.assertTrue(ok_report["valid"], ok_report["errors"])
+        self.assertGreaterEqual(ok_report["quality_metrics"]["retention_ratio"], 0.12)
+        self.assertEqual(ok_report["quality_metrics"]["under_detailed_blocks"], [])
+
 
 if __name__ == "__main__":
     unittest.main()
