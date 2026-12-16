@@ -35,8 +35,15 @@ def is_apple_silicon() -> bool:
     return platform.system() == "Darwin" and platform.machine().lower() in ("arm64", "aarch64")
 
 
+def _default_asr_base_dir() -> Path:
+    root = package_root()
+    if (root / "pyproject.toml").is_file() and (root / "src" / "knowledge_wiki").is_dir():
+        return root
+    return Path.home() / ".local" / "share" / "transfolio"
+
+
 def asr_venv_dir(*, pkg_root: Path | None = None) -> Path:
-    return (pkg_root or package_root()) / ".venv-asr"
+    return (pkg_root or _default_asr_base_dir()) / ".venv-asr"
 
 
 def asr_venv_python(*, pkg_root: Path | None = None) -> Path:
@@ -44,7 +51,7 @@ def asr_venv_python(*, pkg_root: Path | None = None) -> Path:
 
 
 def asr_runtime_dir(*, pkg_root: Path | None = None) -> Path:
-    return (pkg_root or package_root()) / ".asr-runtime"
+    return (pkg_root or _default_asr_base_dir()) / ".asr-runtime"
 
 
 def asr_state_file(*, pkg_root: Path | None = None) -> Path:
@@ -271,8 +278,24 @@ def setup_local_asr(
                 progress_fn(
                     f"[transfolio] [2/3] Installing {', '.join(spec['packages'])} into .venv-asr (this may take 1-5 minutes)..."
                 )
+            import shutil
+
+            uv_bin = shutil.which("uv")
+            if uv_bin:
+                install_cmd = [uv_bin, "pip", "install", "--python", str(vpy), *spec["packages"]]
+            else:
+                # Upgrade bundled pip/packaging first so older CPython ensurepip (e.g. pip 24.3)
+                # does not fail parsing modern PEP 508 markers in mlx-audio dependencies.
+                subprocess.run(
+                    [str(vpy), "-m", "pip", "install", "--disable-pip-version-check", "--upgrade", "pip", "packaging"],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    timeout=120,
+                )
+                install_cmd = [str(vpy), "-m", "pip", "install", "--disable-pip-version-check", *spec["packages"]]
             pip_proc = subprocess.run(
-                [str(vpy), "-m", "pip", "install", "--disable-pip-version-check", *spec["packages"]],
+                install_cmd,
                 capture_output=True,
                 text=True,
                 check=False,

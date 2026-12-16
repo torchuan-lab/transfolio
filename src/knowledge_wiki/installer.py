@@ -1601,7 +1601,13 @@ def run_interactive_setup(
             print_fn(f"  {_style('!', '31')} MCP 注册失败 ({err['client']}): {err['error']}")
 
     # Summary & quick-start tips
-    print_fn(_style("\n=== 安装完成 ===", "1;32"))
+    if asr_result.get("error"):
+        print_fn(_style("\n=== 安装完成（注意：语音 ASR 尚未配置成功）===", "1;33"))
+        print_fn(f"  {_style('!', '31')} 本地/远程 ASR 配置失败：{asr_result['error']}")
+        retry_engine = "qwen3-asr" if asr_result.get("action") == "local_qwen3" else "whisper"
+        print_fn(f"  {_style('→', '33')} 请稍后单独运行 `{cli_cmd} asr setup --engine {retry_engine}` 完成 ASR 配置。\n")
+    else:
+        print_fn(_style("\n=== 安装完成 ===", "1;32"))
     if shim_result.get("installed") and not doctor["bin_dir_in_path"]:
         cmd_label = " / ".join(f"`{Path(p).name}`" for p in shim_result.get("installed_shims", [])) or f"`{cli_cmd}`"
         print_fn(_style(f"⚠ 先在当前终端执行以下命令，让 {cmd_label} 立即生效：", "1;33"))

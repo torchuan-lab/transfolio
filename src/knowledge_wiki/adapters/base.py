@@ -41,6 +41,30 @@ _NETWORK_BLOCK_PATTERNS = (
 )
 
 
+_TUN_FAKE_IP_V4 = ipaddress.ip_network("198.18.0.0/15")  # RFC 2544 TUN Fake-IP (Clash/Surge/Mihomo)
+_TEREDO_V6 = ipaddress.ip_network("2001::/32")  # RFC 4380 Teredo / dummy AAAA alongside public IPv4
+
+
+def _is_blocked_address(
+    address: ipaddress.IPv4Address | ipaddress.IPv6Address,
+    *,
+    is_literal_ip: bool,
+) -> bool:
+    if address.is_multicast or address.is_loopback or address.is_link_local or address.is_unspecified:
+        return True
+    if address.is_global:
+        return False
+    if is_literal_ip:
+        return True
+    # Allow TUN Fake-IP (198.18.0.0/15) and Teredo/dummy AAAA (2001::/32) when resolved
+    # from a public domain name, while still strictly blocking RFC 1918 / ULA / loopback / link-local.
+    if isinstance(address, ipaddress.IPv4Address) and address in _TUN_FAKE_IP_V4:
+        return False
+    if isinstance(address, ipaddress.IPv6Address) and address in _TEREDO_V6:
+        return False
+    return True
+
+
 def validate_http_url(url: str, *, allow_private: bool = False) -> str:
     """Validate an HTTP(S) URL and, by default, reject non-public destinations."""
     try:
@@ -53,10 +77,13 @@ def validate_http_url(url: str, *, allow_private: bool = False) -> str:
         raise URLError(f"Unsupported HTTP URL: {url}")
     if allow_private:
         return url.strip()
-    if hostname.lower() == "localhost" or hostname.lower().endswith(".localhost"):
+    lower_host = hostname.lower().rstrip(".")
+    if lower_host == "localhost" or lower_host.endswith((".localhost", ".local", ".internal")):
         raise URLError(f"Blocked non-public host {hostname!r}")
+    is_literal_ip = False
     try:
         addresses = [ipaddress.ip_address(hostname)]
+        is_literal_ip = True
     except ValueError:
         try:
             addresses = [ipaddress.ip_address(item[4][0]) for item in socket.getaddrinfo(
@@ -65,7 +92,7 @@ def validate_http_url(url: str, *, allow_private: bool = False) -> str:
             )]
         except (socket.gaierror, OSError):
             addresses = []
-    if any(not address.is_global or address.is_multicast for address in addresses):
+    if any(_is_blocked_address(address, is_literal_ip=is_literal_ip) for address in addresses):
         raise URLError(f"Blocked non-public IP address {hostname!r}")
     return url.strip()
 

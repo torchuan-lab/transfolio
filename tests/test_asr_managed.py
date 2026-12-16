@@ -526,6 +526,47 @@ class TestManagedAsr(unittest.TestCase):
         self.assertTrue(any("[2/3] Installing " in m for m in full_messages))
         self.assertTrue(any("[3/3] Configured local ASR (whisper /" in m for m in full_messages))
 
+    def test_setup_local_asr_prefers_uv_and_upgrades_pip_on_fallback_and_uses_persistent_wheel_dir(self) -> None:
+        cmds: list[list[str]] = []
+        fake_check = subprocess.CompletedProcess([], 1, "", "")
+        fake_ok = subprocess.CompletedProcess([], 0, "", "")
+
+        def fake_run(cmd, *args, **kwargs):
+            cmds.append(list(cmd))
+            if "-m" in cmd and "venv" in cmd:
+                vpy = asr_manager.asr_venv_python(pkg_root=self.root)
+                vpy.parent.mkdir(parents=True, exist_ok=True)
+                vpy.write_text("#!/bin/sh\n", encoding="utf-8")
+                return fake_ok
+            if "-c" in cmd:
+                return fake_check
+            return fake_ok
+
+        # 1. With uv on PATH, uses `uv pip install --python <vpy>`.
+        with (
+            mock.patch("shutil.which", return_value="/usr/local/bin/uv"),
+            mock.patch.object(asr_manager.subprocess, "run", side_effect=fake_run),
+        ):
+            setup_local_asr(self.vault, engine="whisper", port=8014, pkg_root=self.root, install_deps=True)
+        self.assertTrue(any(c[:4] == ["/usr/local/bin/uv", "pip", "install", "--python"] for c in cmds))
+
+        # 2. Without uv on PATH, upgrades pip + packaging before installing engine packages.
+        cmds.clear()
+        with (
+            mock.patch("shutil.which", return_value=None),
+            mock.patch.object(asr_manager.subprocess, "run", side_effect=fake_run),
+        ):
+            setup_local_asr(self.vault, engine="whisper", port=8014, pkg_root=self.root, install_deps=True)
+        upgrade_cmds = [c for c in cmds if "--upgrade" in c and "packaging" in c]
+        self.assertEqual(len(upgrade_cmds), 1)
+
+        # 3. Packaged wheel layout (no pyproject.toml at package_root) stores .venv-asr persistently under ~/.local/share/transfolio.
+        with mock.patch.object(asr_manager, "package_root", return_value=self.root / "site-packages"):
+            self.assertEqual(
+                asr_manager.asr_venv_dir(),
+                Path(os.environ["HOME"]) / ".local" / "share" / "transfolio" / ".venv-asr",
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -62,10 +62,28 @@ class TestMcpProfilesAndExtensions(unittest.TestCase):
         for url in (
             "file:///etc/hosts", "ftp://example.test/file", "http://127.0.0.1:8000/",
             "http://localhost/", "http://169.254.169.254/latest/meta-data/", "http://224.0.0.1/",
+            "http://198.18.0.1/", "http://[2001::1]/", "http://nas.local/", "http://db.internal/",
         ):
             with self.subTest(url=url), self.assertRaises(URLError):
                 validate_http_url(url)
         self.assertEqual(validate_http_url("http://127.0.0.1/", allow_private=True), "http://127.0.0.1/")
+
+        # Public domains resolving via Clash/Surge TUN Fake-IP (198.18.0.0/15) or Teredo/dummy AAAA (2001::1)
+        # alongside a public IPv4 must be allowed, while DNS rebinding to loopback/RFC1918 stays blocked.
+        def _fake_addrinfo(ips):
+            return [(2, 1, 6, "", (ip, 443)) for ip in ips]
+
+        with mock.patch("knowledge_wiki.adapters.base.socket.getaddrinfo", return_value=_fake_addrinfo(["185.45.5.35", "2001::1"])):
+            self.assertEqual(validate_http_url("https://www.youtube.com/api/timedtext"), "https://www.youtube.com/api/timedtext")
+        with mock.patch("knowledge_wiki.adapters.base.socket.getaddrinfo", return_value=_fake_addrinfo(["198.18.0.42"])):
+            self.assertEqual(validate_http_url("https://www.youtube.com/api/timedtext"), "https://www.youtube.com/api/timedtext")
+        for bad_ips in (["185.45.5.35", "127.0.0.1"], ["192.168.1.10"], ["10.0.0.5"], ["169.254.169.254"]):
+            with (
+                self.subTest(bad_ips=bad_ips),
+                mock.patch("knowledge_wiki.adapters.base.socket.getaddrinfo", return_value=_fake_addrinfo(bad_ips)),
+                self.assertRaises(URLError),
+            ):
+                validate_http_url("https://rebind.example.com/")
 
     def test_redirect_handler_blocks_file_and_private_redirects(self):
         from urllib.request import Request

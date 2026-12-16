@@ -314,6 +314,7 @@ def _ytdlp_py_extract_info(canonical_url: str) -> dict[str, Any] | None:
         "quiet": True,
         "no_warnings": True,
         "skip_download": True,
+        "ignore_no_formats_error": True,
         "noplaylist": True,
         "extractor_args": {"youtube": {"player_client": ["android", "web"]}},
     }
