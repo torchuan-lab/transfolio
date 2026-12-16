@@ -506,7 +506,7 @@ class YoutubeAdapter:
         )
 
         if is_youtube_channel_or_playlist_url(url):
-            ch = inspect_youtube_channel(url, limit=15, fetcher=fetcher)
+            ch = inspect_youtube_channel(url, limit=15, fetcher=fetcher, include_shorts=bool(episode_hint))
             items = ch["items"]
             if episode_hint:
                 hint = episode_hint.strip().lower()

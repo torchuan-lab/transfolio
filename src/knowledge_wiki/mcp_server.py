@@ -484,6 +484,11 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
             "properties": {
                 "url": {"type": "string", "description": "YouTube channel/playlist or Podcast RSS/Apple show URL."},
                 "limit": {"type": "integer", "default": 10, "description": "Maximum number of recent items."},
+                "include_shorts": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": "Include YouTube Shorts / short clips (<= 3 min) when listing a YouTube channel.",
+                },
                 "vault": {"type": "string", "description": "Optional Vault path."},
             },
             "required": ["url"],
@@ -511,6 +516,11 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 },
                 "link_topic": {"type": "string", "description": "Optional Vault wiki topic ID associated with this feed."},
                 "limit": {"type": "integer", "default": 10, "description": "Number of recent items to preview."},
+                "include_shorts": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": "Include YouTube Shorts / short clips in the initial preview.",
+                },
                 "vault": {"type": "string", "description": "Optional Vault path."},
             },
         },
@@ -564,6 +574,11 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 "sub_id": {"type": "string", "description": "Optional subscription ID (omit to check all)."},
                 "limit": {"type": "integer", "default": 10, "description": "Max items per subscription."},
                 "mark_seen": {"type": "boolean", "default": False, "description": "Update seen watermark after checking."},
+                "include_shorts": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": "Include YouTube Shorts / short clips (<= 3 min) when checking YouTube channels.",
+                },
                 "vault": {"type": "string", "description": "Optional Vault path."},
             },
         },
@@ -1029,7 +1044,13 @@ class KnowledgeWikiMcpServer:
                 url = str(args.get("url") or "").strip()
                 if not url:
                     raise WikiError(ErrorCode.INVALID_INPUT, "Missing required argument: url")
-                data = list_episodes(vault, url, limit=int(args.get("limit", 10)), fetcher=self.fetcher)
+                data = list_episodes(
+                    vault,
+                    url,
+                    limit=int(args.get("limit", 10)),
+                    fetcher=self.fetcher,
+                    include_shorts=bool(args.get("include_shorts", False)),
+                )
             elif name == "wiki_feed_add":
                 cats = [str(c) for c in (args.get("categories") or [])] if args.get("categories") else None
                 data = add_subscription(
@@ -1041,6 +1062,7 @@ class KnowledgeWikiMcpServer:
                     link_topic=args.get("link_topic"),
                     limit=int(args.get("limit", 10)),
                     fetcher=self.fetcher,
+                    include_shorts=bool(args.get("include_shorts", False)),
                 )
             elif name == "wiki_feed_list":
                 subs = list_subscriptions(vault)
@@ -1057,6 +1079,7 @@ class KnowledgeWikiMcpServer:
                     limit=int(args.get("limit", 10)),
                     mark_seen=bool(args.get("mark_seen", False)),
                     fetcher=self.fetcher,
+                    include_shorts=bool(args.get("include_shorts", False)),
                 )
             elif name == "wiki_feed_policy":
                 data = update_subscription_policy(

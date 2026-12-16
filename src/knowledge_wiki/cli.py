@@ -337,6 +337,11 @@ def build_parser() -> argparse.ArgumentParser:
         default=10,
         help="Maximum number of recent items to list (default: 10).",
     )
+    p_eps.add_argument(
+        "--include-shorts",
+        action="store_true",
+        help="Include YouTube Shorts / short clips (<= 3 min) when listing a YouTube channel.",
+    )
 
     # folio feed {add,list,remove,check}
     p_feed = sub.add_parser(
@@ -387,6 +392,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_fadd.add_argument("--region", metavar="CC", help="Fallback Apple Podcasts storefront.")
     p_fadd.add_argument("--rss-fallback", metavar="URL", help="Public RSS fallback for a Bilibili channel.")
     p_fadd.add_argument("--show-group", metavar="ID", help="Associate video and podcast subscriptions for one show.")
+    p_fadd.add_argument(
+        "--include-shorts",
+        action="store_true",
+        help="Include YouTube Shorts / short clips in the initial preview.",
+    )
 
     p_flist = feed_sub.add_parser("list", help="List all subscriptions in the Vault (read-only).")
     _add_human_option(p_flist)
@@ -419,6 +429,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--mark-seen",
         action="store_true",
         help="Record inspected items into seen_item_ids watermark.",
+    )
+    p_fchk.add_argument(
+        "--include-shorts",
+        action="store_true",
+        help="Include YouTube Shorts / short clips (<= 3 min) when checking YouTube channels.",
     )
     p_policy = feed_sub.add_parser(
         "policy", help="Update subscription automation policy."
@@ -1361,7 +1376,12 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
         if cmd == "episodes":
-            data = list_episodes(vault, args.url, limit=args.limit)
+            data = list_episodes(
+                vault,
+                args.url,
+                limit=args.limit,
+                include_shorts=args.include_shorts,
+            )
             _emit_result(cmd, data, human=human)
             return 0
 
@@ -1397,6 +1417,7 @@ def main(argv: list[str] | None = None) -> int:
                     region=args.region,
                     rss_fallback=args.rss_fallback,
                     canonical_show_group=args.show_group,
+                    include_shorts=args.include_shorts,
                 )
             elif action == "list":
                 subs = list_subscriptions(vault)
@@ -1409,6 +1430,7 @@ def main(argv: list[str] | None = None) -> int:
                     sub_id=args.sub_id,
                     limit=args.limit,
                     mark_seen=args.mark_seen,
+                    include_shorts=args.include_shorts,
                 )
             elif action == "policy":
                 clear_since = (

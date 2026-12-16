@@ -82,6 +82,7 @@ _IR_FEED_RE = re.compile(
 )
 VALID_SUBSCRIPTION_MODES = ("notify", "capture", "skim", "digest")
 DEFAULT_MIN_DURATION_SECONDS = 300
+YOUTUBE_SHORT_MAX_SECONDS = 180
 DEFAULT_BACKFILL_LIMIT = 10
 _VIDEO_KINDS = {"youtube_channel", "bilibili_channel"}
 _SHOW_GROUP_KINDS = _VIDEO_KINDS | {"podcast_rss"}
@@ -345,9 +346,31 @@ def is_youtube_channel_or_playlist_url(url: str) -> bool:
     return parse_youtube_container_url(url) is not None
 
 
-def _parse_youtube_atom_feed(xml_bytes: bytes, *, limit: int) -> tuple[str, list[dict[str, Any]]]:
+def _is_youtube_short_item(item: dict[str, Any]) -> bool:
+    """Return True for YouTube Shorts (/shorts/ URLs) or short clips up to 3 minutes."""
+    if item.get("is_youtube_short"):
+        return True
+    duration = item.get("duration_seconds")
+    return isinstance(duration, (int, float)) and 0 < duration <= YOUTUBE_SHORT_MAX_SECONDS
+
+
+def _parse_youtube_atom_feed(
+    xml_bytes: bytes,
+    *,
+    limit: int | None = 15,
+    prefer_author_name: bool = False,
+) -> tuple[str, list[dict[str, Any]]]:
     root = ET.fromstring(xml_bytes)
-    channel_name = (root.findtext("atom:title", "", _YT_ATOM_NS) or "").strip() or "YouTube Channel"
+    feed_title = (root.findtext("atom:title", "", _YT_ATOM_NS) or "").strip()
+    channel_name = feed_title or "YouTube Channel"
+    if prefer_author_name:
+        author_name = (
+            root.findtext("atom:entry/atom:author/atom:name", "", _YT_ATOM_NS)
+            or root.findtext("atom:author/atom:name", "", _YT_ATOM_NS)
+            or ""
+        ).strip()
+        if author_name:
+            channel_name = author_name
     items: list[dict[str, Any]] = []
     for entry in root.findall("atom:entry", _YT_ATOM_NS):
         video_id = (entry.findtext("yt:videoId", "", _YT_ATOM_NS) or "").strip()
@@ -359,19 +382,26 @@ def _parse_youtube_atom_feed(xml_bytes: bytes, *, limit: int) -> tuple[str, list
             continue
         title = " ".join((entry.findtext("atom:title", "", _YT_ATOM_NS) or "").split()).strip() or f"Video {video_id}"
         published = (entry.findtext("atom:published", "", _YT_ATOM_NS) or "")[:10]
-        items.append(
-            {
-                "source_id": f"youtube-{video_id}",
-                "video_id": video_id,
-                "title": title,
-                "url": f"https://www.youtube.com/watch?v={video_id}",
-                "published": published,
-                "duration_seconds": None,
-            }
-        )
+        is_short = False
+        for link_el in entry.findall("atom:link", _YT_ATOM_NS):
+            href = str(link_el.attrib.get("href") or "").strip().lower()
+            if "/shorts/" in href:
+                is_short = True
+                break
+        item: dict[str, Any] = {
+            "source_id": f"youtube-{video_id}",
+            "video_id": video_id,
+            "title": title,
+            "url": f"https://www.youtube.com/watch?v={video_id}",
+            "published": published,
+            "duration_seconds": None,
+        }
+        if is_short:
+            item["is_youtube_short"] = True
+        items.append(item)
         if links := _episode_peer_urls(entry.findtext("media:group/media:description", "", _YT_ATOM_NS)):
             items[-1]["peer_urls"] = links
-        if len(items) >= limit:
+        if limit is not None and len(items) >= limit:
             break
     return channel_name, items
 
@@ -401,48 +431,79 @@ def _fill_youtube_durations(items: list[dict[str, Any]], http_get: HttpFetcher, 
             fill_metadata(item)
 
 
-def _ytdlp_flat_playlist(url: str, *, limit: int) -> tuple[str, str | None, list[dict[str, Any]]] | None:
+def _ytdlp_flat_playlist(
+    url: str,
+    *,
+    limit: int,
+    include_shorts: bool = False,
+) -> tuple[str, str | None, list[dict[str, Any]], int] | None:
     """Fallback channel/playlist listing via project-managed `yt_dlp` Python library (no host CLI)."""
     try:
         import yt_dlp
     except ImportError:
         return None
+    target_url = url.strip()
+    parsed = urlparse(target_url)
+    path_parts = [p for p in parsed.path.split("/") if p]
+    is_channel_root = (
+        bool(path_parts)
+        and path_parts[0] != "playlist"
+        and path_parts[-1].lower() not in {"videos", "shorts", "streams", "live", "featured", "podcasts"}
+    )
+    if is_channel_root and not include_shorts:
+        # Request the Videos tab directly so yt-dlp returns videos instead of channel tab entries (Videos/Live/Shorts).
+        target_url = f"{parsed.scheme}://{parsed.netloc}/{'/'.join(path_parts)}/videos"
+    fetch_end = max(1, limit) if include_shorts else max(limit * 3, 30)
     opts = {
         "quiet": True,
         "no_warnings": True,
         "extract_flat": True,
         "skip_download": True,
-        "playlistend": max(1, limit),
+        "playlistend": fetch_end,
     }
     try:
         with yt_dlp.YoutubeDL(opts) as ydl:
-            data = ydl.extract_info(url, download=False)
+            data = ydl.extract_info(target_url, download=False)
     except Exception:
         return None
     if not isinstance(data, dict):
         return None
     name = str(data.get("channel") or data.get("uploader") or data.get("title") or "YouTube Channel").strip()
+    if name.endswith(" - Videos"):
+        name = name.removesuffix(" - Videos").strip() or name
     channel_id = str(data.get("channel_id") or "").strip() or None
     items: list[dict[str, Any]] = []
-    for entry in (data.get("entries") or [])[:limit]:
+    filtered_shorts = 0
+    for entry in data.get("entries") or []:
         if not isinstance(entry, dict):
             continue
-        vid = str(entry.get("id") or "").strip()
-        if not vid:
+        if entry.get("_type") == "playlist":
             continue
+        vid = str(entry.get("id") or "").strip()
+        if not vid or _YT_CHANNEL_ID_RE.match(vid):
+            continue
+        entry_url = str(entry.get("url") or "").strip()
+        is_short_url = "/shorts/" in entry_url.lower()
+        duration = float(entry["duration"]) if isinstance(entry.get("duration"), (int, float)) else None
         raw_date = str(entry.get("upload_date") or "").strip()
         published = f"{raw_date[:4]}-{raw_date[4:6]}-{raw_date[6:8]}" if len(raw_date) == 8 and raw_date.isdigit() else ""
-        items.append(
-            {
-                "source_id": f"youtube-{vid}",
-                "video_id": vid,
-                "title": str(entry.get("title") or f"Video {vid}").strip(),
-                "url": f"https://www.youtube.com/watch?v={vid}",
-                "published": published,
-                "duration_seconds": float(entry["duration"]) if isinstance(entry.get("duration"), (int, float)) else None,
-            }
-        )
-    return name, channel_id, items
+        item: dict[str, Any] = {
+            "source_id": f"youtube-{vid}",
+            "video_id": vid,
+            "title": str(entry.get("title") or f"Video {vid}").strip(),
+            "url": f"https://www.youtube.com/watch?v={vid}",
+            "published": published,
+            "duration_seconds": duration,
+        }
+        if is_short_url:
+            item["is_youtube_short"] = True
+        if not include_shorts and _is_youtube_short_item(item):
+            filtered_shorts += 1
+            continue
+        items.append(item)
+        if len(items) >= limit:
+            break
+    return name, channel_id, items, filtered_shorts
 
 
 def inspect_youtube_channel(
@@ -450,6 +511,7 @@ def inspect_youtube_channel(
     *,
     limit: int = 15,
     fetcher: HttpFetcher | None = None,
+    include_shorts: bool = False,
 ) -> dict[str, Any]:
     """Resolve a YouTube channel or playlist URL into recent videos via official Atom feed or yt-dlp."""
     info = parse_youtube_container_url(url)
@@ -489,11 +551,84 @@ def inspect_youtube_channel(
                 ) from exc
 
     if feed_url:
+        # Live fast-path: YouTube's UULF uploads playlist contains only long-form videos (excludes Shorts).
+        if (
+            fetcher is None
+            and not include_shorts
+            and not playlist_id
+            and channel_id
+            and channel_id.startswith("UC")
+        ):
+            uulf_url = f"https://www.youtube.com/feeds/videos.xml?playlist_id=UULF{channel_id[2:]}"
+            try:
+                uulf_bytes = http_get(uulf_url, 25)
+                uulf_name, uulf_items = _parse_youtube_atom_feed(
+                    uulf_bytes, limit=None, prefer_author_name=True,
+                )
+                if uulf_items:
+                    # UULF already excludes Shorts; enrich a small window first to avoid excess watch-page fetches.
+                    first_window = uulf_items[: max(limit + 3, limit)]
+                    _fill_youtube_durations(first_window, http_get, live=True)
+                    kept: list[dict[str, Any]] = []
+                    filtered_shorts = 0
+                    for item in first_window:
+                        if _is_youtube_short_item(item):
+                            filtered_shorts += 1
+                            continue
+                        kept.append(item)
+                        if len(kept) >= limit:
+                            break
+                    if len(kept) < limit and len(uulf_items) > len(first_window):
+                        rest = uulf_items[len(first_window) :]
+                        _fill_youtube_durations(rest, http_get, live=True)
+                        for item in rest:
+                            if _is_youtube_short_item(item):
+                                filtered_shorts += 1
+                                continue
+                            kept.append(item)
+                            if len(kept) >= limit:
+                                break
+                    result: dict[str, Any] = {
+                        "kind": "youtube_channel",
+                        "name": uulf_name,
+                        "target": url.strip(),
+                        "resolved_feed_url": feed_url,
+                        "channel_id": channel_id,
+                        "playlist_id": playlist_id,
+                        "items": kept,
+                    }
+                    if filtered_shorts:
+                        result["filtered_shorts_count"] = filtered_shorts
+                    return result
+            except Exception:
+                # Fall back seamlessly to the standard channel Atom feed below.
+                pass
+
         try:
             xml_bytes = http_get(feed_url, 25)
-            name, items = _parse_youtube_atom_feed(xml_bytes, limit=limit)
-            _fill_youtube_durations(items, http_get, live=fetcher is None)
-            return {
+            raw_limit = limit if include_shorts else None
+            name, items = _parse_youtube_atom_feed(xml_bytes, limit=raw_limit)
+            filtered_shorts = 0
+            if not include_shorts:
+                non_short_url_items: list[dict[str, Any]] = []
+                for item in items:
+                    if item.get("is_youtube_short"):
+                        filtered_shorts += 1
+                    else:
+                        non_short_url_items.append(item)
+                _fill_youtube_durations(non_short_url_items, http_get, live=fetcher is None)
+                kept_items: list[dict[str, Any]] = []
+                for item in non_short_url_items:
+                    if _is_youtube_short_item(item):
+                        filtered_shorts += 1
+                        continue
+                    kept_items.append(item)
+                    if len(kept_items) >= limit:
+                        break
+                items = kept_items
+            else:
+                _fill_youtube_durations(items, http_get, live=fetcher is None)
+            result = {
                 "kind": "youtube_channel",
                 "name": name,
                 "target": url.strip(),
@@ -502,6 +637,9 @@ def inspect_youtube_channel(
                 "playlist_id": playlist_id,
                 "items": items,
             }
+            if filtered_shorts:
+                result["filtered_shorts_count"] = filtered_shorts
+            return result
         except Exception as exc:
             if fetcher is not None:
                 raise WikiError(
@@ -513,15 +651,15 @@ def inspect_youtube_channel(
 
     # Live fallback to yt-dlp --flat-playlist when handle HTML lacked channelId or Atom feed failed.
     if fetcher is None:
-        flat = _ytdlp_flat_playlist(url, limit=limit)
+        flat = _ytdlp_flat_playlist(url, limit=limit, include_shorts=include_shorts)
         if flat is not None:
-            name, detected_cid, items = flat
+            name, detected_cid, items, filtered_shorts = flat
             resolved_feed = (
                 f"https://www.youtube.com/feeds/videos.xml?channel_id={detected_cid}"
                 if detected_cid
                 else (feed_url or url.strip())
             )
-            return {
+            result = {
                 "kind": "youtube_channel",
                 "name": name,
                 "target": url.strip(),
@@ -530,6 +668,9 @@ def inspect_youtube_channel(
                 "playlist_id": playlist_id,
                 "items": items,
             }
+            if filtered_shorts:
+                result["filtered_shorts_count"] = filtered_shorts
+            return result
 
     raise WikiError(
         ErrorCode.FETCH_FAILED,
@@ -582,7 +723,7 @@ def _ir_article_previews(
 def _discovery_fields(data: dict[str, Any]) -> dict[str, Any]:
     return {
         key: data[key]
-        for key in ("discovery_route", "cooldown_until", "bilibili_blocked", "warnings")
+        for key in ("discovery_route", "cooldown_until", "bilibili_blocked", "warnings", "filtered_shorts_count")
         if key in data
     }
 
@@ -1125,11 +1266,13 @@ def is_short_clip_duration(duration_seconds: float | int | None) -> bool:
 
 def episode_display_fields(item: dict[str, Any], index: int, capture_status: str) -> dict[str, Any]:
     duration = item.get("duration_seconds")
+    is_yt_short = bool(item.get("is_youtube_short"))
+    cleaned = {k: v for k, v in item.items() if k != "is_youtube_short"}
     return {
-        **item,
+        **cleaned,
         "index": index,
         "duration_display": format_duration_display(duration),
-        "is_short_clip": is_short_clip_duration(duration),
+        "is_short_clip": is_yt_short or is_short_clip_duration(duration),
         "capture_status": capture_status,
         "already_captured": capture_status == "captured",
     }
@@ -1175,6 +1318,7 @@ def list_episodes(
     *,
     limit: int = 10,
     fetcher: HttpFetcher | None = None,
+    include_shorts: bool = False,
 ) -> dict[str, Any]:
     """Inspect recent YouTube videos or public RSS/Atom entries without writing to the Vault."""
     mid = parse_bilibili_space_url(url)
@@ -1194,7 +1338,7 @@ def list_episodes(
             cooldown_until=cooldown,
         )
     elif is_youtube_channel_or_playlist_url(url):
-        info = inspect_youtube_channel(url, limit=limit, fetcher=fetcher)
+        info = inspect_youtube_channel(url, limit=limit, fetcher=fetcher, include_shorts=include_shorts)
     else:
         info = inspect_podcast_feed(
             (existing_sub.get("resolved_feed_url") or url) if apple and existing_sub else url,
@@ -1284,6 +1428,7 @@ def add_subscription(
     region: str | None = None,
     rss_fallback: str | None = None,
     canonical_show_group: str | None = None,
+    include_shorts: bool = False,
 ) -> dict[str, Any]:
     """Subscribe to a YouTube channel/playlist, RSS/Atom feed, Apple show, or research topic."""
     if bool(url) == bool(query):
@@ -1334,7 +1479,12 @@ def add_subscription(
             )
             prefix = "bili"
         elif is_youtube_channel_or_playlist_url(url):
-            info = inspect_youtube_channel(url, limit=limit, fetcher=fetcher)
+            info = inspect_youtube_channel(
+                url,
+                limit=limit,
+                fetcher=fetcher,
+                include_shorts=include_shorts or (min_duration_seconds == 0),
+            )
             prefix = "yt"
         else:
             apple_sub = find_apple_subscription(vault, url) if apple else None
@@ -1474,6 +1624,7 @@ def update_subscription_policy(
     region: str | None = None,
     rss_fallback: str | None = None,
     canonical_show_group: str | None = None,
+    include_shorts: bool = False,
 ) -> dict[str, Any]:
     """Update explicitly supplied subscription policy fields."""
     with vault.write_lock():
@@ -1536,6 +1687,7 @@ def check_subscriptions(
     staged: bool = False,
     deferred_sub_ids: set[str] | None = None,
     can_start=None,
+    include_shorts: bool = False,
 ) -> dict[str, Any]:
     """Check one or all subscriptions for new uncaptured items."""
     subs = _load_subscriptions_raw(vault)
@@ -1569,7 +1721,13 @@ def check_subscriptions(
         apple = parse_apple_podcast_url(str(sub.get("target") or "")) if kind == "podcast_rss" else None
         try:
             if kind == "youtube_channel":
-                info = inspect_youtube_channel(sub["target"], limit=limit, fetcher=fetcher)
+                sub_include_shorts = include_shorts or (sub.get("min_duration_seconds") == 0)
+                info = inspect_youtube_channel(
+                    sub["target"],
+                    limit=limit,
+                    fetcher=fetcher,
+                    include_shorts=sub_include_shorts,
+                )
             elif kind == "bilibili_channel":
                 cooldown_until = _active_cooldown(cooldowns, sid, checked_at)
                 if fetcher is None and cooldown_until is None:

@@ -29,7 +29,7 @@ Capture writes evidence and source state. A ready source has a content-addressed
 
 ## Discover and select episodes
 
-Use `wiki_list_episodes` or `folio episodes "<url>"` for a channel, playlist, RSS feed, or podcast show. A `select_episode` response also provides `recent_episodes`. Display the latest 10 by default, or all if fewer. Skip full-container capture.
+Use `wiki_list_episodes` or `folio episodes "<url>"` for a channel, playlist, RSS feed, or podcast show. YouTube channel discovery and `feed check` filter out YouTube Shorts and short clips (`<= 3 min`) by default; pass `--include-shorts` (`include_shorts: true`) only when the user explicitly asks to include Shorts. A `select_episode` response also provides `recent_episodes`. Display the latest 10 by default, or all if fewer. Skip full-container capture.
 
 | 编号 | 标题 | 发布日期 | 时长 | 采集状态 |
 |---:|---|---|---|---|

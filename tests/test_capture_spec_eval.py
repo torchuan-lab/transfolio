@@ -164,22 +164,28 @@ class CaptureSpecEval(unittest.TestCase):
         self.assertTrue((self.root / repaired["metadata_path"]).is_file())
 
     def test_03_discovery_field_consistency(self):
-        card = list_episodes(self.vault, CHANNEL, fetcher=replay)
-        self.assertEqual(card["count"], 10)
-        self.assertTrue(card["ask_subscribe"])
-        short = next(item for item in card["items"] if item["is_short_clip"])
-        self.assertEqual(short["duration_seconds"], 87.0)
-        self.assertTrue(any((item["duration_seconds"] or 0) > 1800 for item in card["items"]))
-        unknown = next(item for item in card["items"] if item["duration_seconds"] is None)
+        # Default YouTube channel discovery filters out Shorts / short clips (<= 3 min).
+        default_card = list_episodes(self.vault, CHANNEL, fetcher=replay)
+        self.assertTrue(default_card["ask_subscribe"])
+        self.assertGreater(default_card.get("filtered_shorts_count", 0), 0)
+        self.assertFalse(any(item["is_short_clip"] for item in default_card["items"]))
+        self.assertTrue(any((item["duration_seconds"] or 0) > 1800 for item in default_card["items"]))
+        unknown = next(item for item in default_card["items"] if item["duration_seconds"] is None)
         self.assertFalse(unknown["is_short_clip"])
         with self.assertRaises(WikiError) as raised:
             self.capture(CHANNEL)
-        self.assertEqual(raised.exception.repair_hints["recent_episodes"], card["items"])
+        self.assertEqual(raised.exception.repair_hints["recent_episodes"], default_card["items"])
+
+        # Explicit include_shorts=True returns all 10 entries including Shorts labeled is_short_clip=True.
+        card = list_episodes(self.vault, CHANNEL, fetcher=replay, include_shorts=True)
+        self.assertEqual(card["count"], 10)
+        short = next(item for item in card["items"] if item["is_short_clip"])
+        self.assertEqual(short["duration_seconds"], 87.0)
         self.capture(short["url"])
         sub = add_subscription(self.vault, url=CHANNEL, fetcher=replay)["subscription"]
-        filtered = check_subscriptions(self.vault, sub_id=sub["sub_id"], fetcher=replay)["results"][0]
+        filtered = check_subscriptions(self.vault, sub_id=sub["sub_id"], fetcher=replay, include_shorts=True)["results"][0]
         self.assertFalse(filtered["ask_subscribe"])
-        latest = list_episodes(self.vault, CHANNEL, fetcher=replay)
+        latest = list_episodes(self.vault, CHANNEL, fetcher=replay, include_shorts=True)
         short_index = short["index"] - 1
         row = filtered["items"][short_index]
         self.assertEqual(row["capture_status"], "captured")

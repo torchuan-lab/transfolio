@@ -470,20 +470,21 @@ class TestFeedsAndSubscriptions(unittest.TestCase):
 
         self._set_capture_status("youtube-vid00000001", "ready")
         self._set_capture_status("youtube-vid00000002", "partial_transcript", last_error={"stage": "transcribe"})
-        # Capturing a YouTube channel without --episode must NOT hit WebArticleAdapter; it prompts episode selection + subscribe.
+        # Capturing a YouTube channel without --episode must NOT hit WebArticleAdapter; it prompts episode selection + subscribe,
+        # filtering out the 45s short clip (vid00000001) by default.
         with self.assertRaises(WikiError) as ctx:
             capture_url(self.vault, "https://www.youtube.com/@DwarkeshPatel", fetcher=self._fetch)
         self.assertEqual(ctx.exception.stage, "select_episode")
         hints = ctx.exception.repair_hints
         self.assertEqual(hints["container_kind"], "youtube_channel")
         self.assertTrue(hints["ask_subscribe"])
-        self.assertEqual(len(hints["recent_episodes"]), 2)
-        self.assertEqual([ep["capture_status"] for ep in hints["recent_episodes"]], ["captured", "partial"])
-        self.assertTrue(hints["recent_episodes"][0]["already_captured"])
-        self.assertEqual([ep["duration_display"] for ep in hints["recent_episodes"]], ["1 分钟", "-"])
-        self.assertEqual([ep["is_short_clip"] for ep in hints["recent_episodes"]], [True, False])
+        self.assertEqual(len(hints["recent_episodes"]), 1)
+        self.assertEqual([ep["source_id"] for ep in hints["recent_episodes"]], ["youtube-vid00000002"])
+        self.assertEqual([ep["capture_status"] for ep in hints["recent_episodes"]], ["partial"])
+        self.assertEqual([ep["duration_display"] for ep in hints["recent_episodes"]], ["-"])
+        self.assertEqual([ep["is_short_clip"] for ep in hints["recent_episodes"]], [False])
 
-        # Capturing with --episode resolves the video directly and attaches feed_discovery.ask_subscribe.
+        # Capturing with explicit --episode still resolves the short clip directly and attaches feed_discovery.ask_subscribe.
         cap = capture_url(
             self.vault,
             "https://www.youtube.com/@DwarkeshPatel",
@@ -494,8 +495,15 @@ class TestFeedsAndSubscriptions(unittest.TestCase):
         self.assertTrue(cap["feed_discovery"]["ask_subscribe"])
         self.assertEqual(cap["feed_discovery"]["container_kind"], "youtube_channel")
 
-        # Listing episodes now reflects already_captured=True for vid00000001.
-        eps = list_episodes(self.vault, "https://www.youtube.com/@DwarkeshPatel", fetcher=self._fetch)
+        # Listing episodes filters out shorts by default, and shows both when include_shorts=True.
+        eps_default = list_episodes(self.vault, "https://www.youtube.com/@DwarkeshPatel", fetcher=self._fetch)
+        self.assertEqual([item["source_id"] for item in eps_default["items"]], ["youtube-vid00000002"])
+        self.assertEqual(eps_default["filtered_shorts_count"], 1)
+        self.assertTrue(eps_default["ask_subscribe"])
+
+        eps = list_episodes(
+            self.vault, "https://www.youtube.com/@DwarkeshPatel", fetcher=self._fetch, include_shorts=True,
+        )
         self.assertTrue(eps["items"][0]["already_captured"])
         self.assertFalse(eps["items"][1]["already_captured"])
         self.assertEqual([item["capture_status"] for item in eps["items"]], ["captured", "partial"])
@@ -540,18 +548,26 @@ class TestFeedsAndSubscriptions(unittest.TestCase):
         st = vault_status(self.vault)
         self.assertEqual(st["subscriptions_count"], 3)
 
-        # 2) Check subscriptions: ep10 already captured -> only ep9 is new for podcast; 2 new for YT; 1 new for topic.
+        # 2) Check subscriptions: ep10 already captured -> only ep9 is new for podcast; 1 non-short new for YT; 1 new for topic.
         self._set_capture_status("youtube-vid00000001", "ready")
         self._set_capture_status("youtube-vid00000002", "partial_transcript", last_error={"stage": "transcribe"})
         chk = check_subscriptions(self.vault, fetcher=self._fetch)
         self.assertEqual(chk["checked_count"], 3)
         by_id = {r["sub_id"]: r for r in chk["results"]}
         self.assertEqual(by_id[yt_id]["new_count"], 1)
+        self.assertEqual(by_id[yt_id]["filtered_shorts_count"], 1)
         self.assertEqual(by_id[pod_id]["new_count"], 1)
         self.assertEqual(by_id[sub_topic["subscription"]["sub_id"]]["new_count"], 1)
         yt_items = by_id[yt_id]["items"]
-        self.assertEqual([item["capture_status"] for item in yt_items], ["captured", "partial"])
-        self.assertEqual([item["duration_display"] for item in yt_items], ["1 分钟", "-"])
+        self.assertEqual([item["capture_status"] for item in yt_items], ["partial"])
+        self.assertEqual([item["duration_display"] for item in yt_items], ["-"])
+
+        # With include_shorts=True, the captured 45s short clip is also visible.
+        chk_all = check_subscriptions(self.vault, sub_id=yt_id, fetcher=self._fetch, include_shorts=True)
+        self.assertEqual(
+            [item["capture_status"] for item in chk_all["results"][0]["items"]],
+            ["captured", "partial"],
+        )
 
         # 3) Check with mark_seen=True -> subsequent check shows 0 new items!
         check_subscriptions(self.vault, mark_seen=True, fetcher=self._fetch)
@@ -799,6 +815,77 @@ class TestFeedsAndSubscriptions(unittest.TestCase):
             list_episodes(self.vault, apple_show, fetcher=empty_itunes)
         self.assertEqual(miss.exception.error_code, ErrorCode.FETCH_FAILED)
         self.assertEqual(miss.exception.stage, "fetch_feed")
+
+    def test_youtube_channel_filters_shorts_by_default_and_respects_opt_in(self) -> None:
+        channel_url = "https://www.youtube.com/channel/UC9999999999abcdefghij"
+        atom_url = "https://www.youtube.com/feeds/videos.xml?channel_id=UC9999999999abcdefghij"
+        atom_xml = b"""<?xml version="1.0" encoding="UTF-8"?>
+        <feed xmlns:yt="http://www.youtube.com/xml/schemas/2015" xmlns="http://www.w3.org/2005/Atom">
+          <title>Podcast Channel</title>
+          <entry>
+            <yt:videoId>shortURL001</yt:videoId>
+            <title>Explicit Short (2 min)</title>
+            <link rel="alternate" href="https://www.youtube.com/shorts/shortURL001"/>
+            <published>2026-12-15T10:00:00+00:00</published>
+          </entry>
+          <entry>
+            <yt:videoId>clipWatch02</yt:videoId>
+            <title>Promo Clip (2 min watch URL)</title>
+            <link rel="alternate" href="https://www.youtube.com/watch?v=clipWatch02"/>
+            <published>2026-12-14T10:00:00+00:00</published>
+          </entry>
+          <entry>
+            <yt:videoId>fullEp00003</yt:videoId>
+            <title>Full Interview (45 min)</title>
+            <link rel="alternate" href="https://www.youtube.com/watch?v=fullEp00003"/>
+            <published>2026-12-13T10:00:00+00:00</published>
+          </entry>
+          <entry>
+            <yt:videoId>unknownDur4</yt:videoId>
+            <title>Regular Video With Unavailable Watch Page</title>
+            <link rel="alternate" href="https://www.youtube.com/watch?v=unknownDur4"/>
+            <published>2026-12-12T10:00:00+00:00</published>
+          </entry>
+        </feed>"""
+        fetched: list[str] = []
+
+        def fake_fetch(url: str, _timeout: int) -> bytes:
+            fetched.append(url)
+            if url == atom_url:
+                return atom_xml
+            if url == "https://www.youtube.com/watch?v=clipWatch02":
+                return b'<script>var ytInitialPlayerResponse = {"videoDetails":{"lengthSeconds":"120"}};</script>'
+            if url == "https://www.youtube.com/watch?v=fullEp00003":
+                return b'<script>var ytInitialPlayerResponse = {"videoDetails":{"lengthSeconds":"2700"}};</script>'
+            if url == "https://www.youtube.com/watch?v=shortURL001":
+                return b'<script>var ytInitialPlayerResponse = {"videoDetails":{"lengthSeconds":"119"}};</script>'
+            raise RuntimeError("watch page unavailable")
+
+        # Default: skips /shorts/ without even requesting its watch page, drops 120s clip, keeps full + unknown regular watch.
+        listed = list_episodes(self.vault, channel_url, limit=5, fetcher=fake_fetch)
+        self.assertEqual([item["video_id"] for item in listed["items"]], ["fullEp00003", "unknownDur4"])
+        self.assertEqual(listed["filtered_shorts_count"], 2)
+        self.assertNotIn("https://www.youtube.com/watch?v=shortURL001", fetched)
+
+        # Opt-in via include_shorts=True returns all 4 items and marks /shorts/ as is_short_clip=True even > 90s.
+        all_items = list_episodes(self.vault, channel_url, limit=5, fetcher=fake_fetch, include_shorts=True)
+        self.assertEqual(
+            [item["video_id"] for item in all_items["items"]],
+            ["shortURL001", "clipWatch02", "fullEp00003", "unknownDur4"],
+        )
+        self.assertTrue(all_items["items"][0]["is_short_clip"])
+        self.assertNotIn("is_youtube_short", all_items["items"][0])
+
+        # Subscription check filters shorts by default, and includes them when min_duration_seconds=0 is configured.
+        added = add_subscription(self.vault, url=channel_url, fetcher=fake_fetch)
+        sid = added["subscription"]["sub_id"]
+        chk_default = check_subscriptions(self.vault, sub_id=sid, fetcher=fake_fetch)["results"][0]
+        self.assertEqual([item["video_id"] for item in chk_default["items"]], ["fullEp00003", "unknownDur4"])
+        self.assertEqual(chk_default["filtered_shorts_count"], 2)
+
+        update_subscription_policy(self.vault, sid, min_duration_seconds=0)
+        chk_opt_in = check_subscriptions(self.vault, sub_id=sid, fetcher=fake_fetch)["results"][0]
+        self.assertEqual(len(chk_opt_in["items"]), 4)
 
 
 if __name__ == "__main__":
