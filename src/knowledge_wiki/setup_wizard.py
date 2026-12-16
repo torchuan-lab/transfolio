@@ -8,6 +8,7 @@ Windows, CI, and test environments.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import select
@@ -17,9 +18,25 @@ import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
+from urllib.parse import urlparse
+
+from .vault import detect_system_language, normalize_language_tag
 
 _BRACKETED_PASTE_RE = re.compile(r"\x1b\[\s*200~|\x1b\[\s*201~")
 _ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+_ENV_VAR_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_SECRET_LIKE_RE = re.compile(
+    r"^(?:sk-|gsk_|ghp_|gho_|AIza|xox[baprs]-|bearer\s)",
+    re.IGNORECASE,
+)
+
+LANGUAGE_PRESETS: tuple[tuple[str, str, str], ...] = (
+    ("zh-CN", "简体中文 (zh-CN)", "整理稿、日报与字幕默认优先中文"),
+    ("en", "English (en)", "English digests, briefings & subtitles"),
+    ("zh-TW", "繁體中文 (zh-TW)", "繁體中文整理稿、日報與字幕"),
+    ("ja", "日本語 (ja)", "日本語ダイジェスト・字幕"),
+)
+_LANGUAGE_LABELS: dict[str, str] = {tag: label for tag, label, _ in LANGUAGE_PRESETS}
 
 
 class _WizardBack(BaseException):
@@ -50,6 +67,11 @@ class SetupPlan:
     vault_path: Path | None
     attachments_path: Path | None
     vault_already_initialized: bool
+    preferred_language: str | None = None
+    asr_action: str = "skip"
+    asr_endpoint: str | None = None
+    asr_model: str | None = None
+    asr_api_key_env: str | None = None
     git_author_name: str | None = None
     git_author_email: str | None = None
 
@@ -65,6 +87,13 @@ class _WizardDraft:
     vault_path: Path
     attachments_path: Path | None = None
     attachments_customized: bool = False
+    preferred_language: str = "zh-CN"
+    language_customized: bool = False
+    asr_action: str = "skip"
+    asr_customized: bool = False
+    asr_endpoint: str = "https://api.openai.com/v1/audio/transcriptions"
+    asr_model: str = "whisper-1"
+    asr_api_key_env: str = "OPENAI_API_KEY"
     git_author_name: str = "Researcher"
     git_author_email: str = "researcher@local.invalid"
     visited: list[str] = field(default_factory=list)
@@ -518,21 +547,92 @@ def _is_non_empty_non_vault_dir(path: Path) -> bool:
         return False
 
 
-def _read_existing_vault_attachments(vault_path: Path) -> Path | None:
-    """Read attachments_dir from an existing initialized Vault config when available."""
+def _read_existing_vault_config(vault_path: Path) -> dict[str, Any]:
+    """Read raw config.json from an initialized Vault, or {} if unavailable."""
     cfg_path = vault_path / ".knowledge-wiki" / "config.json"
     if not cfg_path.is_file():
-        return None
+        return {}
     try:
-        import json
-
         data = json.loads(cfg_path.read_text(encoding="utf-8"))
-        raw = data.get("attachments_dir")
-        if isinstance(raw, str) and raw.strip():
-            return Path(raw).expanduser().resolve()
+        return data if isinstance(data, dict) else {}
     except (OSError, ValueError):
-        return None
+        return {}
+
+
+def _read_existing_vault_attachments(vault_path: Path) -> Path | None:
+    """Read attachments_dir from an existing initialized Vault config when available."""
+    raw = _read_existing_vault_config(vault_path).get("attachments_dir")
+    if isinstance(raw, str) and raw.strip():
+        return Path(raw).expanduser().resolve()
     return None
+
+
+def _read_existing_vault_language(vault_path: Path) -> str | None:
+    """Read normalized preferred_language from an existing Vault config when configured."""
+    raw = _read_existing_vault_config(vault_path).get("preferred_language")
+    return normalize_language_tag(raw) if isinstance(raw, str) else None
+
+
+def _read_existing_vault_asr(vault_path: Path) -> dict[str, Any] | None:
+    """Read default ASR config dict from an existing Vault config when configured."""
+    asr = _read_existing_vault_config(vault_path).get("asr")
+    if isinstance(asr, dict) and asr.get("endpoint"):
+        return asr
+    return None
+
+
+def validate_env_var_name(raw: str) -> tuple[str | None, str | None]:
+    """Validate an optional environment variable name (rejecting pasted plaintext secrets).
+
+    Returns (cleaned_name_or_none, error_message_or_none).
+    """
+    cleaned = raw.strip()
+    if not cleaned:
+        return None, None
+    if _SECRET_LIKE_RE.search(cleaned):
+        return (
+            None,
+            "检测到疑似明文 API Key！请只填写环境变量名（例如 OPENAI_API_KEY / GROQ_API_KEY），切勿粘贴密钥本身。",
+        )
+    if not _ENV_VAR_NAME_RE.fullmatch(cleaned):
+        return (
+            None,
+            "环境变量名只能包含英文字母、数字和下划线且不能以数字开头（例如 OPENAI_API_KEY），留空表示无需鉴权。",
+        )
+    return cleaned, None
+
+
+def _suggest_remote_asr_defaults(endpoint: str) -> tuple[str, str]:
+    """Return sensible (model, api_key_env) defaults inferred from an ASR endpoint URL."""
+    host = (urlparse(endpoint).hostname or "").lower()
+    if "groq.com" in host:
+        return "whisper-large-v3-turbo", "GROQ_API_KEY"
+    if "openai.com" in host:
+        return "whisper-1", "OPENAI_API_KEY"
+    if host in ("127.0.0.1", "localhost", "::1"):
+        return "Qwen3-ASR-1.7B", ""
+    return "whisper-1", "ASR_API_KEY"
+
+
+def _format_language_summary(tag: str) -> str:
+    return _LANGUAGE_LABELS.get(tag, tag)
+
+
+def _format_asr_summary(draft: _WizardDraft, existing_asr: dict[str, Any] | None) -> str:
+    if draft.asr_action == "keep" and existing_asr is not None:
+        eng = existing_asr.get("engine") or "openai-compatible"
+        mdl = existing_asr.get("model") or ""
+        return f"保留当前配置（{eng}{f' · {mdl}' if mdl else ''}）"
+    if draft.asr_action == "local_qwen3":
+        return "本地 Qwen3-ASR（Apple Silicon MLX · 创建 .venv-asr）"
+    if draft.asr_action == "local_whisper":
+        return "本地 Whisper（离线转录 · 创建 .venv-asr）"
+    if draft.asr_action == "remote":
+        key_note = f" · 鉴权变量 {draft.asr_api_key_env}" if draft.asr_api_key_env else " · 无需鉴权"
+        return f"远程/自建 {draft.asr_endpoint}（模型 {draft.asr_model}{key_note}）"
+    if draft.asr_action == "disable":
+        return "清除现有 Vault ASR 配置"
+    return "暂不配置（稍后可随时运行 `folio asr setup`）"
 
 
 def _extract_vault_from_mcp_args(entry: dict[str, Any] | None) -> Path | None:
@@ -604,6 +704,7 @@ def collect_setup_plan(
     detected_vault_source: str | None,
     explicit_vault_path: Path | None,
     explicit_attachments_dir: Path | None,
+    explicit_preferred_language: str | None,
     default_attachments_fn: Callable[[Path], Path],
     configure_mcp: bool | None,
     assume_yes: bool,
@@ -623,6 +724,31 @@ def collect_setup_plan(
     ]
 
     initial_vault = (explicit_vault_path or default_vault).expanduser().resolve()
+    existing_lang = _read_existing_vault_language(initial_vault)
+    existing_asr_init = _read_existing_vault_asr(initial_vault)
+    normalized_explicit_lang = (
+        normalize_language_tag(explicit_preferred_language)
+        if explicit_preferred_language is not None
+        else None
+    )
+    initial_lang = normalized_explicit_lang or existing_lang or detect_system_language()
+    initial_asr_action = "keep" if existing_asr_init is not None else "skip"
+    initial_asr_ep = (
+        str(existing_asr_init.get("endpoint") or "https://api.openai.com/v1/audio/transcriptions")
+        if existing_asr_init is not None
+        else "https://api.openai.com/v1/audio/transcriptions"
+    )
+    initial_asr_model = (
+        str(existing_asr_init.get("model") or "whisper-1")
+        if existing_asr_init is not None
+        else "whisper-1"
+    )
+    initial_asr_env = (
+        str(existing_asr_init.get("api_key_env") or "")
+        if existing_asr_init is not None
+        else "OPENAI_API_KEY"
+    )
+
     draft = _WizardDraft(
         install_shim=True,
         selected_agent_indices=list(default_agent_indices),
@@ -635,6 +761,13 @@ def collect_setup_plan(
             else None
         ),
         attachments_customized=explicit_attachments_dir is not None,
+        preferred_language=initial_lang,
+        language_customized=explicit_preferred_language is not None,
+        asr_action=initial_asr_action,
+        asr_customized=False,
+        asr_endpoint=initial_asr_ep,
+        asr_model=initial_asr_model,
+        asr_api_key_env=initial_asr_env,
     )
 
     if assume_yes:
@@ -652,6 +785,8 @@ def collect_setup_plan(
             vault_path=draft.vault_path,
             attachments_path=resolved_attach,
             vault_already_initialized=already_init,
+            preferred_language=explicit_preferred_language,
+            asr_action=initial_asr_action,
             git_author_name=draft.git_author_name if not doctor["git_author_configured"] else None,
             git_author_email=draft.git_author_email if not doctor["git_author_configured"] else None,
         )
@@ -661,6 +796,24 @@ def collect_setup_plan(
     needs_shim_step = console_launcher is None
     needs_mcp_step = bool(available_mcp) and configure_mcp is None
     needs_vault_confirm = explicit_vault_path is None
+    needs_language_step = explicit_preferred_language is None
+    apple_silicon = (
+        (doctor.get("local_runtime") or {}).get("hardware", {}).get("accelerator") == "apple_silicon"
+    )
+
+    def _sync_vault_derived_defaults(vault_dir: Path) -> None:
+        if not draft.language_customized:
+            v_lang = _read_existing_vault_language(vault_dir)
+            draft.preferred_language = v_lang or detect_system_language()
+        if not draft.asr_customized:
+            v_asr = _read_existing_vault_asr(vault_dir)
+            if v_asr is not None:
+                draft.asr_action = "keep"
+                draft.asr_endpoint = str(v_asr.get("endpoint") or draft.asr_endpoint)
+                draft.asr_model = str(v_asr.get("model") or draft.asr_model)
+                draft.asr_api_key_env = str(v_asr.get("api_key_env") or "")
+            else:
+                draft.asr_action = "skip"
 
     def _next_step_after(step: str) -> str:
         if step == "shim":
@@ -675,48 +828,60 @@ def collect_setup_plan(
             return "vault_path" if draft.init_vault else "review"
         if step == "vault_path":
             if (draft.vault_path / ".knowledge-wiki" / "config.json").is_file():
-                return "review"
+                return "language" if needs_language_step else "asr"
             return "attachments"
         if step == "attachments":
             if not doctor["git_author_configured"]:
                 return "git_author"
-            return "review"
+            return "language" if needs_language_step else "asr"
         if step == "git_author":
+            return "language" if needs_language_step else "asr"
+        if step == "language":
+            return "asr"
+        if step == "asr":
             return "review"
         return "done"
 
     first_step = "shim" if needs_shim_step else "skills"
     if not needs_shim_step:
-        print_fn(_style("\n[2/4] 全局 `folio` 命令", "1;33"))
+        print_fn(_style("\n[2/6] 全局 `folio` 命令", "1;33"))
         print_fn(f"  {_style('✓', '32')} 已检测到安装包命令: {console_launcher}")
 
     current = first_step
     single_edit_return = False
+    vault_edit_return = False
 
     def _go_back() -> str:
-        nonlocal single_edit_return
+        nonlocal single_edit_return, vault_edit_return
         if single_edit_return:
             single_edit_return = False
             return "review"
         if draft.visited:
-            return draft.visited.pop()
+            prev = draft.visited.pop()
+            if prev == "review":
+                vault_edit_return = False
+            return prev
         return first_step
 
     def _record_and_advance(step: str) -> str:
-        nonlocal single_edit_return
-        if single_edit_return and step in ("shim", "skills", "mcp"):
+        nonlocal single_edit_return, vault_edit_return
+        if single_edit_return and step in ("shim", "skills", "mcp", "language", "asr"):
             single_edit_return = False
             return "review"
         if not draft.visited or draft.visited[-1] != step:
             draft.visited.append(step)
-        return _next_step_after(step)
+        nxt = _next_step_after(step)
+        if vault_edit_return and nxt in ("language", "asr", "review"):
+            vault_edit_return = False
+            return "review"
+        return nxt
 
     try:
         while current != "done":
             allow_back = bool(draft.visited) or single_edit_return
 
             if current == "shim":
-                print_fn(_style("\n[2/4] 安装全局 `folio` 命令", "1;33"))
+                print_fn(_style("\n[2/6] 安装全局 `folio` 命令", "1;33"))
                 try:
                     if use_tty:
                         draft.install_shim = bool(
@@ -746,7 +911,7 @@ def collect_setup_plan(
                 continue
 
             if current == "skills":
-                print_fn(_style("\n[3/4] 接入 Coding Agent（Skills + 本地 MCP 采集服务）", "1;33"))
+                print_fn(_style("\n[3/6] 接入 Coding Agent（Skills + 本地 MCP 采集服务）", "1;33"))
                 try:
                     if use_tty:
                         opts: list[SelectOption] = []
@@ -823,7 +988,7 @@ def collect_setup_plan(
                 continue
 
             if current == "vault_confirm":
-                print_fn(_style("\n[4/4] 初始化个人研究 Vault", "1;33"))
+                print_fn(_style("\n[4/6] 初始化个人研究 Vault", "1;33"))
                 if detected_vault_source is not None:
                     print_fn(
                         f"  {_style('i', '36')} 检测到已有 TransFolio Vault（来自{detected_vault_source}）: {default_vault}"
@@ -858,7 +1023,7 @@ def collect_setup_plan(
 
             if current == "vault_path":
                 if not needs_vault_confirm:
-                    print_fn(_style("\n[4/4] 初始化个人研究 Vault", "1;33"))
+                    print_fn(_style("\n[4/6] 初始化个人研究 Vault", "1;33"))
                 try:
                     chosen_str = _line_text(
                         "Vault 目录路径（不存在时自动新建；输入 b 返回上一步）",
@@ -910,6 +1075,7 @@ def collect_setup_plan(
                 if candidate != draft.vault_path and not draft.attachments_customized:
                     draft.attachments_path = None
                 draft.vault_path = candidate
+                _sync_vault_derived_defaults(candidate)
                 if (candidate / ".knowledge-wiki" / "config.json").is_file():
                     existing_attach = _read_existing_vault_attachments(candidate)
                     if existing_attach is not None:
@@ -978,8 +1144,264 @@ def collect_setup_plan(
                 current = _record_and_advance("git_author")
                 continue
 
+            if current == "language":
+                print_fn(_style("\n[5/6] 常用语言偏好（整理稿 / 日报 / 字幕优先级）", "1;33"))
+                try:
+                    if use_tty:
+                        lang_opts: list[SelectOption] = []
+                        preset_tags = [tag for tag, _, _ in LANGUAGE_PRESETS]
+                        if draft.preferred_language not in preset_tags:
+                            lang_opts.append(
+                                SelectOption(
+                                    draft.preferred_language,
+                                    f"当前语言 ({draft.preferred_language})",
+                                    "保持当前设置",
+                                )
+                            )
+                        for tag, label, hint in LANGUAGE_PRESETS:
+                            lang_opts.append(SelectOption(tag, label, hint))
+                        lang_opts.append(
+                            SelectOption("__custom__", "自定义语言标签…", "输入 BCP-47 标签，如 ko / fr / de")
+                        )
+                        default_idx = next(
+                            (i for i, opt in enumerate(lang_opts) if opt.value == draft.preferred_language),
+                            0,
+                        )
+                        picked_lang = _tty_select(
+                            "选择个人研究 Vault 的常用语言",
+                            lang_opts,
+                            default_index=default_idx,
+                            allow_back=allow_back,
+                        )
+                        if picked_lang == "__custom__":
+                            while True:
+                                try:
+                                    raw_lang = _line_text(
+                                        "输入常用语言标签（如 zh-CN / en / ja / ko；输入 b 返回语言列表）",
+                                        default=draft.preferred_language,
+                                        allow_back=True,
+                                        input_fn=input_fn,
+                                        print_fn=print_fn,
+                                    )
+                                except _WizardBack:
+                                    picked_lang = None
+                                    break
+                                norm = normalize_language_tag(raw_lang)
+                                if norm:
+                                    picked_lang = norm
+                                    break
+                                print_fn(
+                                    _style("  无效语言标签，请输入如 zh-CN / en / ja / ko 等标准 BCP-47 标签。", "33")
+                                )
+                            if picked_lang is None:
+                                continue
+                        draft.preferred_language = str(picked_lang)
+                    else:
+                        print_fn("  常用选项：zh-CN（简体中文）/ en（English）/ zh-TW / ja（或任意 BCP-47 标签）")
+                        while True:
+                            raw_lang = _line_text(
+                                "常用语言标签（回车默认）",
+                                default=draft.preferred_language,
+                                allow_back=allow_back,
+                                input_fn=input_fn,
+                                print_fn=print_fn,
+                            )
+                            norm = normalize_language_tag(raw_lang)
+                            if norm:
+                                draft.preferred_language = norm
+                                break
+                            print_fn(
+                                _style("  无效语言标签，请输入如 zh-CN / en / ja / ko 等标准 BCP-47 标签。", "33")
+                            )
+                except _WizardBack:
+                    current = _go_back()
+                    continue
+                draft.language_customized = True
+                current = _record_and_advance("language")
+                continue
+
+            if current == "asr":
+                print_fn(_style("\n[6/6] 语音转录 ASR（可选 · 播客 / 无字幕视频）", "1;33"))
+                existing_asr = _read_existing_vault_asr(draft.vault_path)
+                asr_opts: list[SelectOption] = []
+                if existing_asr is not None:
+                    eng_label = existing_asr.get("engine") or "openai-compatible"
+                    mdl_label = existing_asr.get("model") or ""
+                    asr_opts.append(
+                        SelectOption(
+                            "keep",
+                            f"保留当前 ASR 配置（{eng_label}{f' · {mdl_label}' if mdl_label else ''}）",
+                            "不改动现有配置",
+                        )
+                    )
+                asr_opts.append(
+                    SelectOption(
+                        "skip",
+                        "暂不配置（推荐快速上手）",
+                        "论文/网页/字幕立即可用，稍后可随时 `folio asr setup`",
+                    )
+                )
+                if apple_silicon:
+                    asr_opts.append(
+                        SelectOption(
+                            "local_qwen3",
+                            "本地 Qwen3-ASR（Apple Silicon MLX）",
+                            "中英文播客推荐 · 安装 ~2 GB 隔离依赖",
+                        )
+                    )
+                asr_opts.append(
+                    SelectOption(
+                        "local_whisper",
+                        "本地 Whisper（mlx-whisper）" if apple_silicon else "本地 Whisper（faster-whisper）",
+                        "离线多语种转录 · 创建隔离 .venv-asr",
+                    )
+                )
+                asr_opts.append(
+                    SelectOption(
+                        "remote",
+                        "远程 / 自建 OpenAI 兼容 ASR",
+                        "OpenAI / Groq / 自建端点 · 仅存环境变量名",
+                    )
+                )
+                if existing_asr is not None:
+                    asr_opts.append(
+                        SelectOption(
+                            "disable",
+                            "清除当前 ASR 配置",
+                            "禁用默认 ASR（不删除 .venv-asr）",
+                        )
+                    )
+
+                valid_actions = [opt.value for opt in asr_opts]
+                if draft.asr_action not in valid_actions:
+                    draft.asr_action = valid_actions[0]
+                default_asr_idx = valid_actions.index(draft.asr_action)
+
+                try:
+                    if use_tty:
+                        chosen_asr = str(
+                            _tty_select(
+                                "选择语音转录 ASR 方案（默认跳过，按需启用）",
+                                asr_opts,
+                                default_index=default_asr_idx,
+                                allow_back=allow_back,
+                            )
+                        )
+                    else:
+                        for i, opt in enumerate(asr_opts, start=1):
+                            hint_str = f"  [{_style(opt.hint, '90')}]" if opt.hint else ""
+                            print_fn(f"  {i}. {opt.label}{hint_str}")
+                        alias_map = {
+                            "keep": "keep",
+                            "skip": "skip",
+                            "none": "skip",
+                            "qwen": "local_qwen3",
+                            "qwen3": "local_qwen3",
+                            "qwen3-asr": "local_qwen3",
+                            "local_qwen3": "local_qwen3",
+                            "whisper": "local_whisper",
+                            "local_whisper": "local_whisper",
+                            "remote": "remote",
+                            "disable": "disable",
+                        }
+                        chosen_asr = ""
+                        while not chosen_asr:
+                            raw_asr = _line_text(
+                                f"选择 ASR 方案编号（1-{len(asr_opts)}，回车默认）",
+                                default=str(default_asr_idx + 1),
+                                allow_back=allow_back,
+                                input_fn=input_fn,
+                                print_fn=print_fn,
+                            ).strip().lower()
+                            if raw_asr.isdigit() and 1 <= int(raw_asr) <= len(asr_opts):
+                                chosen_asr = str(asr_opts[int(raw_asr) - 1].value)
+                            elif raw_asr in alias_map and alias_map[raw_asr] in valid_actions:
+                                chosen_asr = alias_map[raw_asr]
+                            else:
+                                print_fn(
+                                    _style(f"  请输入 1-{len(asr_opts)} 之间的编号（或输入 b 返回、q 取消）。", "33")
+                                )
+                except _WizardBack:
+                    current = _go_back()
+                    continue
+
+                if chosen_asr == "remote":
+                    sub = 0
+                    back_to_asr_menu = False
+                    ep_val = draft.asr_endpoint
+                    model_val = draft.asr_model
+                    env_val = draft.asr_api_key_env
+                    while sub < 3:
+                        try:
+                            if sub == 0:
+                                raw_ep = _line_text(
+                                    "ASR Endpoint URL（输入 b 返回方案选择）",
+                                    default=ep_val,
+                                    allow_back=True,
+                                    input_fn=input_fn,
+                                    print_fn=print_fn,
+                                ).strip()
+                                parsed_ep = urlparse(raw_ep)
+                                if parsed_ep.scheme not in ("http", "https") or not parsed_ep.netloc:
+                                    print_fn(
+                                        _style("  无效 URL，请输入完整的 http:// 或 https:// 端点地址。", "33")
+                                    )
+                                    continue
+                                if raw_ep != ep_val:
+                                    sug_model, sug_env = _suggest_remote_asr_defaults(raw_ep)
+                                    model_val = sug_model
+                                    env_val = sug_env
+                                ep_val = raw_ep
+                                sub = 1
+                            elif sub == 1:
+                                raw_model = _line_text(
+                                    "ASR 模型名称（输入 b 返回修改 URL）",
+                                    default=model_val,
+                                    allow_back=True,
+                                    input_fn=input_fn,
+                                    print_fn=print_fn,
+                                ).strip()
+                                if not raw_model:
+                                    print_fn(_style("  模型名称不能为空。", "33"))
+                                    continue
+                                model_val = raw_model
+                                sub = 2
+                            else:
+                                raw_env = _line_text(
+                                    "API Key 环境变量名（选填，留空或输入 none 表示无需鉴权；切勿填明文 Key）",
+                                    default=env_val,
+                                    allow_back=True,
+                                    input_fn=input_fn,
+                                    print_fn=print_fn,
+                                ).strip()
+                                if raw_env.lower() in ("none", "-"):
+                                    raw_env = ""
+                                valid_env, err_msg = validate_env_var_name(raw_env)
+                                if err_msg is not None:
+                                    print_fn(f"  {_style('!', '31')} {err_msg}")
+                                    continue
+                                env_val = valid_env or ""
+                                sub = 3
+                        except _WizardBack:
+                            if sub > 0:
+                                sub -= 1
+                            else:
+                                back_to_asr_menu = True
+                                break
+                    if back_to_asr_menu:
+                        continue
+                    draft.asr_endpoint = ep_val
+                    draft.asr_model = model_val
+                    draft.asr_api_key_env = env_val
+
+                draft.asr_action = chosen_asr
+                draft.asr_customized = True
+                current = _record_and_advance("asr")
+                continue
+
             if current == "review":
                 already_init = draft.init_vault and (draft.vault_path / ".knowledge-wiki" / "config.json").is_file()
+                existing_asr_review = _read_existing_vault_asr(draft.vault_path) if draft.init_vault else None
                 resolved_attach = (
                     draft.attachments_path
                     or _read_existing_vault_attachments(draft.vault_path)
@@ -1002,10 +1424,15 @@ def collect_setup_plan(
 
                 if not draft.init_vault:
                     vault_summary = "跳过（暂不初始化 Vault）"
-                elif already_init:
-                    vault_summary = f"{draft.vault_path}（复用已有 Vault，不覆盖）"
+                    lang_summary = "跳过（未配置 Vault）"
+                    asr_summary = "跳过（未配置 Vault）"
                 else:
-                    vault_summary = f"{draft.vault_path}（新建 Vault）"
+                    if already_init:
+                        vault_summary = f"{draft.vault_path}（复用已有 Vault，不覆盖）"
+                    else:
+                        vault_summary = f"{draft.vault_path}（新建 Vault）"
+                    lang_summary = _format_language_summary(draft.preferred_language)
+                    asr_summary = _format_asr_summary(draft, existing_asr_review)
 
                 print_fn(_style("\n╭─ 确认安装配置（确认前不会修改任何文件）─────────────", "1;36"))
                 print_fn(f"│  [1] 全局命令：   {cmd_summary}")
@@ -1014,6 +1441,8 @@ def collect_setup_plan(
                 print_fn(f"│  [4] 研究 Vault： {vault_summary}")
                 if draft.init_vault:
                     print_fn(f"│      附件目录：   {resolved_attach}")
+                print_fn(f"│  [5] 常用语言：   {lang_summary}")
+                print_fn(f"│  [6] 语音 ASR：   {asr_summary}")
                 print_fn(_style("╰──────────────────────────────────────────────────────", "1;36"))
 
                 try:
@@ -1027,6 +1456,9 @@ def collect_setup_plan(
                         if needs_mcp_step:
                             review_opts.append(SelectOption("edit:mcp", "修改 [3] 本地 MCP"))
                         review_opts.append(SelectOption("edit:vault", "修改 [4] 研究 Vault"))
+                        if draft.init_vault:
+                            review_opts.append(SelectOption("edit:language", "修改 [5] 常用语言"))
+                            review_opts.append(SelectOption("edit:asr", "修改 [6] 语音 ASR"))
                         review_opts.append(SelectOption("cancel", "取消安装（不做任何修改）"))
                         choice = _tty_select(
                             "下一步操作",
@@ -1036,7 +1468,7 @@ def collect_setup_plan(
                         )
                     else:
                         raw_review = _line_text(
-                            "确认按以上配置执行？（Y 执行 / 1-4 修改对应项 / b 返回上一步 / q 取消）",
+                            "确认按以上配置执行？（Y 执行 / 1-6 修改对应项 / b 返回上一步 / q 取消）",
                             default="Y",
                             allow_back=allow_back,
                             input_fn=input_fn,
@@ -1054,8 +1486,12 @@ def collect_setup_plan(
                             choice = "edit:mcp"
                         elif raw_review == "4":
                             choice = "edit:vault"
+                        elif raw_review == "5" and draft.init_vault:
+                            choice = "edit:language"
+                        elif raw_review == "6" and draft.init_vault:
+                            choice = "edit:asr"
                         else:
-                            print_fn(_style("  未识别选项：请输入 Y 确认、1-4 修改对应项、b 返回或 q 取消。", "33"))
+                            print_fn(_style("  未识别选项：请输入 Y 确认、1-6 修改对应项、b 返回或 q 取消。", "33"))
                             continue
                 except _WizardBack:
                     current = _go_back()
@@ -1070,6 +1506,15 @@ def collect_setup_plan(
                         vault_path=draft.vault_path if draft.init_vault else None,
                         attachments_path=resolved_attach if draft.init_vault else None,
                         vault_already_initialized=already_init,
+                        preferred_language=draft.preferred_language if draft.init_vault else None,
+                        asr_action=draft.asr_action if draft.init_vault else "skip",
+                        asr_endpoint=draft.asr_endpoint if (draft.init_vault and draft.asr_action == "remote") else None,
+                        asr_model=draft.asr_model if (draft.init_vault and draft.asr_action == "remote") else None,
+                        asr_api_key_env=(
+                            draft.asr_api_key_env or None
+                            if (draft.init_vault and draft.asr_action == "remote")
+                            else None
+                        ),
                         git_author_name=(
                             draft.git_author_name
                             if (draft.init_vault and not already_init and not doctor["git_author_configured"])
@@ -1097,8 +1542,17 @@ def collect_setup_plan(
                     continue
                 if choice == "edit:vault":
                     single_edit_return = False
+                    vault_edit_return = True
                     draft.visited = ["review"]
                     current = "vault_confirm" if needs_vault_confirm else "vault_path"
+                    continue
+                if choice == "edit:language":
+                    single_edit_return = True
+                    current = "language"
+                    continue
+                if choice == "edit:asr":
+                    single_edit_return = True
+                    current = "asr"
                     continue
     except _WizardCancel:
         print_fn(_style("\n已取消安装，未修改任何文件。", "33"))

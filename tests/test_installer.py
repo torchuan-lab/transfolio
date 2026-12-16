@@ -59,8 +59,10 @@ class TestInstaller(unittest.TestCase):
             # 3) init vault -> y
             # 4) vault path -> vault_dir
             # 5) attachments path -> attach_dir
-            # 6) confirm setup plan -> y
-            answers = iter(["y", "2,3", "y", str(vault_dir), str(attach_dir), "y"])
+            # 6) preferred language -> "" (default)
+            # 7) ASR mode -> "" (default skip)
+            # 8) confirm setup plan -> y
+            answers = iter(["y", "2,3", "y", str(vault_dir), str(attach_dir), "", "", "y"])
             logs: list[str] = []
 
             old_env = dict(os.environ)
@@ -972,11 +974,13 @@ class TestInstaller(unittest.TestCase):
             # 7) vault confirm -> y
             # 8) vault path -> vault_dir
             # 9) attachments -> attach_dir
-            # 10) review -> 2 (jump straight to edit skills; returns straight to review)
-            # 11) skills -> 2 (Codex only)
-            # 12) review -> b (back to attachments; pre-fills attach_dir)
-            # 13) attachments -> "" (keep attach_dir)
-            # 14) review -> y (apply!)
+            # 10) language -> en
+            # 11) asr -> "" (default skip)
+            # 12) review -> 2 (jump straight to edit skills; returns straight to review)
+            # 13) skills -> 2 (Codex only)
+            # 14) review -> b (back to asr) -> b (back to language; pre-fills en)
+            # 15) language -> "" (keep en) -> asr -> "" (keep skip)
+            # 16) review -> y (apply!)
             answers = iter([
                 "y",
                 "2,3",
@@ -987,9 +991,13 @@ class TestInstaller(unittest.TestCase):
                 "y",
                 str(vault_dir),
                 str(attach_dir),
+                "en",
+                "",
                 "2",
                 "2",
                 "b",
+                "b",
+                "",
                 "",
                 "y",
             ])
@@ -1032,6 +1040,10 @@ class TestInstaller(unittest.TestCase):
             self.assertFalse((fake_home / ".claude" / "skills" / "knowledge-wiki-capture").exists())
             self.assertEqual(res["vault"]["vault_path"], str(vault_dir))
             self.assertEqual(res["vault"]["attachments_dir"], str(attach_dir))
+            self.assertEqual(res["vault"]["preferred_language"], "en")
+            lang_prompts = [p for p in prompts if "常用语言标签" in p]
+            self.assertEqual(len(lang_prompts), 2)
+            self.assertIn("[en]:", lang_prompts[1])
 
     def test_wizard_cancel_and_ctrl_c_leave_zero_side_effects(self) -> None:
         for mode in ("quit_at_review", "ctrl_c_midway"):
@@ -1045,7 +1057,7 @@ class TestInstaller(unittest.TestCase):
                 logs: list[str] = []
 
                 if mode == "quit_at_review":
-                    seq = iter(["y", "all", "y", str(vault_dir), str(attach_dir), "q"])
+                    seq = iter(["y", "all", "y", str(vault_dir), str(attach_dir), "", "", "q"])
 
                     def fake_input(_p: str, _it=seq) -> str:
                         return next(_it)
@@ -1109,8 +1121,10 @@ class TestInstaller(unittest.TestCase):
             # 5) confirm non-empty dir -> "" (defaults to N -> loops back to vault path!)
             # 6) vault path -> clean_vault
             # 7) attachments -> clean_attach
-            # 8) review -> y
-            answers = iter(["y", "all", "y", "", "", str(clean_vault), str(clean_attach), "y"])
+            # 8) language -> "" (default)
+            # 9) asr -> "" (default skip)
+            # 10) review -> y
+            answers = iter(["y", "all", "y", "", "", str(clean_vault), str(clean_attach), "", "", "y"])
 
             old_env = dict(os.environ)
             try:
@@ -1291,16 +1305,164 @@ class TestInstaller(unittest.TestCase):
                     ("Esc 取消", b"\r"),  # Step 4 vault confirm ready again
                     ("Vault 目录路径", b"\r"),
                     ("外置附件目录", b"\r"),
+                    ("Esc 取消", b"\r"),  # Step 5 language selector ready
+                    ("Esc 取消", b"\r"),  # Step 6 ASR selector ready
                     ("Esc 取消", b"\r"),  # Review summary menu ready -> confirm & apply!
                 ],
             )
             self.assertEqual(rc, 0, out)
             self.assertIn("返回上一步", out)
             self.assertIn("确认安装配置", out)
+            self.assertIn("常用语言", out)
+            self.assertIn("语音 ASR", out)
             self.assertIn("安装完成", out)
             self.assertTrue((home / ".local" / "bin" / "folio").is_file())
             self.assertTrue((home / ".codex" / "skills" / "knowledge-wiki-capture").is_symlink())
             self.assertTrue((root / "vault" / ".knowledge-wiki" / "config.json").is_file())
+
+    def test_wizard_language_and_asr_remote_local_keep_disable_and_secret_guard(self) -> None:
+        from knowledge_wiki.asr import read_vault_asr_config
+        from knowledge_wiki.vault import load_vault, read_preferred_language
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            fake_home = root / "home"
+            (fake_home / ".codex" / "skills").mkdir(parents=True)
+            bin_dir = fake_home / ".local" / "bin"
+            vault_dir = root / "lang-asr-vault"
+            attach_dir = root / "lang-asr-attachments"
+            logs: list[str] = []
+
+            # 1. Configure new Vault with language validation, remote Groq ASR + secret-paste rejection,
+            #    then jump from Review [5] to switch language ja -> zh-CN before apply.
+            answers = iter([
+                "y",                                                   # shim
+                "all",                                                 # skills
+                "y",                                                   # vault confirm
+                str(vault_dir),                                        # vault path
+                str(attach_dir),                                       # attachments
+                "auto",                                                # invalid language -> rejected
+                "ja",                                                  # valid language
+                "remote",                                              # ASR mode: remote
+                "https://api.groq.com/openai/v1/audio/transcriptions", # Groq URL (auto-suggests model & env)
+                "",                                                    # accept whisper-large-v3-turbo
+                "sk-plaintext-secret-must-be-rejected-12345678",       # plaintext key -> rejected!
+                "",                                                    # accept GROQ_API_KEY
+                "5",                                                   # review jump -> edit language
+                "zh-CN",                                               # update language to zh-CN
+                "y",                                                   # apply!
+            ])
+
+            old_env = dict(os.environ)
+            try:
+                env = self._git_env(fake_home)
+                env.pop("TRANSFOLIO_VAULT", None)
+                os.environ.clear()
+                os.environ.update(env)
+                with (
+                    mock.patch("knowledge_wiki.installer._agent_cli_available", return_value=False),
+                    mock.patch("knowledge_wiki.asr_manager._probe_health", return_value=None),
+                ):
+                    res = run_interactive_setup(
+                        home_dir=fake_home,
+                        cwd=root,
+                        bin_dir=bin_dir,
+                        assume_yes=False,
+                        open_obsidian=False,
+                        configure_mcp=False,
+                        input_fn=lambda _p: next(answers),
+                        print_fn=logs.append,
+                    )
+            finally:
+                os.environ.clear()
+                os.environ.update(old_env)
+
+            output = "\n".join(logs)
+            self.assertIn("无效语言标签", output)
+            self.assertIn("检测到疑似明文 API Key", output)
+            self.assertEqual(res["vault"]["preferred_language"], "zh-CN")
+            self.assertTrue(res["asr"]["configured"])
+            self.assertEqual(res["asr"]["action"], "remote")
+            vault = load_vault(vault_dir)
+            self.assertEqual(read_preferred_language(vault), ("zh-CN", True))
+            asr_cfg = read_vault_asr_config(vault)
+            self.assertIsNotNone(asr_cfg)
+            self.assertEqual(asr_cfg["endpoint"], "https://api.groq.com/openai/v1/audio/transcriptions")
+            self.assertEqual(asr_cfg["model"], "whisper-large-v3-turbo")
+            self.assertEqual(asr_cfg["api_key_env"], "GROQ_API_KEY")
+
+            # 2. Re-run on existing Vault: defaults keep ASR, user updates language zh-CN -> en and disables ASR.
+            answers2 = iter([
+                "y",       # shim
+                "",        # keep skills
+                "",        # vault confirm
+                str(vault_dir),  # existing vault (skips attachments)
+                "en",      # update language to en
+                "disable", # clear existing ASR
+                "y",       # apply
+            ])
+            old_env = dict(os.environ)
+            try:
+                env = self._git_env(fake_home)
+                env.pop("TRANSFOLIO_VAULT", None)
+                os.environ.clear()
+                os.environ.update(env)
+                with mock.patch("knowledge_wiki.installer._agent_cli_available", return_value=False):
+                    res2 = run_interactive_setup(
+                        home_dir=fake_home,
+                        cwd=root,
+                        bin_dir=bin_dir,
+                        assume_yes=False,
+                        open_obsidian=False,
+                        configure_mcp=False,
+                        input_fn=lambda _p: next(answers2),
+                        print_fn=lambda _msg: None,
+                    )
+            finally:
+                os.environ.clear()
+                os.environ.update(old_env)
+
+            self.assertEqual(res2["vault"]["preferred_language"], "en")
+            self.assertEqual(res2["asr"]["action"], "disable")
+            self.assertEqual(read_preferred_language(load_vault(vault_dir)), ("en", True))
+            self.assertIsNone(read_vault_asr_config(load_vault(vault_dir)))
+
+            # 3. Local Whisper selection calls setup_local_asr ONLY after review confirmation (not when cancelled).
+            fake_setup_res = {
+                "engine": "whisper",
+                "model": "whisper-large-v3-turbo",
+                "endpoint": "http://127.0.0.1:8000/v1/audio/transcriptions",
+                "vault_configured": True,
+            }
+            answers3 = iter(["y", "", "", str(vault_dir), "", "whisper", "y"])
+            old_env = dict(os.environ)
+            try:
+                env = self._git_env(fake_home)
+                env.pop("TRANSFOLIO_VAULT", None)
+                os.environ.clear()
+                os.environ.update(env)
+                with (
+                    mock.patch("knowledge_wiki.installer._agent_cli_available", return_value=False),
+                    mock.patch("knowledge_wiki.asr_manager.setup_local_asr", return_value=fake_setup_res) as mocked_asr,
+                ):
+                    res3 = run_interactive_setup(
+                        home_dir=fake_home,
+                        cwd=root,
+                        bin_dir=bin_dir,
+                        assume_yes=False,
+                        open_obsidian=False,
+                        configure_mcp=False,
+                        input_fn=lambda _p: next(answers3),
+                        print_fn=lambda _msg: None,
+                    )
+            finally:
+                os.environ.clear()
+                os.environ.update(old_env)
+
+            mocked_asr.assert_called_once()
+            self.assertEqual(mocked_asr.call_args.kwargs["engine"], "whisper")
+            self.assertEqual(res3["asr"]["action"], "local_whisper")
+            self.assertTrue(res3["asr"]["configured"])
 
 
 if __name__ == "__main__":

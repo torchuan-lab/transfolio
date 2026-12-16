@@ -35,7 +35,9 @@ from .vault import (
     init_vault,
     inspect_vault_format,
     load_vault,
+    read_preferred_language,
     run_git,
+    write_preferred_language,
 )
 
 MANAGED_SHIM_MARKER = "# managed-by: knowledge-wiki"
@@ -1309,7 +1311,7 @@ def run_interactive_setup(
     doctor = run_doctor(home_dir=home, bin_dir=target_bin, vault_path=doctor_vault)
 
     # Step 1: Doctor summary
-    print_fn(_style("\n[1/4] 环境体检", "1;33"))
+    print_fn(_style("\n[1/6] 环境体检", "1;33"))
     py_mark = _style("OK", "32") if doctor["python_ok"] else _style("FAIL", "31")
     git_mark = _style("OK", "32") if doctor["git_available"] else _style("FAIL", "31")
     obs_mark = _style("已检测到", "32") if doctor["obsidian_detected"] else _style("未检测到（可稍后安装）", "33")
@@ -1374,6 +1376,7 @@ def run_interactive_setup(
         detected_vault_source=detected_source,
         explicit_vault_path=vault_path,
         explicit_attachments_dir=attachments_dir,
+        explicit_preferred_language=preferred_language,
         default_attachments_fn=default_attachments_path,
         configure_mcp=configure_mcp,
         assume_yes=assume_yes,
@@ -1388,6 +1391,7 @@ def run_interactive_setup(
             "skills": {"linked": [], "skipped": []},
             "mcp": {"registered": [], "skipped": [], "errors": []},
             "vault": None,
+            "asr": {"action": "cancelled", "configured": False},
         }
 
     # Phase 2: Apply confirmed configuration.
@@ -1399,7 +1403,7 @@ def run_interactive_setup(
         shim_result["path"] = str(console_launcher)
         shim_result["preserved_shims"] = [str(console_launcher)]
         if assume_yes:
-            print_fn(_style("\n[2/4] 安装全局 `folio` 命令", "1;33"))
+            print_fn(_style("\n[2/6] 安装全局 `folio` 命令", "1;33"))
             print_fn(f"  {_style('✓', '32')} 使用已安装命令: {console_launcher}")
     elif plan.install_shim:
         shim_result = install_cli_shims(bin_dir=target_bin)
@@ -1456,11 +1460,20 @@ def run_interactive_setup(
     print_fn(f"  {_style('i', '36')} 其他客户端（Cursor / Windsurf / Claude Desktop）可运行：{cli_cmd} mcp --print-config <cursor|windsurf|claude-desktop>")
 
     vault_result: dict[str, Any] | None = None
+    asr_result: dict[str, Any] = {"action": plan.asr_action, "configured": False}
     chosen_vault: Path | None = plan.vault_path if plan.init_vault else None
     if chosen_vault is not None:
         if (chosen_vault / ".knowledge-wiki" / "config.json").is_file():
             print_fn(f"  {_style('✓', '32')} 检测到已有 Vault，保留不覆盖: {chosen_vault}")
             vault_result = {"vault_path": str(chosen_vault), "already_initialized": True}
+            existing_vault_obj = load_vault(chosen_vault)
+            cur_lang, lang_configured = read_preferred_language(existing_vault_obj)
+            if plan.preferred_language and (not lang_configured or cur_lang != plan.preferred_language):
+                saved_lang = write_preferred_language(existing_vault_obj, plan.preferred_language)
+                vault_result["preferred_language"] = saved_lang
+                print_fn(f"  {_style('✓', '32')} 已更新常用语言: {saved_lang}")
+            else:
+                vault_result["preferred_language"] = cur_lang
         else:
             if not doctor["git_author_configured"]:
                 author_name = plan.git_author_name or "Researcher"
@@ -1475,10 +1488,68 @@ def run_interactive_setup(
                     check_git_author(chosen_vault)
 
             chosen_attach = plan.attachments_path or default_attachments_path(chosen_vault)
-            vault_result = init_vault(chosen_vault, attachments_dir=chosen_attach, preferred_language=preferred_language)
+            vault_result = init_vault(
+                chosen_vault,
+                attachments_dir=chosen_attach,
+                preferred_language=plan.preferred_language,
+            )
             print_fn(f"  {_style('✓', '32')} Vault 初始化完成: {vault_result['vault_path']}")
             print_fn(f"    附件目录: {vault_result['attachments_dir']}")
             print_fn(f"    常用语言: {vault_result['preferred_language']}")
+
+        # Apply optional ASR configuration (lazy import avoids circular import with asr_manager).
+        if plan.asr_action == "keep":
+            asr_result = {"action": "keep", "configured": True}
+        elif plan.asr_action in ("local_qwen3", "local_whisper"):
+            from .asr_manager import setup_local_asr
+
+            engine_name = "qwen3-asr" if plan.asr_action == "local_qwen3" else "whisper"
+            try:
+                setup_res = setup_local_asr(
+                    load_vault(chosen_vault),
+                    engine=engine_name,
+                    progress_fn=print_fn,
+                )
+                asr_result = {"action": plan.asr_action, "configured": True, **setup_res}
+                print_fn(
+                    f"  {_style('✓', '32')} 已配置本地语音 ASR: {setup_res['engine']} ({setup_res['model']})"
+                )
+            except WikiError as exc:
+                asr_result = {"action": plan.asr_action, "configured": False, "error": str(exc)}
+                print_fn(f"  {_style('!', '33')} 本地 ASR 安装未完成：{exc}")
+                print_fn(f"    可稍后单独重试：{cli_cmd} asr setup --engine {engine_name}")
+        elif plan.asr_action == "remote" and plan.asr_endpoint and plan.asr_model:
+            from .asr_manager import configure_asr
+
+            try:
+                cfg_res = configure_asr(
+                    load_vault(chosen_vault),
+                    endpoint=plan.asr_endpoint,
+                    model=plan.asr_model,
+                    api_key_env=plan.asr_api_key_env,
+                )
+                asr_result = {"action": "remote", "configured": True, **cfg_res}
+                env_hint = (
+                    f"（鉴权变量: {plan.asr_api_key_env}）"
+                    if plan.asr_api_key_env
+                    else "（无需鉴权）"
+                )
+                print_fn(
+                    f"  {_style('✓', '32')} 已配置远程/自建 ASR: {plan.asr_endpoint} / {plan.asr_model}{env_hint}"
+                )
+                if plan.asr_api_key_env and not os.environ.get(plan.asr_api_key_env):
+                    print_fn(
+                        f"  {_style('i', '36')} 提示：当前终端尚未设置环境变量 {plan.asr_api_key_env}，使用前请先 export。"
+                    )
+            except WikiError as exc:
+                asr_result = {"action": "remote", "configured": False, "error": str(exc)}
+                print_fn(f"  {_style('!', '33')} 远程 ASR 配置未完成：{exc}")
+        elif plan.asr_action == "disable":
+            from .asr_manager import disable_asr
+
+            dis_res = disable_asr(load_vault(chosen_vault))
+            asr_result = {"action": "disable", "configured": False, **dis_res}
+            print_fn(f"  {_style('✓', '32')} 已清除 Vault 默认 ASR 配置")
 
         # Open in Obsidian safely: `obsidian://open?path=` only works for vaults already
         # registered in obsidian.json; for a brand-new Vault, guide the 1-time registration.
@@ -1562,4 +1633,5 @@ def run_interactive_setup(
         "skills": skill_result,
         "mcp": mcp_result,
         "vault": vault_result,
+        "asr": asr_result,
     }
