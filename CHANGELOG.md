@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-16
+
+### Added
+- **Zero-Clone PyPI Installation (`uv tool install transfolio && folio setup`)**: Bundled all 4 Agent Skills (`capture`, `briefing`, `digest` + profiles, `llm-wiki`) directly inside the PyPI wheel (`knowledge_wiki/_skills/`) and sdist with zero Git duplication.
+- **Packaged Skill Lifecycle Management**: `folio setup`, `refresh_managed_skills`, and `folio setup --uninstall` now resolve bundled wheel skills automatically, replace stale/dangling packaged symlinks cleanly across Python version upgrades, preserve package-manager console scripts, and verify bundled wheel skills inside the Release workflow smoke test.
+
+### Changed
+- Promoted `uv tool install transfolio && folio setup` (or `pipx install transfolio && folio setup`) to the primary official installation path across `README.md` and `README.zh-CN.md`.
+
 ## [0.1.1] - 2026-12-15
 
 ### Added
