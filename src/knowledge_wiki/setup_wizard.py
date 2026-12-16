@@ -20,7 +20,11 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlparse
 
-from .vault import detect_system_language, normalize_language_tag
+from .vault import (
+    detect_system_language,
+    normalize_language_tag,
+    read_user_default_vault,
+)
 
 _BRACKETED_PASTE_RE = re.compile(r"\x1b\[\s*200~|\x1b\[\s*201~")
 _ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
@@ -666,6 +670,10 @@ def detect_existing_vault(
             candidate = Path(raw).expanduser().resolve()
             if (candidate / ".knowledge-wiki" / "config.json").is_file():
                 return candidate, f"环境变量 {env_name}"
+
+    saved_default = read_user_default_vault(home_dir=home_dir)
+    if saved_default is not None:
+        return saved_default, "已保存的默认 Vault 配置"
 
     for entry in mcp_entries:
         candidate = _extract_vault_from_mcp_args(entry)

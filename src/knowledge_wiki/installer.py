@@ -38,6 +38,7 @@ from .vault import (
     read_preferred_language,
     run_git,
     write_preferred_language,
+    write_user_default_vault,
 )
 
 MANAGED_SHIM_MARKER = "# managed-by: knowledge-wiki"
@@ -521,7 +522,7 @@ def build_agent_launch_plan(
             ErrorCode.INVALID_INPUT,
             f"Vault is not initialized at {resolved_vault}.",
             repair_hints={
-                "action": f'Run `folio init "{resolved_vault}"` or `./install.sh` first.',
+                "action": "Run `folio setup` to configure your default Vault, or pass `--vault <path>` (or set `TRANSFOLIO_VAULT`).",
             },
         )
 
@@ -1496,6 +1497,10 @@ def run_interactive_setup(
             print_fn(f"  {_style('✓', '32')} Vault 初始化完成: {vault_result['vault_path']}")
             print_fn(f"    附件目录: {vault_result['attachments_dir']}")
             print_fn(f"    常用语言: {vault_result['preferred_language']}")
+
+        with contextlib.suppress(OSError):
+            write_user_default_vault(chosen_vault, home_dir=home)
+            print_fn(f"  {_style('✓', '32')} 已设为默认 Vault（在任意目录直接运行 `{cli_cmd} agent` / `{cli_cmd} status` 即可生效）")
 
         # Apply optional ASR configuration (lazy import avoids circular import with asr_manager).
         if plan.asr_action == "keep":

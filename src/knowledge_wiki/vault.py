@@ -29,8 +29,58 @@ SUPPORTED_MAX_VAULT_FORMAT_VERSION = 2
 METRIC_ALLOWED_FIELDS = frozenset({"ts", "task", "slot", "provider", "model", "prompt_tokens", "completion_tokens", "duration_ms", "audio_seconds", "chunks", "validation_passed", "retries", "is_local"})
 
 
-def resolve_vault_path(cli_vault: str | Path | None = None, *, cwd: Path | None = None) -> Path:
-    """Resolve the active Vault from CLI, environment, or conventional locations."""
+def user_config_path(*, home_dir: Path | None = None) -> Path:
+    """Return the user-level TransFolio config file path (~/.config/transfolio/config.json)."""
+    if home_dir is None:
+        xdg = os.environ.get("XDG_CONFIG_HOME", "").strip()
+        if xdg:
+            return Path(xdg).expanduser() / "transfolio" / CONFIG_FILENAME
+    home = (home_dir or Path.home()).expanduser().resolve()
+    return home / ".config" / "transfolio" / CONFIG_FILENAME
+
+
+def read_user_default_vault(*, home_dir: Path | None = None) -> Path | None:
+    """Return the persisted default Vault path if it still exists as an initialized Vault."""
+    cfg_path = user_config_path(home_dir=home_dir)
+    if not cfg_path.is_file():
+        return None
+    try:
+        data = json.loads(cfg_path.read_text(encoding="utf-8"))
+        raw = data.get("default_vault") if isinstance(data, dict) else None
+        if isinstance(raw, str) and raw.strip():
+            candidate = Path(raw).expanduser().resolve()
+            if (candidate / STATE_DIRNAME / CONFIG_FILENAME).is_file():
+                return candidate
+    except (OSError, ValueError):
+        return None
+    return None
+
+
+def write_user_default_vault(vault_path: Path, *, home_dir: Path | None = None) -> Path:
+    """Persist the user's active default Vault path in ~/.config/transfolio/config.json."""
+    resolved = vault_path.expanduser().resolve()
+    cfg_path = user_config_path(home_dir=home_dir)
+    existing: dict[str, Any] = {}
+    if cfg_path.is_file():
+        try:
+            loaded = json.loads(cfg_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                existing = loaded
+        except (OSError, ValueError):
+            existing = {}
+    existing["default_vault"] = str(resolved)
+    existing["updated_at"] = utc_now_iso()
+    atomic_write_json(cfg_path, existing)
+    return cfg_path
+
+
+def resolve_vault_path(
+    cli_vault: str | Path | None = None,
+    *,
+    cwd: Path | None = None,
+    home_dir: Path | None = None,
+) -> Path:
+    """Resolve the active Vault from CLI, env, cwd, saved default config, or conventional home."""
     if cli_vault and str(cli_vault).strip():
         return Path(cli_vault).expanduser()
     for key in ("TRANSFOLIO_VAULT", "KW_VAULT"):
@@ -42,6 +92,15 @@ def resolve_vault_path(cli_vault: str | Path | None = None, *, cwd: Path | None 
     for candidate in (search_base, *search_base.parents):
         if (candidate / STATE_DIRNAME / CONFIG_FILENAME).is_file():
             return candidate
+    cwd_vault = search_base / "vault"
+    if (cwd_vault / STATE_DIRNAME / CONFIG_FILENAME).is_file():
+        return cwd_vault
+    saved = read_user_default_vault(home_dir=home_dir)
+    if saved is not None:
+        return saved
+    home_vault = (home_dir or Path.home()).expanduser().resolve() / ".transfolio" / "vault"
+    if (home_vault / STATE_DIRNAME / CONFIG_FILENAME).is_file():
+        return home_vault
     return base / "vault"
 
 DEFAULT_GITIGNORE = """# Knowledge Wiki: Git tracks only formal wiki pages, index, and published topic relations.

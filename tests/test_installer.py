@@ -1152,18 +1152,15 @@ class TestInstaller(unittest.TestCase):
             self.assertEqual(res["vault"]["vault_path"], str(clean_vault))
             self.assertIn("已存在且非空，但不是 TransFolio Vault", "\n".join(logs))
 
-            # Now initialize ~/.transfolio/vault and verify setup auto-detects it even from other_repo
-            # AND skips the redundant attachments prompt when reusing an existing Vault.
-            home_vault = fake_home / ".transfolio" / "vault"
+            # Re-running setup from other_repo remembers the saved default clean_vault
+            # (~/.config/transfolio/config.json) AND skips the redundant attachments prompt.
             old_env = dict(os.environ)
             try:
                 env = self._git_env(fake_home)
                 env.pop("TRANSFOLIO_VAULT", None)
                 os.environ.clear()
                 os.environ.update(env)
-                init_vault(home_vault, attachments_dir=fake_home / ".transfolio" / "attachments")
                 prompts2: list[str] = []
-                # All Enter ("") should reuse home_vault and skip attachments prompt cleanly!
                 with mock.patch("knowledge_wiki.installer._agent_cli_available", return_value=False):
                     res2 = run_interactive_setup(
                         home_dir=fake_home,
@@ -1179,9 +1176,39 @@ class TestInstaller(unittest.TestCase):
                 os.environ.clear()
                 os.environ.update(old_env)
 
-            self.assertEqual(res2["vault"]["vault_path"], str(home_vault))
+            self.assertEqual(res2["vault"]["vault_path"], str(clean_vault))
             self.assertTrue(res2["vault"]["already_initialized"])
             self.assertFalse(any("外置附件目录" in p for p in prompts2))
+
+            # If no saved config exists, setup still discovers ~/.transfolio/vault over other_repo/vault.
+            saved_cfg = fake_home / ".config" / "transfolio" / "config.json"
+            if saved_cfg.exists():
+                saved_cfg.unlink()
+            home_vault = fake_home / ".transfolio" / "vault"
+            old_env = dict(os.environ)
+            try:
+                env = self._git_env(fake_home)
+                env.pop("TRANSFOLIO_VAULT", None)
+                os.environ.clear()
+                os.environ.update(env)
+                init_vault(home_vault, attachments_dir=fake_home / ".transfolio" / "attachments")
+                with mock.patch("knowledge_wiki.installer._agent_cli_available", return_value=False):
+                    res3 = run_interactive_setup(
+                        home_dir=fake_home,
+                        cwd=other_repo,
+                        bin_dir=bin_dir,
+                        assume_yes=False,
+                        open_obsidian=False,
+                        configure_mcp=False,
+                        input_fn=lambda _p: "",
+                        print_fn=lambda _msg: None,
+                    )
+            finally:
+                os.environ.clear()
+                os.environ.update(old_env)
+
+            self.assertEqual(res3["vault"]["vault_path"], str(home_vault))
+            self.assertTrue(res3["vault"]["already_initialized"])
 
     def test_setup_wizard_key_decoder_and_cjk_clipping(self) -> None:
         from knowledge_wiki.setup_wizard import (

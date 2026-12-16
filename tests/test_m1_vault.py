@@ -194,6 +194,55 @@ class TestVaultInit(unittest.TestCase):
             self.assertTrue(any("git diff" in c or "diff -- wiki" in c for c in hints["example_commands"]))
             self.assertTrue(any("checkout -- wiki" in c for c in hints["example_commands"]))
 
+    def test_resolve_vault_path_uses_saved_default_and_home_vault_over_unrelated_cwd(self) -> None:
+        from knowledge_wiki.vault import (
+            read_user_default_vault,
+            write_user_default_vault,
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp).resolve()
+            fake_home = tmp_path / "home"
+            env = self._configure_git_env(fake_home)
+
+            # Unrelated repo containing its own non-TransFolio ./vault directory.
+            unrelated_repo = tmp_path / "other-repo"
+            (unrelated_repo / "vault").mkdir(parents=True)
+            (unrelated_repo / "vault" / "notes.md").write_text("# Other repo\n", encoding="utf-8")
+
+            # 1. Conventional ~/.transfolio/vault is picked automatically from unrelated_repo.
+            home_vault = fake_home / ".transfolio" / "vault"
+            code, _ = _run_cli(["init", str(home_vault)], env_override=env)
+            self.assertEqual(code, 0)
+            old_env = {k: os.environ.pop(k, None) for k in ("TRANSFOLIO_VAULT", "KW_VAULT", "XDG_CONFIG_HOME")}
+            try:
+                self.assertEqual(resolve_vault_path(cwd=unrelated_repo, home_dir=fake_home), home_vault)
+
+                # 2. Persisted ~/.config/transfolio/config.json default_vault overrides ~/.transfolio/vault.
+                custom_vault = tmp_path / "my-research-vault"
+                code2, _ = _run_cli(["init", str(custom_vault)], env_override=env)
+                self.assertEqual(code2, 0)
+                write_user_default_vault(custom_vault, home_dir=fake_home)
+                self.assertEqual(read_user_default_vault(home_dir=fake_home), custom_vault)
+                self.assertEqual(resolve_vault_path(cwd=unrelated_repo, home_dir=fake_home), custom_vault)
+
+                # 3. A valid project-local ./vault still wins over user default when cwd is that project.
+                local_proj = tmp_path / "local-proj"
+                local_vault = local_proj / "vault"
+                code3, _ = _run_cli(["init", str(local_vault)], env_override=env)
+                self.assertEqual(code3, 0)
+                self.assertEqual(resolve_vault_path(cwd=local_proj, home_dir=fake_home), local_vault)
+            finally:
+                for k, v in old_env.items():
+                    if v is not None:
+                        os.environ[k] = v
+
+            # 4. CLI `status` from unrelated_repo resolves custom_vault automatically without --vault or env!
+            code_status, payload_status = _run_cli(["status"], env_override=env, cwd=unrelated_repo)
+            self.assertEqual(code_status, 0, payload_status)
+            self.assertTrue(payload_status["ok"])
+            self.assertEqual(payload_status["data"]["vault_path"], str(custom_vault))
+
 
 if __name__ == "__main__":
     unittest.main()
