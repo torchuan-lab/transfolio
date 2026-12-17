@@ -1,6 +1,6 @@
 """Knowledge Wiki: local-first personal research knowledge base."""
 
-__version__ = "0.1.2"
+__version__ = "0.1.3"
 CONTRACT_VERSION = "1.0"
 SCHEMA_VERSION = "1.0"
 

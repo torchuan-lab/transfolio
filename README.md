@@ -67,8 +67,8 @@ TransFolio keeps your Vault in plain Markdown + Git and uses **Open Knowledge Fo
 - **Auditable Entity Pages**: Maintain dated `entity` pages with `stale_after` set to the next earnings season. Use `Dreaming` to compare new results and guidance with earlier commitments. Date superseded figures to keep the history traceable.
 
 ### 3. Tech Creators & Heavy Podcast Listeners — *Cross-Language Tracking & Unslop Verified Drafts*
-- **Effortless Discovery & Overnight Sync**: Ask your Agent to find a podcast or paper by title (no URL needed), pick episodes from a 10-episode discovery card with **Shorts** clearly tagged, and schedule zero-token overnight backfill using local Apple Silicon **Qwen3-ASR** or **Whisper**.
-- **Verifiable Material for Writing**: Keep the original-language evidence and read **Unslop** digests in your preferred language. Query your published wiki in strictly read-only mode to pull verbatim quotes and data points with line or timestamp citations for X threads, newsletters, Xiaohongshu, or Zhihu.
+- **Effortless Discovery & Overnight Sync**: Ask your Agent to find a podcast or paper by title (no URL needed), pick full-length episodes from a 10-episode discovery card (YouTube Shorts & `<= 3 min` clips filtered out by default; pass `--include-shorts` if needed), and schedule zero-token overnight backfill using local Apple Silicon **Qwen3-ASR** or **Whisper**.
+- **Verifiable Material for Writing**: Keep the original-language evidence and read **Unslop** digests in your preferred language — including a 6-section podcast/video deep digest template with speaker-attributed first-person refined transcripts. Query your published wiki in strictly read-only mode to pull verbatim quotes and data points with line or timestamp citations for X threads, newsletters, Xiaohongshu, or Zhihu.
 
 ---
 
@@ -91,7 +91,7 @@ No Homebrew, Poppler, Node, or external web-scraping binaries are required. The 
 ```bash
 # Official installation (recommended — zero git clone, includes CLI + all 4 Skills + MCP + Vault)
 uv tool install transfolio   # or: pipx install transfolio
-folio setup                  # interactive setup (or: folio setup --yes)
+folio setup                  # 6-step interactive wizard with backtracking, language & optional ASR (or: folio setup --yes)
 
 # 30-second zero-install trial via uvx
 uvx --from transfolio folio demo --human
@@ -106,7 +106,7 @@ Useful maintenance commands:
 - `folio --version` (or `folio -V`) — print installed TransFolio version.
 - `folio doctor --human` — offline, read-only health check (Python, Obsidian, active Vault ASR config, Skills, MCP clients).
 - `folio update --human` (or `folio update --check --human`) — check for or apply updates to a PyPI (`uv tool` / `pipx`) install or Git checkout while preserving Vaults and `.venv-asr`.
-- `folio agent` — one-click launch of Codex or Claude Code with local MCP and your Vault pre-mounted.
+- `folio agent` — one-click launch of Codex or Claude Code with local MCP, Vault write access, and local loopback access (for local ASR / oMLX) pre-configured.
 - `folio setup --uninstall` (then `uv tool uninstall transfolio` or `pipx uninstall transfolio`; or `./install.sh --uninstall` for source installs) — removes managed skill symlinks and MCP registration while preserving Vaults and notes.
 
 After updating an older source checkout, rerun `./install.sh` if `folio` is missing. Once `folio` is ready, source setup and updates remove the legacy `wiki` and `transfolio` launchers managed by that checkout. Generate an updated MCP configuration with `folio mcp --print-config <client>`.
@@ -165,9 +165,9 @@ Talk naturally to **Claude Code, Codex, OpenCode, or Pi** (or launch directly vi
 ### Supported Sources
 
 - **arXiv papers & topic discovery (`folio discover`)** — stateless dual-track topic discovery combining OpenAlex citations/venues with title/abstract-scoped arXiv search (open code links + automatic `withdrawn`/`text_overlap` filtering), plus full-text line-numbered paper capture.
-- **YouTube videos & channels** — single videos (`watch`, `youtu.be`, `live`, `shorts`) with manual captions preferred; channel/playlist URLs render a 10-episode discovery card with Shorts tagged so you pick only what matters.
+- **YouTube videos & channels** — single videos (`watch`, `youtu.be`, `live`, `shorts`) with manual captions preferred; channel/playlist discovery and subscription updates filter out Shorts and short clips (`<= 3 min`) by default (pass `--include-shorts` to include them) and render a numbered episode card so you pick only what matters.
 - **Bilibili videos** support public `BV`, `av`, and `b23.tv` links with `folio capture`. It captures part 1 by default and accepts `?p=N` to select another part. Clips up to 90 seconds are marked as Shorts. When public JSON or SRT subtitles are unavailable or require login, configured ASR can transcribe public audio. To resume a `partial_asr` capture, retry the same part after setting up ASR or run `folio import "<file>" --kind transcript --source-id "<source-id>"` with the returned ID.
-- **Podcasts & recurring feeds** — public RSS/Atom feeds, Apple Podcasts, and Xiaoyuzhou FM (小宇宙), with unified subscription tracking for YouTube, podcasts, and arXiv topics.
+- **Podcasts & recurring feeds** — public RSS/Atom feeds, Apple Podcasts (with automatic Apple iTunes directory fallback when publisher RSS such as Xiaoyuzhou `feed.xyzfm.space` is blocked), and Xiaoyuzhou FM (小宇宙), with unified subscription tracking for YouTube, podcasts, and arXiv topics.
 - **Company earnings & investor relations (IR)** — [follow public RSS/Atom feeds](#follow-company-investor-relations-feeds) and capture earnings calls, releases, and filings from supported video, audio, web, or PDF sources.
 - **Web articles, local PDFs & restricted-platform fallback** — clean Markdown extraction for web pages (following safe `<meta http-equiv="refresh">` redirects automatically), page-anchored (`## Page N`) PDF extraction, and platform-specific `folio import` fallback guidance for paywalled pages, WeChat, X, or scanned PDFs (never storing plaintext credentials).
 - Use `folio capture <url> --local-only` or `folio import <file> --kind <kind> --local-only` to mark sensitive material local-only. Adding it to a published public topic requires `folio prepare <topic> --source <id> --promote-topic-local-only`; MCP redacts local-only items by default (`privacy.mcp_expose_local_only = false`).
@@ -215,7 +215,7 @@ To watch fabricated-quote blocking (`QUOTE_NOT_FOUND` with `repair_hints.closest
 python3 scripts/run_demo_walkthrough.py --fast
 ```
 
-- **Auto Vault detection:** Once installed, commands automatically find your active Vault in this order: `--vault` > `TRANSFOLIO_VAULT` > `KW_VAULT` (backward-compatible alias) > current or parent Vault directory (works inside `wiki/`, `sources/`, etc.) > `./vault`. You only need `--vault <path>` when switching to another Vault (such as the demo Vault above).
+- **Auto Vault detection:** Once installed, commands automatically find your active Vault in this order: `--vault` > `TRANSFOLIO_VAULT` > `KW_VAULT` (backward-compatible alias) > current or parent Vault directory (works inside `wiki/`, `sources/`, etc.) > initialized `./vault` > saved default Vault (`~/.config/transfolio/config.json`) > `~/.transfolio/vault` > `./vault`. You only need `--vault <path>` when switching to another Vault (such as the demo Vault above).
 - **Readable vs. JSON output:** By default, CLI commands output deterministic JSON (`ok`, `data`, `error_code`, `repair_hints`) for scripts and Agents. Pass `--human` (before or after the subcommand, e.g. `folio status --human` or `folio --human status`) for clean terminal formatting.
 - **Live progress:** `folio capture` and `folio asr setup/start/restart` stream concise stage progress to `stderr` without polluting `stdout` JSON. Set `TRANSFOLIO_QUIET=1` to silence `stderr` progress.
 
@@ -307,7 +307,7 @@ Detection is read-only unless `--apply` is supplied. Setup never downloads model
 <details>
 <summary><strong>CLI Command Reference, Automation &amp; Error Recovery</strong></summary>
 
-All commands below auto-detect your active Vault (from current/parent Vault directory, `TRANSFOLIO_VAULT`, or `./vault`). Only pass `--vault <path>` when targeting a different Vault.
+All commands below auto-detect your active Vault (from current/parent Vault directory, `TRANSFOLIO_VAULT`, saved default `~/.config/transfolio/config.json`, or `./vault`). Only pass `--vault <path>` when targeting a different Vault.
 
 #### Common Workflow Commands
 
@@ -376,7 +376,7 @@ For same-title RSS episodes, use the entry's full `guid` from `feed check` as `-
 
 Use a Bilibili space URL to subscribe to public uploads. Set a public RSS mirror with `--rss-fallback`. During sync, when native discovery returns a platform restriction, that subscription pauses native requests for 30 minutes and can read the configured RSS mirror. The default auto-capture duration threshold is 300 seconds.
 
-For Apple Podcasts, `--region CC` sets the fallback storefront. Lookup tries the country in the URL, the configured region, then `us` when a result is empty. After resolving the show, sync reads its public RSS feed directly. Both options can be changed with `folio feed policy <sub-id>`.
+For Apple Podcasts, `--region CC` sets the fallback storefront. Lookup tries the country in the URL, the configured region, then `us` when a result is empty. After resolving the show, sync reads its public RSS feed directly — and automatically falls back to the Apple iTunes episode directory if the publisher RSS host blocks requests (e.g. HTTP 403). Both options can be changed with `folio feed policy <sub-id>`.
 
 ```bash
 folio feed add "https://space.bilibili.com/<mid>" --rss-fallback "$PUBLIC_RSS_URL"
@@ -422,7 +422,7 @@ Existing Vaults without a saved preference use the system language. Run `folio -
 | --- | --- |
 | `--version` / `-V` | Print installed `folio` CLI version |
 | `init` | `[vault] [--attachments <dir>] [--preferred-language <lang>]` (defaults to `./vault` and the system language) |
-| `setup` | `[--yes] [--uninstall] [--preferred-language <lang>]` — installs launcher, auto-creates detected Agent `skills/` dirs, registers MCP, and initializes Vault |
+| `setup` | `[--yes] [--uninstall] [--preferred-language <lang>]` — 6-step interactive wizard (backtracking, Agent skills + MCP, Vault init & default persistence, language, optional ASR) |
 | `config` | `[--preferred-language <lang>]` reads or updates the Vault preference |
 | `doctor` | `[--bin-dir <dir>] [--human]` — offline, read-only environment & active Vault ASR check |
 | `update` | `[--check] [--remote <name>] [--branch <name>] [--skip-deps\|--sync-deps] [--bin-dir <dir>] [--human]` — check for or apply safe TransFolio updates |
@@ -430,7 +430,7 @@ Existing Vaults without a saved preference use the system language. Run `folio -
 | `capture` | `<url-or-pdf> [--asr <auto\|none\|qwen3-asr\|whisper>] [--asr-endpoint <url>] [--lang <tag>] [--download-media] [--episode <hint>]` |
 | `import` | `<path> --kind <paper\|transcript\|article> [--title <title>] [--source-id <id>] [--url <url>] [--lang <tag>] [--public-safe\|--local-only]` |
 | `sources` / `evidence` | List registered sources / read line-numbered `evidence.md` window (`--start-line`, `--max-lines`) |
-| `episodes` | `<url> [--limit <n>]` — list recent channel, playlist, podcast, or company IR feed items with capture status, Shorts labels, and earnings context when available |
+| `episodes` | `<url> [--limit <n>] [--include-shorts]` — list recent channel, playlist, podcast, or company IR feed items (YouTube Shorts & `<= 3 min` clips filtered out by default) with capture status and earnings context |
 | `triage` | `<source-id>... [--record <json\|->] [--model-id <id>] [--version <ver>] [--force] [--human]` — persist Host-Agent triage scores (no local LLM) or run local-model scoring |
 | `briefing` | `[show\|build] [--period daily\|weekly] [--date YYYY-MM-DD] [--week YYYY-Www] [--show-skipped] [--include-captured] [--force\|--rerender-only] [--human]` |
 | `feed` | `add` / `policy` / `sync` / `digest-config` / `schedule {install,status,uninstall,print-config <systemd\|cron>}` / `list` / `check` / `remove` |

@@ -65,8 +65,8 @@ TransFolio 用标准 Markdown + Git 保存本地 Vault，整理稿和正式知�
 - **可审计的公司实体页**。用绝对日期维护 `entity` 实体页，将 `stale_after` 设为下个财报季的复核日期。新财报发布后，用 `Dreaming` 对照实际业绩、新指引和此前的承诺，并按日期保留被替代的数据。
 
 ### 3. 技术自媒体创作者与播客重度听众 —— *硅谷前沿追踪与去 AI 味可核查底稿*
-- **无 URL 找源与夜间零 Token 回补**：手头没链接也没关系，直接说节目名或论文标题让 Agent 先检索确认再采集；贴入频道主页先看 10 期发现卡（显式标出 **Shorts**），挑号批量采集，并可配置夜间插电用 Apple Silicon 本地 **Qwen3-ASR / Whisper** 零 Token 自动回补转写。
-- **跨语言 Unslop 创作素材**。保留原始语种的证据，用常用语言阅读精读稿。通过严格只读的问答，从已发布的知识页提取带行号或时间戳的数据与逐字引文，用于 X、公众号、小红书或知乎创作。
+- **无 URL 找源与夜间零 Token 回补**：手头没链接也没关系，直接说节目名或论文标题让 Agent 先检索确认再采集；贴入频道主页先看 10 期长节目发现卡（YouTube 默认过滤 Shorts 及 `<= 3 分钟` 短视频，需要时加 `--include-shorts`），挑号批量采集，并可配置夜间插电用 Apple Silicon 本地 **Qwen3-ASR / Whisper** 零 Token 自动回补转写。
+- **跨语言 Unslop 创作素材**。保留原始语种的证据，用常用语言阅读精读稿（播客/视频支持 6 段式深度精读报告模板，含上下文自动识别说话人的第一人称逐字精炼稿）。通过严格只读的问答，从已发布的知识页提取带行号或时间戳的数据与逐字引文，用于 X、公众号、小红书或知乎创作。
 
 ---
 
@@ -89,7 +89,7 @@ TransFolio 用标准 Markdown + Git 保存本地 Vault，整理稿和正式知�
 ```bash
 # 正式安装（推荐：免 git clone，一次装齐 CLI + 全部 4 个 Skills + MCP + Vault）
 uv tool install transfolio   # 或：pipx install transfolio
-folio setup                  # 交互式向导（或 folio setup --yes 一键默认配置）
+folio setup                  # 6 步交互式向导（支持回退、常用语言与可选 ASR，或 folio setup --yes 一键默认配置）
 
 # 30 秒零安装体验（uvx）
 uvx --from transfolio folio demo --human
@@ -104,7 +104,7 @@ git clone https://github.com/torchuan-lab/transfolio.git && cd transfolio
 - `folio --version`（或 `folio -V`）：查看已安装的 TransFolio 版本号。
 - `folio doctor --human`：只读离线体检（检查 Python、Obsidian、当前 Vault 的 ASR 配置、Skills 与 MCP 状态）。
 - `folio update --human`（或 `folio update --check --human`）：检查或更新 PyPI（`uv tool` / `pipx`）发行包或 Git 检出目录，保留 Vault 和 `.venv-asr`。
-- `folio agent`：一键启动 Codex 或 Claude Code，自动挂载本地 MCP 与当前 Vault。
+- `folio agent`：一键启动 Codex 或 Claude Code，自动挂载本地 MCP、授予当前 Vault 写入权限，并开启本机回环网络访问（便于直连本地 ASR / oMLX）。
 - `folio setup --uninstall`（随后按需运行 `uv tool uninstall transfolio` / `pipx uninstall transfolio`，源码安装用 `./install.sh --uninstall`）：移除本工具管理的 Skill 软链接与 MCP 注册，保留 Vault 和笔记。
 
 更新旧版源码后，如果还找不到 `folio`，请重新运行 `./install.sh`。`folio` 就绪后，源码安装和更新会移除当前检出目录所管理的旧版 `wiki` 和 `transfolio` 启动器。可运行 `folio mcp --print-config <client>` 生成最新 MCP 配置。
@@ -163,9 +163,9 @@ claude plugin install transfolio@transfolio
 ### 支持的资料来源
 
 - **arXiv 论文与双轨主题发现（`folio discover`）**：无状态融合 OpenAlex 引用/顶会信号与 arXiv 标题/摘要限定检索（自动识别开源代码链接、默认过滤 `withdrawn`/`text_overlap` 异常标记），并支持带精确行号的全文采集。
-- **YouTube 视频与频道**：支持单条视频（`watch` / `youtu.be` / `live` / `shorts`，优先人工字幕）；发频道或播放列表链接时展示 10 期发现卡并显式标注 Shorts，回复序号即可批量选集或订阅。
+- **YouTube 视频与频道**：支持单条视频（`watch` / `youtu.be` / `live` / `shorts`，优先人工字幕）；发频道链接或追更订阅时默认过滤 Shorts 和 `<= 3 分钟` 短视频（如需保留可传 `--include-shorts`），展示编号长节目发现卡，回复序号即可批量选集或订阅。
 - **B 站视频**支持用 `folio capture` 采集公开的 `BV`、`av` 和 `b23.tv` 链接。默认采集第一 P，可用 `?p=N` 指定分 P。90 秒以内（含 90 秒）标为短视频。优先采集公开的 JSON 或 SRT 字幕。字幕缺失或需要登录时，可用已配置的 ASR 转录公开音频。若采集停在 `partial_asr`，可配置 ASR 后重试同一分 P，或用返回的 `source_id` 执行 `folio import "<file>" --kind transcript --source-id "<source-id>"`。
-- **播客与持续追更**：支持公开 RSS/Atom、Apple Podcasts 与**小宇宙（Xiaoyuzhou FM）**，统一追踪 YouTube 频道、播客与 arXiv 研究主题。
+- **播客与持续追更**：支持公开 RSS/Atom、Apple Podcasts（当源站 RSS 如小宇宙 `feed.xyzfm.space` 返回 403 拦截时自动回退至 Apple iTunes 节目目录）与**小宇宙（Xiaoyuzhou FM）**，统一追踪 YouTube 频道、播客与 arXiv 研究主题。
 - **公司财报与投资者关系（IR）**支持[订阅公开 RSS/Atom](#订阅公司投资者关系源)，并从受支持的视频、音频、网页或 PDF 采集财报电话会、业绩公告和申报文件。
 - **网页文章、本地 PDF 与受限平台专属降级**：自动跟跳安全 `<meta http-equiv="refresh">` 重定向并提取干净 Markdown 正文与 `## Page N` 分页 PDF；遇到微信公众号、X、登录墙或扫描 PDF 时给出平台专属的一步 `folio import` 降级指引（绝不保存明文登录凭证）。
 - 敏感资料可用 `folio capture <url> --local-only` 或 `folio import <file> --kind <kind> --local-only` 标记为本地专属。将其加入已发布的公开主题需运行 `folio prepare <topic> --source <id> --promote-topic-local-only`；MCP 默认隐藏本地专属内容（`privacy.mcp_expose_local_only = false`）。
@@ -213,7 +213,7 @@ folio --vault ./transfolio-demo-vault show local-inference --human
 python3 scripts/run_demo_walkthrough.py --fast
 ```
 
-- **Vault 自动识别**：配置完成后，命令会按 `--vault` > `TRANSFOLIO_VAULT` > `KW_VAULT`（向后兼容别名） > 当前目录或上级 Vault 根目录（在 `wiki/`、`sources/` 等子目录里运行也生效） > `./vault` 自动定位知识库；只有临时切换到其他 Vault（如上面的演示库）时才需要传 `--vault`。
+- **Vault 自动识别**：配置完成后，命令会按 `--vault` > `TRANSFOLIO_VAULT` > `KW_VAULT`（向后兼容别名） > 当前目录或上级 Vault 根目录（在 `wiki/`、`sources/` 等子目录里运行也生效） > 已初始化的 `./vault` > 全局默认 Vault（`~/.config/transfolio/config.json`） > `~/.transfolio/vault` > `./vault` 自动定位知识库；只有临时切换到其他 Vault（如上面的演示库）时才需要传 `--vault`。
 - **人类可读 vs. JSON 输出**：CLI 默认在 `stdout` 输出结构化 JSON（`ok`、`data`、`error_code`、`repair_hints`），便于脚本和 Agent 解析；人工在终端查看时可在子命令前或后加上 `--human`（如 `folio status --human` 或 `folio --human status`）。
 - **实时阶段进度**：`folio capture` 与 `folio asr setup/start/restart` 会在 `stderr` 输出简洁阶段进度，不污染 `stdout` JSON；设置 `TRANSFOLIO_QUIET=1` 可静默进度输出。
 
@@ -305,7 +305,7 @@ folio model status --human
 <details>
 <summary><strong>CLI 速查、自动化调度与常见错误处理</strong></summary>
 
-以下命令均会自动识别当前 Vault（来自当前/上级 Vault 目录、`TRANSFOLIO_VAULT` 或 `./vault`），日常无需重复写 `--vault`；只有切换到其他 Vault 时才需要传入 `--vault <path>`。
+以下命令均会自动识别当前 Vault（来自当前/上级 Vault 目录、`TRANSFOLIO_VAULT`、全局默认 `~/.config/transfolio/config.json` 或 `./vault`），日常无需重复写 `--vault`；只有切换到其他 Vault 时才需要传入 `--vault <path>`。
 
 #### 常用工作流命令
 
@@ -374,7 +374,7 @@ folio episodes "$IR_FEED"
 
 可用 B 站空间 URL 订阅公开投稿，并用 `--rss-fallback` 设置公开 RSS 镜像。同步时若原生发现遇平台限制，当前订阅暂停原生请求 30 分钟，期间可读取已配置的 RSS 镜像。自动采集的默认时长门槛是 300 秒。
 
-Apple Podcasts 可用 `--region CC` 设置回退地区。查询按 URL 地区码、配置地区、`us` 的顺序处理空结果。解析成功后，同步直接读取节目的公开 RSS。两个选项均可用 `folio feed policy <sub-id>` 修改。
+Apple Podcasts 可用 `--region CC` 设置回退地区。查询按 URL 地区码、配置地区、`us` 的顺序处理空结果。解析成功后，同步优先读取节目的公开 RSS；若托管源站 RSS 拦截请求（例如返回 HTTP 403），会自动回退到 Apple iTunes 节目目录。两个选项均可用 `folio feed policy <sub-id>` 修改。
 
 ```bash
 folio feed add "https://space.bilibili.com/<mid>" --rss-fallback "$PUBLIC_RSS_URL"
@@ -420,7 +420,7 @@ folio feed digest-config --disable
 | --- | --- |
 | `--version` / `-V` | 输出当前 `folio` CLI 版本号 |
 | `init` | `[vault] [--attachments <dir>] [--preferred-language <lang>]`（默认 `./vault` 和系统语言） |
-| `setup` | `[--yes] [--uninstall] [--preferred-language <lang>]`（安装命令、自动为检测到的 Agent 建 `skills/` 目录、注册 MCP 并初始化 Vault） |
+| `setup` | `[--yes] [--uninstall] [--preferred-language <lang>]`（6 步交互式向导：支持回退、Agent Skills + MCP、Vault 初始化与默认路径持久化、语言与可选 ASR） |
 | `config` | `[--preferred-language <lang>]`（查看或修改 Vault 常用语言） |
 | `doctor` | `[--bin-dir <dir>] [--human]`（只读离线体检与当前 Vault ASR 状态检查） |
 | `update` | `[--check] [--remote <name>] [--branch <name>] [--skip-deps\|--sync-deps] [--bin-dir <dir>] [--human]`（安全检查或更新 TransFolio） |
@@ -428,7 +428,7 @@ folio feed digest-config --disable
 | `capture` | `<url-or-pdf> [--asr <auto\|none\|qwen3-asr\|whisper>] [--asr-endpoint <url>] [--lang <tag>] [--download-media] [--episode <hint>]` |
 | `import` | `<path> --kind <paper\|transcript\|article> [--title <title>] [--source-id <id>] [--url <url>] [--lang <tag>] [--public-safe\|--local-only]` |
 | `sources` / `evidence` | 列出已登记来源 / 分窗查看带行号的 `evidence.md`（`--start-line`、`--max-lines`） |
-| `episodes` | `<url> [--limit <n>]`（只读查看频道、播放列表、播客或公司 IR 源的近期条目，含采集状态，以及可用的短视频标记和财报上下文） |
+| `episodes` | `<url> [--limit <n>] [--include-shorts]`（只读查看频道、播放列表、播客或公司 IR 源的近期条目，YouTube 默认过滤 Shorts 与 `<= 3 分钟` 短视频，含采集状态与财报上下文） |
 | `triage` | `<source-id>… [--record <json\|->] [--model-id <id>] [--version <ver>] [--force] [--human]`（零本地 LLM 落盘宿主 Agent 评分，或执行本地模型评分） |
 | `briefing` | `[show\|build] [--period daily\|weekly] [--date YYYY-MM-DD] [--week YYYY-Www] [--show-skipped] [--include-captured] [--force\|--rerender-only] [--human]` |
 | `feed` | `add` / `policy` / `sync` / `digest-config` / `schedule {install,status,uninstall,print-config <systemd\|cron>}` / `list` / `check` / `remove` |

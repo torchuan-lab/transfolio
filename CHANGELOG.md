@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.3] - 2026-12-17
+
+### Added
+- **Interactive 6-Step Setup Wizard (`folio setup`)**: Rebuilt the guided setup flow with step backtracking, TTY arrow-key menus, preferred language configuration, optional local/remote ASR setup, pre-apply review summary, `[all]` default display when all supported agents are detected, and Vault path safety guards.
+- **Upgraded Podcast & Video Deep Digest Template**: Upgraded `skills/digest/profiles/transcript.md` to a structured 6-section deep digest format (`节目介绍` / Show Info, `人物介绍` / Speakers, `摘要` / Summary, `内容总结` / Content Summary, `核心 Takeaway` / Key Takeaways, and context-inferred speaker-attributed first-person `逐字精炼稿` / Refined Transcript), paired with calibrated transcript density thresholds and closed-loop validation self-repair.
+- **YouTube Default Shorts & Short-Clip Filtering (`--include-shorts`)**: Channel discovery and subscription updates (`folio episodes`, `folio feed add/check/sync`, and MCP `wiki_list_episodes` / `wiki_feed_*`) now filter out YouTube Shorts and short clips (`<= 3 min`) by default using the `UULF` long-form playlist fast-path and duration checks; pass `--include-shorts` (or `include_shorts: true`) to include them.
+- **Apple Podcasts Blocked-RSS Automatic Fallback**: Automatically falls back to the Apple iTunes episode directory when a show's publisher RSS host blocks requests or returns non-XML responses (e.g. Xiaoyuzhou `feed.xyzfm.space` HTTP 403) across `episodes`, `feed add/check/sync`, and `capture`.
+
+### Changed
+- **`folio agent` Vault Write & Local Loopback Defaults**: Launching Codex or Claude Code via `folio agent` now automatically grants Vault write access (`-s workspace-write` with `sandbox_workspace_write.network_access=true` on Codex so local loopback ASR/oMLX models work out of the box; `--add-dir` on Claude Code) while preserving explicit user overrides.
+- **Host-Agent-First Digest Workflow & Routing**: Instructed host agents to draft deep digests directly instead of nesting `folio digest --backend codex/claude` subprocesses (which now fail fast), and clarified `digest.md` (6-section deep report) vs standalone `polished.md` routing in `skills/digest/SKILL.md`.
+
+### Fixed
+- **Global Default Vault Auto-Resolution**: Persisted the active default Vault path in `~/.config/transfolio/config.json` and added it (plus `~/.transfolio/vault`) to automatic Vault resolution from any working directory.
+- **Skill Migration & Editable Launcher Reuse**: Seamlessly migrated managed skill symlinks from older TransFolio checkouts and reused console script launchers in editable package installs.
+- **ASR Environment Setup & VPN/Teredo DNS Compatibility**: Used `uv` / upgraded `pip` for reliable `.venv-asr` installation and allowed public domains resolving via VPN/Teredo DNS addresses.
+
 ## [0.1.2] - 2026-12-16
 
 ### Added
