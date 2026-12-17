@@ -3,7 +3,7 @@
   "name": "io.github.torchuan-lab/transfolio",
   "title": "TransFolio",
   "description": "Local-first Obsidian research wiki with verbatim citation sealing, Dreaming drift checks, and Q&A.",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "websiteUrl": "https://torchuan-lab.github.io/transfolio/",
   "repository": {
     "url": "https://github.com/torchuan-lab/transfolio",
@@ -13,7 +13,7 @@
     {
       "registryType": "pypi",
       "identifier": "transfolio",
-      "version": "0.1.3",
+      "version": "0.1.4",
       "runtimeHint": "uvx",
       "transport": { "type": "stdio" },
       "runtimeArguments": [

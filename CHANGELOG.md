@@ -7,7 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.1.3] - 2026-12-17
+## [0.1.4] - 2026-12-17
+
+Includes all features and fixes prepared in `0.1.3` (whose tag was halted before PyPI publication by the Linux runner `XDG_CONFIG_HOME` test-isolation gate).
+
+### Fixed
+- **Linux CI Test Isolation**: Isolated `XDG_CONFIG_HOME` in Vault CLI subprocess tests (`tests/test_m1_vault.py`) so environments with a host-level `XDG_CONFIG_HOME` reliably verify persisted default-Vault resolution.
+
+## [0.1.3] - 2026-12-17 (unpublished tag — superseded by 0.1.4)
 
 ### Added
 - **Interactive 6-Step Setup Wizard (`folio setup`)**: Rebuilt the guided setup flow with step backtracking, TTY arrow-key menus, preferred language configuration, optional local/remote ASR setup, pre-apply review summary, `[all]` default display when all supported agents are detected, and Vault path safety guards.
