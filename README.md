@@ -103,6 +103,9 @@ git clone https://github.com/torchuan-lab/transfolio.git && cd transfolio
 ```
 
 Useful maintenance commands:
+- `folio ui` — launch the zero-terminal local Companion Web UI (`http://127.0.0.1:7842`) with Morning Paper / Midnight Study themes, clickable `[S1]` verbatim evidence drawer, drag-and-drop capture, autonomous Dreaming, and grounded Q&A.
+- `folio ask "<question>" --mode qa|x_thread|wechat|xiaohongshu|memo --human` — strictly read-only grounded Q&A & Unslop creator drafting with verified quote line anchors.
+- `folio dream scan --human` / `folio dream run --build-briefing --human` — run TransFolio's two-stage rule + AI semantic router Dreaming engine autonomously.
 - `folio --version` (or `folio -V`) — print installed TransFolio version.
 - `folio doctor --human` — offline, read-only health check (Python, Obsidian, active Vault ASR config, Skills, MCP clients).
 - `folio update --human` (or `folio update --check --human`) — check for or apply updates to a PyPI (`uv tool` / `pipx`) install or Git checkout while preserving Vaults and `.venv-asr`.

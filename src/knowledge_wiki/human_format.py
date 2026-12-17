@@ -993,6 +993,8 @@ def render_human_response(
         return _render_dream(command, data)
     if command == "synthesize":
         return _render_synthesize(data)
+    if command == "ask":
+        return _render_ask(data)
     if command == "search":
         return _render_search(data)
     if command == "proposals":
@@ -1104,6 +1106,26 @@ def _render_synthesize(data: dict[str, Any]) -> str:
         lines.append(f"  Review: {data['review_md_path']}")
     if data.get("revert_command"):
         lines.append(f"  Undo:   {data['revert_command']}")
+    return "\n".join(lines)
+
+
+def _render_ask(data: dict[str, Any]) -> str:
+    rt = data.get("runtime") or {}
+    model = f"{rt.get('provider', '-')}/{rt.get('model', '-')}" if rt.get("model") else "-"
+    lines = [
+        _heading(f"TransFolio Ask ({data.get('mode', 'qa')})"),
+        _dim(f"  Model: {model} | Privacy: {data.get('privacy_scope', 'public')}"),
+        "",
+        str(data.get("answer_markdown") or "").strip(),
+    ]
+    cites = data.get("citations") or []
+    if cites:
+        lines.extend(["", _section(f"Verified Citations ({len(cites)})")])
+        for c in cites:
+            mark = _badge(bool(c.get("verified")), f"L{c.get('line_start')}", "UNMATCHED", warn=True)
+            lines.append(
+                f"  [{c.get('id')}] [{mark}] {c.get('source_id')} ({c.get('version')}): \"{c.get('quote', '')}\""
+            )
     return "\n".join(lines)
 
 

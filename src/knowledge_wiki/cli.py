@@ -1029,6 +1029,31 @@ def build_parser() -> argparse.ArgumentParser:
     p_synth.add_argument("--no-publish", action="store_true", help="Seal pending review proposal instead of auto-publishing.")
     p_synth.add_argument("--promote-topic-local-only", action="store_true")
 
+    p_ask = sub.add_parser(
+        "ask",
+        help="Strictly read-only Grounded Q&A and Unslop creator extraction over your Vault.",
+    )
+    _add_human_option(p_ask)
+    p_ask.add_argument("--vault", default=argparse.SUPPRESS)
+    p_ask.add_argument("question", help="Research question or extraction prompt.")
+    p_ask.add_argument(
+        "--mode",
+        choices=["qa", "x_thread", "wechat", "xiaohongshu", "memo"],
+        default="qa",
+        help="Output preset (default: qa).",
+    )
+    p_ask.add_argument("--backend", choices=["auto", "pi", "api", "local"], default=None)
+    p_ask.add_argument("--pi-model", default=None, help="Optional pi model pattern.")
+
+    p_ui = sub.add_parser(
+        "ui",
+        help="Launch the local loopback Companion Web UI (zero-terminal Morning Paper & Research Desk).",
+    )
+    p_ui.add_argument("--vault", default=argparse.SUPPRESS)
+    p_ui.add_argument("--host", default="127.0.0.1", help="Loopback bind host (127.0.0.1 or localhost).")
+    p_ui.add_argument("--port", type=int, default=7842, help="Local TCP port (default: 7842).")
+    p_ui.add_argument("--no-browser", action="store_true", help="Start server without opening the browser.")
+
     polish = sub.add_parser("polish", help="Generate a validated standalone transcript polish.")
     _add_human_option(polish); polish.add_argument("--vault", default=argparse.SUPPRESS)
     polish.add_argument("source_id"); polish.add_argument("--version"); polish.add_argument("--mode", choices=["full", "bilingual"], default="full"); polish.add_argument("--force", action="store_true")
@@ -1293,6 +1318,32 @@ def main(argv: list[str] | None = None) -> int:
             )
             _emit_result(cmd, data, human=human, vault_path=vault.root)
             return 0
+
+        if cmd == "ask":
+            from .runtime import run_grounded_qa
+
+            vault = load_vault(_resolve_vault_arg(getattr(args, "vault", None)))
+            data = run_grounded_qa(
+                vault,
+                args.question,
+                mode=args.mode,
+                backend=args.backend,
+                pi_model=args.pi_model,
+                progress_fn=_stderr_progress,
+            )
+            _emit_result(cmd, data, human=human, vault_path=vault.root)
+            return 0
+
+        if cmd == "ui":
+            from .web_server import serve_companion_ui
+
+            vault = load_vault(_resolve_vault_arg(getattr(args, "vault", None)))
+            return serve_companion_ui(
+                vault,
+                host=args.host,
+                port=args.port,
+                open_browser=not args.no_browser,
+            )
 
         if cmd == "discover":
             from .papers import discover_papers

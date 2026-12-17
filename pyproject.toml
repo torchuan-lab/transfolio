@@ -46,7 +46,7 @@ Changelog = "https://github.com/torchuan-lab/transfolio/blob/main/CHANGELOG.md"
 folio = "knowledge_wiki.cli:main"
 
 [tool.setuptools]
-packages = ["knowledge_wiki", "knowledge_wiki.adapters", "knowledge_wiki._skills"]
+packages = ["knowledge_wiki", "knowledge_wiki.adapters", "knowledge_wiki._skills", "knowledge_wiki._ui"]
 
 [tool.setuptools.package-dir]
 "" = "src"
@@ -55,6 +55,7 @@ packages = ["knowledge_wiki", "knowledge_wiki.adapters", "knowledge_wiki._skills
 [tool.setuptools.package-data]
 knowledge_wiki = ["data/*.json"]
 "knowledge_wiki._skills" = ["*/SKILL.md", "*/*/*.md"]
+"knowledge_wiki._ui" = ["*.html", "*.css", "*.js", "*.svg"]
 
 [tool.ruff]
 target-version = "py311"

@@ -101,6 +101,9 @@ git clone https://github.com/torchuan-lab/transfolio.git && cd transfolio
 ```
 
 常用维护命令：
+- `folio ui`：一键启动本地图形化 Companion Web UI（`http://127.0.0.1:7842`，纯本机回环访问），提供「晨报纸感 / 深夜书房」双主题、今日晨报、点击 `[S1]` 逐字原文抽屉、拖入 PDF/URL 采集、自动 Dreaming 与研究问答。
+- `folio ask "<问题>" --mode qa|x_thread|wechat|xiaohongshu|memo --human`：严格只读的 Grounded 研究问答与 Unslop 自媒体初稿提取，逐字核验引文行号。
+- `folio dream scan --human` / `folio dream run --build-briefing --human`：运行两阶段（规则 + AI 语义路由）自动 Dreaming 知识沉淀引擎。
 - `folio --version`（或 `folio -V`）：查看已安装的 TransFolio 版本号。
 - `folio doctor --human`：只读离线体检（检查 Python、Obsidian、当前 Vault 的 ASR 配置、Skills 与 MCP 状态）。
 - `folio update --human`（或 `folio update --check --human`）：检查或更新 PyPI（`uv tool` / `pipx`）发行包或 Git 检出目录，保留 Vault 和 `.venv-asr`。

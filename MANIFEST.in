@@ -1,1 +1,2 @@
 recursive-include skills *.md
+recursive-include src/knowledge_wiki/_ui *.html *.css *.js *.svg

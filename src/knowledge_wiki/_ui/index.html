@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TransFolio — 个人研究工作台</title>
+  <link rel="icon" type="image/svg+xml" href="/logo.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Instrument+Serif:ital@0;1&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
+    rel="stylesheet"
+  />
+  <link rel="stylesheet" href="/styles.css" />
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem("transfolio-theme");
+        if (saved === "dark" || saved === "light") {
+          document.documentElement.setAttribute("data-theme", saved);
+        }
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Left Navigation Rail -->
+    <aside class="rail" aria-label="主导航">
+      <div class="rail-brand">
+        <img src="/logo.svg" alt="TransFolio" class="brand-logo" />
+        <div class="brand-text">
+          <div class="brand-name">TransFolio</div>
+          <div class="brand-sub" id="brand-version">Local Research Desk</div>
+        </div>
+      </div>
+
+      <nav class="rail-nav" role="tablist">
+        <button class="nav-item active" data-view="briefing" role="tab" aria-selected="true">
+          <span class="nav-icon" aria-hidden="true">☀</span>
+          <span class="nav-label">今日晨报</span>
+          <span class="nav-pill" id="nav-badge-briefing"></span>
+        </button>
+        <button class="nav-item" data-view="wiki" role="tab" aria-selected="false">
+          <span class="nav-icon" aria-hidden="true">▤</span>
+          <span class="nav-label">知识库 Wiki</span>
+          <span class="nav-pill" id="nav-badge-wiki">0</span>
+        </button>
+        <button class="nav-item" data-view="dream" role="tab" aria-selected="false">
+          <span class="nav-icon" aria-hidden="true">✦</span>
+          <span class="nav-label">Dreaming</span>
+          <span class="nav-pill accent" id="nav-badge-dream"></span>
+        </button>
+        <button class="nav-item" data-view="sources" role="tab" aria-selected="false">
+          <span class="nav-icon" aria-hidden="true">◫</span>
+          <span class="nav-label">资料与订阅</span>
+          <span class="nav-pill" id="nav-badge-sources">0</span>
+        </button>
+        <button class="nav-item" data-view="ask" role="tab" aria-selected="false">
+          <span class="nav-icon" aria-hidden="true">◈</span>
+          <span class="nav-label">研究问答</span>
+          <span class="nav-pill">QA</span>
+        </button>
+      </nav>
+
+      <div class="rail-spacer"></div>
+
+      <!-- Live Local Runtime Health Card -->
+      <section class="runtime-card" aria-label="运行环境状态">
+        <div class="runtime-card-head">
+          <span>Runtime 引擎</span>
+          <span class="mode-chip" id="rail-autonomy-chip">autonomous</span>
+        </div>
+        <ul class="status-list" id="rail-status-list">
+          <li><span class="dot"></span><span class="st-name">pi Runtime</span><span class="st-val">检测中…</span></li>
+          <li><span class="dot"></span><span class="st-name">本地 oMLX</span><span class="st-val">检测中…</span></li>
+          <li><span class="dot"></span><span class="st-name">语音 ASR</span><span class="st-val">检测中…</span></li>
+          <li><span class="dot"></span><span class="st-name">云端 Strong</span><span class="st-val">检测中…</span></li>
+        </ul>
+      </section>
+
+      <!-- Vault Path & Native Actions -->
+      <div class="rail-footer">
+        <div class="vault-path-label" id="rail-vault-path" title="">~/.transfolio/vault</div>
+        <div class="rail-actions">
+          <button class="btn-subtle btn-sm" id="btn-open-obsidian" title="在 Obsidian 中打开此 Vault">
+            Obsidian
+          </button>
+          <button class="btn-subtle btn-sm" id="btn-open-finder" title="在访达中打开 Vault 目录">
+            目录
+          </button>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Main Column -->
+    <div class="main-column">
+      <!-- Top Quick-Capture Bar -->
+      <header class="topbar">
+        <form class="capture-form" id="quick-capture-form" autocomplete="off">
+          <span class="capture-glyph" aria-hidden="true">+</span>
+          <input
+            type="url"
+            id="quick-capture-url"
+            class="capture-input"
+            placeholder="粘贴 YouTube、播客、arXiv 或网页链接一键投喂，或拖入 PDF / Markdown…"
+            aria-label="投喂 URL"
+          />
+          <label class="toggle-chip" title="仅本地处理：绝不发送至外部云端模型">
+            <input type="checkbox" id="quick-capture-local" />
+            <span>仅本地</span>
+          </label>
+          <button type="submit" class="btn-primary btn-sm" id="btn-quick-capture">采集</button>
+          <button type="button" class="btn-subtle btn-sm" id="btn-upload-trigger" title="导入本地 PDF / Markdown / 文本">
+            导入文件
+          </button>
+          <input type="file" id="hidden-file-input" accept=".pdf,.md,.markdown,.txt" hidden />
+        </form>
+
+        <div class="topbar-controls">
+          <button class="icon-btn" id="btn-refresh-all" title="刷新 Vault 状态" aria-label="刷新">↻</button>
+          <button class="icon-btn" id="btn-theme-toggle" title="切换晨报纸感 / 深夜书房主题" aria-label="切换主题">
+            <span id="theme-icon">☾</span>
+          </button>
+          <button class="icon-btn" id="btn-open-settings" title="偏好与模型配置" aria-label="设置">⚙</button>
+        </div>
+      </header>
+
+      <!-- Active Workspace View -->
+      <main class="workspace" id="workspace" aria-live="polite">
+        <div class="loading-sheet">
+          <div class="spinner"></div>
+          <p>正在打开你的个人研究工作台…</p>
+        </div>
+      </main>
+    </div>
+  </div>
+
+  <!-- Slide-over Right Verbatim Evidence Drawer -->
+  <div class="drawer-backdrop" id="evidence-backdrop" hidden></div>
+  <aside class="evidence-drawer" id="evidence-drawer" aria-label="逐字原文证据抽屉" hidden>
+    <div class="drawer-head">
+      <div>
+        <div class="drawer-kicker" id="drawer-kicker">VERBATIM EVIDENCE</div>
+        <h2 class="drawer-title" id="drawer-title">原文证据</h2>
+        <div class="drawer-meta" id="drawer-meta"></div>
+      </div>
+      <button class="icon-btn" id="btn-close-drawer" aria-label="关闭抽屉">✕</button>
+    </div>
+    <div class="drawer-quote-banner" id="drawer-quote-banner" hidden></div>
+    <div class="drawer-body" id="drawer-body"></div>
+    <div class="drawer-foot">
+      <div class="drawer-pager">
+        <button class="btn-subtle btn-sm" id="btn-drawer-prev">← 上一页</button>
+        <span class="mono-dim" id="drawer-range">L1–L140</span>
+        <button class="btn-subtle btn-sm" id="btn-drawer-next">下一页 →</button>
+      </div>
+      <div class="drawer-foot-actions">
+        <button class="btn-subtle btn-sm" id="btn-drawer-open-digest" hidden>看深读稿</button>
+        <button class="btn-subtle btn-sm" id="btn-drawer-copy">复制摘录</button>
+      </div>
+    </div>
+  </aside>
+
+  <!-- Generic Editorial Modal (Diff / Revert / Synthesis / Episodes) -->
+  <div class="modal-backdrop" id="modal-backdrop" hidden>
+    <div class="modal-dialog" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+      <div class="modal-head">
+        <div>
+          <div class="modal-kicker" id="modal-kicker"></div>
+          <h3 class="modal-title" id="modal-title"></h3>
+        </div>
+        <button class="icon-btn" id="btn-close-modal" aria-label="关闭弹窗">✕</button>
+      </div>
+      <div class="modal-body" id="modal-body"></div>
+      <div class="modal-foot" id="modal-foot"></div>
+    </div>
+  </div>
+
+  <!-- Drag & Drop Overlay -->
+  <div class="drop-veil" id="drop-veil" hidden>
+    <div class="drop-veil-card">
+      <div class="drop-veil-icon">⇪</div>
+      <h3>松手即导入到 TransFolio</h3>
+      <p>支持本地 PDF 论文、Markdown 笔记、会议纪要与纯文本</p>
+    </div>
+  </div>
+
+  <!-- Live SSE Job Toast Stack -->
+  <div class="toast-stack" id="toast-stack" aria-live="polite"></div>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

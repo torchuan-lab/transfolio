@@ -1,0 +1,64 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="295 228 1160 1160" role="img" aria-labelledby="title">
+  <title id="title">TransFolio</title>
+  <defs>
+    <linearGradient id="tf-left-wing" gradientUnits="userSpaceOnUse" x1="457.09" y1="465.97" x2="788.89" y2="516.86">
+      <stop offset="0%" stop-color="#06EBF2" />
+      <stop offset="16.67%" stop-color="#02EAF3" />
+      <stop offset="33.33%" stop-color="#08D7EE" />
+      <stop offset="83.33%" stop-color="#3A89E3" />
+      <stop offset="100%" stop-color="#546EE5" />
+    </linearGradient>
+    <linearGradient id="tf-cyan-blue" gradientUnits="userSpaceOnUse" x1="835.61" y1="430.65" x2="715.33" y2="1129.43">
+      <stop offset="0%" stop-color="#13D6EA" />
+      <stop offset="8.33%" stop-color="#09E9F1" />
+      <stop offset="16.67%" stop-color="#0ADFEF" />
+      <stop offset="41.67%" stop-color="#15AFE5" />
+      <stop offset="66.67%" stop-color="#2177E0" />
+      <stop offset="83.33%" stop-color="#2A64E3" />
+      <stop offset="100%" stop-color="#2C63E7" />
+    </linearGradient>
+    <linearGradient id="tf-blue-violet" gradientUnits="userSpaceOnUse" x1="1304.26" y1="467.14" x2="618.02" y2="919.01">
+      <stop offset="0%" stop-color="#823AF0" />
+      <stop offset="8.33%" stop-color="#803CEC" />
+      <stop offset="33.33%" stop-color="#3D79E3" />
+      <stop offset="41.67%" stop-color="#2E88E3" />
+      <stop offset="50%" stop-color="#288DE3" />
+      <stop offset="58.33%" stop-color="#2780E1" />
+      <stop offset="66.67%" stop-color="#2F6AE0" />
+      <stop offset="83.33%" stop-color="#614DE7" />
+      <stop offset="91.67%" stop-color="#7441EB" />
+      <stop offset="100%" stop-color="#7743EF" />
+    </linearGradient>
+    <linearGradient id="tf-amber-cyan" gradientUnits="userSpaceOnUse" x1="1258.32" y1="678.26" x2="948.72" y2="719.92">
+      <stop offset="0%" stop-color="#07F3FB" />
+      <stop offset="8.33%" stop-color="#04E6F0" />
+      <stop offset="16.67%" stop-color="#0ADEEF" />
+      <stop offset="25%" stop-color="#15CAEB" />
+      <stop offset="41.67%" stop-color="#31A3E5" />
+      <stop offset="66.67%" stop-color="#6669DC" />
+      <stop offset="75%" stop-color="#8772BB" />
+      <stop offset="91.67%" stop-color="#D39046" />
+      <stop offset="100%" stop-color="#EDA115" />
+    </linearGradient>
+    <linearGradient id="tf-right-stream" gradientUnits="userSpaceOnUse" x1="1207.37" y1="808.58" x2="852.25" y2="987.61">
+      <stop offset="0%" stop-color="#0FEBF4" />
+      <stop offset="8.33%" stop-color="#0FD8ED" />
+      <stop offset="16.67%" stop-color="#1EC3E9" />
+      <stop offset="33.33%" stop-color="#3889E1" />
+      <stop offset="41.67%" stop-color="#4B75E1" />
+      <stop offset="50%" stop-color="#535BDD" />
+      <stop offset="66.67%" stop-color="#6D45E2" />
+      <stop offset="75%" stop-color="#7E43EA" />
+      <stop offset="83.33%" stop-color="#803EE9" />
+      <stop offset="91.67%" stop-color="#8642EC" />
+      <stop offset="100%" stop-color="#7935E9" />
+    </linearGradient>
+  </defs>
+  <g id="transfolio-mark">
+    <path fill="url(#tf-left-wing)" d="M453.5 443.5 L680 443.5 C726.3 443.5 774.21 459.73 800.5 476.4 C755.78 520.67 761.33 515.69 734.6 554 C723.95 551.37 711.84 546.5 682 546.5 L552 546.5 C548.76 546.5 525.76 548.76 502 517 Z" />
+    <path fill="url(#tf-cyan-blue)" d="M973 442.5 C800.87 462.49 728.5 608.02 728.5 715 L728.5 950 C728.5 1011.89 717.64 1073.58 668 1131.5 C782.15 1095.26 799.8 1000.97 799.8 950 L799.8 715 C799.8 660.41 819.63 510.48 973 442.5 Z" />
+    <path fill="url(#tf-blue-violet)" d="M1298 443 L1094 443 C970.69 443 840.2 548.8 840.2 716 L840.2 958 C840.2 1045.21 822.41 1108.83 770 1174 C910.15 1126.02 911.8 1000.1 911.8 956 L911.8 720 C911.8 605.04 997.71 546.6 1067 546.6 L1197 546.6 C1223.51 546.6 1241.48 530.18 1247.5 517 Z" />
+    <path fill="url(#tf-amber-cyan)" d="M1263.5 657 L1045 657 C993.66 657 952.3 701.96 952.3 745 L952.3 790 C978.04 734.75 1030.36 739.3 1023 739.3 L1181 739.3 C1215.95 739.3 1220.17 711.8 1222 718 Z" />
+    <path fill="url(#tf-right-stream)" d="M1205.5 786 L1036 786 C985.25 786 952.3 831.88 952.3 870 L952.3 986 C952.3 1024.07 946.44 1075.75 911 1131 C1004.76 1091.48 1023.8 1017.56 1023.8 967 L1023.8 868.4 L1123 868.4 C1142.94 868.4 1154.88 862.08 1165 843 Z" />
+  </g>
+</svg>

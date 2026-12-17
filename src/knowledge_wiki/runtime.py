@@ -14,7 +14,12 @@ from typing import Any, Callable, Iterable
 
 from .dream import prepare_dream
 from .errors import ErrorCode, WikiError
-from .evidence import PAGE_TYPES, parse_frontmatter, source_evidence_path
+from .evidence import (
+    PAGE_TYPES,
+    locate_quote_in_text,
+    parse_frontmatter,
+    source_evidence_path,
+)
 from .model_client import (
     ModelClient,
     _append_schema_hint,
@@ -1009,4 +1014,229 @@ def load_source_brief(vault: Vault, source_id: str) -> dict[str, Any] | None:
         "has_digest": digest_path.is_file(),
         "has_polished": (lib_dir / "polished.md").is_file(),
         "has_skim": (lib_dir / "skim.md").is_file(),
+    }
+
+
+QA_MODES = ("qa", "x_thread", "wechat", "xiaohongshu", "memo")
+
+_QA_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "required": ["answer_markdown", "citations"],
+    "additionalProperties": False,
+    "properties": {
+        "answer_markdown": {"type": "string"},
+        "citations": {
+            "type": "array",
+            "maxItems": 16,
+            "items": {
+                "type": "object",
+                "required": ["id", "source_id", "version", "quote"],
+                "additionalProperties": False,
+                "properties": {
+                    "id": {"type": "string"},
+                    "source_id": {"type": "string"},
+                    "version": {"type": "string"},
+                    "quote": {"type": "string"},
+                    "topic_id": {"type": "string"},
+                },
+            },
+        },
+    },
+}
+
+_QA_MODE_PROMPTS = {
+    "qa": "Answer the user's research question directly with crisp structure, distinguishing verified facts, scope/caveats, and evidence gaps.",
+    "x_thread": "Draft a concise, high-signal X (Twitter) thread (5-8 numbered posts) with zero AI clichés (Unslop), sharp thesis, concrete figures, and inline [Sn] citations.",
+    "wechat": "Draft a structured WeChat / newsletter article outline with thesis, evidence-backed arguments, counterpoints, and verbatim quotes tagged [Sn].",
+    "xiaohongshu": "Draft a compact, engaging Xiaohongshu note (catchy title + 4-6 punchy bullet points + concrete details + [Sn] traceable citations), zero generic filler.",
+    "memo": "Draft an executive research memo: Bottom Line Up Front (BLUF), Key Evidence, Risks/Counterarguments, and Open Questions, citing [Sn] throughout.",
+}
+
+
+def run_grounded_qa(
+    vault: Vault,
+    question: str,
+    *,
+    mode: str = "qa",
+    include_sources: bool = True,
+    backend: str | None = None,
+    pi_model: str | None = None,
+    client: Any | None = None,
+    progress_fn: Callable[[str], None] | None = None,
+) -> dict[str, Any]:
+    """Strictly read-only Q&A and Unslop creator extraction grounded in Vault topics & sources."""
+    from .query import search_wiki, show_topic
+
+    clean_q = " ".join(str(question or "").split()).strip()
+    if not clean_q:
+        raise WikiError(ErrorCode.INVALID_INPUT, "Question must be non-empty.")
+    if mode not in QA_MODES:
+        raise WikiError(
+            ErrorCode.INVALID_INPUT,
+            f"Unsupported QA mode {mode!r}; choose one of: {', '.join(QA_MODES)}.",
+        )
+
+    hits = search_wiki(vault, clean_q, limit=5)
+    grounded_topics: list[dict[str, Any]] = []
+    topic_blocks: list[str] = []
+    bound_source_map: dict[str, dict[str, Any]] = {}
+    has_local_only = False
+
+    for hit in hits:
+        tid = hit["topic_id"]
+        try:
+            topic_data = show_topic(vault, tid)
+        except WikiError:
+            continue
+        if topic_data.get("privacy_scope") == "local_only":
+            has_local_only = True
+        grounded_topics.append(
+            {
+                "topic_id": tid,
+                "title": topic_data.get("title") or tid,
+                "trust_tier": topic_data.get("trust_tier"),
+                "is_stale": bool(topic_data.get("is_stale")),
+            }
+        )
+        topic_blocks.append(
+            f"### Published Wiki Topic: `{tid}` ({topic_data.get('title')})\n"
+            f"Trust tier: {topic_data.get('trust_tier')}\n\n"
+            f"{str(topic_data.get('body') or '')[:4500]}"
+        )
+        for src in topic_data.get("sources") or []:
+            sid = src.get("source_id")
+            ver = src.get("version")
+            if sid and ver:
+                bound_source_map[sid] = {"source_id": sid, "version": ver, "title": src.get("title") or sid, "kind": src.get("kind") or "article"}
+                if effective_source_privacy_by_id(vault, sid, version=ver) == "local_only":
+                    has_local_only = True
+
+    grounded_sources: list[dict[str, Any]] = []
+    if include_sources or not grounded_topics:
+        q_tokens = {tok for tok in re.findall(r"[a-z0-9]{2,}|[\u4e00-\u9fff]{2,}", clean_q.lower())}
+        scored: list[tuple[int, dict[str, Any]]] = []
+        if vault.source_registry_dir.is_dir():
+            for reg_file in sorted(vault.source_registry_dir.glob("*.json")):
+                brief = load_source_brief(vault, reg_file.stem)
+                if not brief:
+                    continue
+                hay = f"{brief['title']} {' '.join(brief['tags'])} {brief['one_liner']}".lower()
+                score = sum(2 if tok in brief["title"].lower() else 1 for tok in q_tokens if tok in hay)
+                if brief["has_digest"]:
+                    score += 1
+                if score > 0 or not grounded_topics:
+                    scored.append((score, brief))
+        scored.sort(key=lambda pair: (-pair[0], -int(pair[1]["has_digest"]), pair[1]["source_id"]))
+        for _, brief in scored[:5]:
+            sid = brief["source_id"]
+            if sid not in bound_source_map:
+                bound_source_map[sid] = {
+                    "source_id": sid,
+                    "version": brief["version"],
+                    "title": brief["title"],
+                    "kind": brief["kind"],
+                }
+            if brief["privacy_scope"] == "local_only":
+                has_local_only = True
+            grounded_sources.append(
+                {"source_id": sid, "version": brief["version"], "title": brief["title"], "kind": brief["kind"]}
+            )
+
+    if not grounded_topics and not bound_source_map:
+        return {
+            "answer_markdown": "当前 Vault 尚未采集相关来源或发布相关主题，请先投喂资料后再提问。",
+            "citations": [],
+            "mode": mode,
+            "grounded_topics": [],
+            "grounded_sources": [],
+            "runtime": {"status": "empty_vault"},
+        }
+
+    privacy = "local_only" if has_local_only else "public"
+    route, active_client = resolve_runtime_client(
+        vault, "qa", privacy_scope=privacy, backend=backend, pi_model=pi_model, client_override=client
+    )
+    max_chars = max(8000, min(42000, int(route.max_context_tokens * 2.0)))
+    source_list = list(bound_source_map.values())[:6]
+    sources_ctx = _build_sources_context(vault, source_list, max_total_chars=max_chars)
+    target_language = read_preferred_language(vault)[0]
+
+    system_prompt = (
+        "You are TransFolio's strictly read-only Grounded Research Assistant.\n"
+        f"Respond in `{target_language}` while keeping every verbatim `quote` in `citations` strictly in the original evidence language.\n"
+        f"Mode instruction: {_QA_MODE_PROMPTS[mode]}\n"
+        "Rules:\n"
+        "1. Rely ONLY on the provided published wiki topics and bound source excerpts. Never invent facts, numbers, or quotes.\n"
+        "2. Tag claims inline with `[S1]`, `[S2]`, etc., and include each cited item in the `citations` array with exact `source_id`, `version`, and a verbatim `quote` (>= 8 non-whitespace chars copied directly from the `L<n>: ` bound evidence lines).\n"
+        "3. Apply Unslop: zero generic intros, hype, or fluff. Distinguish verified facts from inference.\n"
+        "4. Return ONLY valid JSON matching the schema (`answer_markdown`, `citations`)."
+    )
+    user_prompt = (
+        f"Question / Request:\n{clean_q}\n\n"
+        + (f"## Published Wiki Context\n\n{chr(10).join(topic_blocks)}\n\n" if topic_blocks else "")
+        + f"## Bound Source Excerpts\n\n{sources_ctx}"
+    )
+
+    if progress_fn:
+        progress_fn(f"[qa] mode={mode} model={active_client.model} topics={len(grounded_topics)} sources={len(source_list)}")
+
+    lock_ctx = acquire_compute_lock() if route.requires_compute_lock and client is None else nullcontext()
+    with lock_ctx:
+        raw = active_client.chat(
+            [{"role": "system", "content": system_prompt}, {"role": "user", "content": user_prompt}],
+            json_schema=_QA_SCHEMA,
+            temperature=0.1,
+            max_tokens=3072,
+            stage="qa",
+            privacy_scope=privacy,
+            max_repairs=2,
+        )
+
+    # Deterministically verify each returned quote against bound evidence.md (strictly read-only).
+    evidence_cache: dict[tuple[str, str], str] = {}
+    verified_citations: list[dict[str, Any]] = []
+    for item in raw.get("citations") or []:
+        if not isinstance(item, dict):
+            continue
+        sid = str(item.get("source_id") or "").strip()
+        ver = str(item.get("version") or "").strip()
+        quote = str(item.get("quote") or "").strip()
+        cid = str(item.get("id") or f"S{len(verified_citations) + 1}").strip()
+        if not sid or not ver or not quote:
+            continue
+        key = (sid, ver)
+        if key not in evidence_cache:
+            try:
+                ev_path = source_evidence_path(vault, sid, ver)
+                evidence_cache[key] = ev_path.read_text(encoding="utf-8", errors="replace").replace("\r\n", "\n") if ev_path.is_file() else ""
+            except WikiError:
+                evidence_cache[key] = ""
+        text = evidence_cache[key]
+        loc = locate_quote_in_text(text, quote) if text and len("".join(quote.split())) >= 8 else None
+        verified_citations.append(
+            {
+                "id": cid,
+                "source_id": sid,
+                "version": ver,
+                "title": bound_source_map.get(sid, {}).get("title", sid),
+                "quote": quote,
+                "topic_id": str(item.get("topic_id") or "").strip() or None,
+                "verified": loc is not None,
+                "line_start": loc[0] if loc else None,
+                "line_end": loc[1] if loc else None,
+            }
+        )
+
+    return {
+        "answer_markdown": str(raw.get("answer_markdown") or "").strip(),
+        "citations": verified_citations,
+        "mode": mode,
+        "grounded_topics": grounded_topics,
+        "grounded_sources": grounded_sources or list(bound_source_map.values()),
+        "privacy_scope": privacy,
+        "runtime": {
+            "slot": route.slot,
+            "provider": route.provider,
+            "model": active_client.model,
+        },
     }
