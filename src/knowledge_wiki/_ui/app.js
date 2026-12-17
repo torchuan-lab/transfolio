@@ -1374,8 +1374,16 @@ function renderSourcesView() {
           ${
             state.sources.feeds.length
               ? state.sources.feeds
-                  .map(
-                    (f) => `
+                  .map((f) => {
+                    const feedTarget = f.target || f.url || f.resolved_feed_url || "";
+                    const curMode = f.mode || f.policy?.mode || "notify";
+                    const modeLabels = [
+                      ["notify", "仅通知 (notify)"],
+                      ["capture", "自动采集 (capture)"],
+                      ["skim", "采集+速览 (skim)"],
+                      ["digest", "采集+深读 (digest)"],
+                    ];
+                    return `
               <article class="dream-card">
                 <div class="dream-card-head">
                   <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px">
@@ -1384,22 +1392,22 @@ function renderSourcesView() {
                     <span class="mono-dim">${escapeHtml(f.sub_id)}</span>
                   </div>
                   <div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px">
-                    <select class="field-select btn-xs feed-mode-select" data-sub="${escapeHtml(f.sub_id)}">
-                      ${["notify", "capture", "auto"]
-                        .map((m) => `<option value="${m}" ${(f.policy?.mode || f.mode || "notify") === m ? "selected" : ""}>模式: ${m}</option>`)
+                    <select class="field-select btn-xs feed-mode-select" data-sub="${escapeHtml(f.sub_id)}" data-prev="${escapeHtml(curMode)}">
+                      ${modeLabels
+                        .map(([m, lbl]) => `<option value="${m}" ${curMode === m ? "selected" : ""}>${lbl}</option>`)
                         .join("")}
                     </select>
                     ${
-                      f.url
-                        ? `<button type="button" class="btn-xs btn-subtle btn-feed-episodes" data-url="${escapeHtml(f.url)}" data-name="${escapeHtml(f.name || f.sub_id)}">浏览最新节目</button>`
+                      feedTarget && f.kind !== "research_topic"
+                        ? `<button type="button" class="btn-xs btn-subtle btn-feed-episodes" data-url="${escapeHtml(feedTarget)}" data-name="${escapeHtml(f.name || f.sub_id)}">浏览最新节目</button>`
                         : ""
                     }
                     <button type="button" class="btn-xs btn-danger btn-feed-remove" data-sub="${escapeHtml(f.sub_id)}">移除</button>
                   </div>
                 </div>
-                <div class="mono-dim">${escapeHtml(f.url || f.query || "")}</div>
-              </article>`
-                  )
+                <div class="mono-dim">${escapeHtml(feedTarget || f.query || "")}</div>
+              </article>`;
+                  })
                   .join("")
               : '<div class="empty-state">尚未添加任何频道订阅，在上方粘贴 YouTube / 播客链接即可订阅。</div>'
           }
@@ -1638,10 +1646,17 @@ function bindFeedsHandlers(ws) {
 
   ws.querySelectorAll(".feed-mode-select").forEach((sel) => {
     sel.onchange = async () => {
+      const subId = sel.getAttribute("data-sub");
+      const prevMode = sel.getAttribute("data-prev") || "notify";
+      const nextMode = sel.value;
       try {
-        await apiPost("/api/feeds/policy", { sub_id: sel.getAttribute("data-sub"), mode: sel.value });
-        showToast("已更新同步策略", `${sel.getAttribute("data-sub")} → ${sel.value}`, "ok");
+        const updated = await apiPost("/api/feeds/policy", { sub_id: subId, mode: nextMode });
+        sel.setAttribute("data-prev", updated?.mode || nextMode);
+        const item = state.sources.feeds.find((f) => f.sub_id === subId);
+        if (item) item.mode = updated?.mode || nextMode;
+        showToast("已更新同步策略", `${subId} → ${nextMode}`, "ok");
       } catch (err) {
+        sel.value = prevMode;
         showToast("更新策略失败", err.message, "err");
       }
     };
@@ -1674,7 +1689,7 @@ function bindFeedsHandlers(ws) {
       document.getElementById("modal-dismiss").onclick = closeModal;
       try {
         const data = await apiPost("/api/feeds/episodes", { url, limit: 12, include_shorts: false });
-        const eps = data.episodes || [];
+        const eps = data.items || data.episodes || [];
         document.getElementById("modal-body").innerHTML = eps.length
           ? `<div class="dream-list">
               ${eps
@@ -1683,9 +1698,9 @@ function bindFeedsHandlers(ws) {
                 <div class="autolog-row">
                   <div style="flex:1;min-width:220px">
                     <div style="font-weight:600">${escapeHtml(ep.title || ep.url)}</div>
-                    <div class="mono-dim">${escapeHtml(ep.published || "")}${ep.duration_text ? ` · ${escapeHtml(ep.duration_text)}` : ""}</div>
+                    <div class="mono-dim">${escapeHtml((ep.published || "").slice(0, 10))}${ep.duration_display && ep.duration_display !== "-" ? ` · ${escapeHtml(ep.duration_display)}` : ""}${ep.already_captured ? " · ✓ 已采集" : ""}</div>
                   </div>
-                  <button type="button" class="btn-xs btn-primary btn-cap-ep" data-url="${escapeHtml(ep.url || url)}" data-title="${escapeHtml(ep.title || "")}">采集此期</button>
+                  <button type="button" class="btn-xs ${ep.already_captured ? "btn-subtle" : "btn-primary"} btn-cap-ep" data-url="${escapeHtml(ep.url || url)}" data-episode="${escapeHtml(ep.episode_hint || "")}" data-title="${escapeHtml(ep.title || "")}">${ep.already_captured ? "重新采集" : "采集此期"}</button>
                 </div>`
                 )
                 .join("")}
@@ -1694,9 +1709,13 @@ function bindFeedsHandlers(ws) {
         document.querySelectorAll(".btn-cap-ep").forEach((b) => {
           b.onclick = async () => {
             const epUrl = b.getAttribute("data-url");
+            const epHint = b.getAttribute("data-episode") || undefined;
             closeModal();
             try {
-              await runJobWithSSE(`采集 ${b.getAttribute("data-title").slice(0, 24)}`, apiPost("/api/capture", { url: epUrl }));
+              await runJobWithSSE(
+                `采集 ${b.getAttribute("data-title").slice(0, 24)}`,
+                apiPost("/api/capture", { url: epUrl, episode: epHint })
+              );
               await refreshBootstrap();
               await loadSourcesView();
             } catch (_) {}

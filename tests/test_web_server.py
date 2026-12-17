@@ -324,6 +324,12 @@ class CompanionWebServerTests(unittest.TestCase):
         self.assertEqual(updated["preferred_language"], "en")
         self.assertEqual(updated["autonomy_mode"], "supervised")
 
+        # Verify subscription policy modes in UI match backend VALID_SUBSCRIPTION_MODES
+        app_js = (ui_assets_dir() / "app.js").read_text(encoding="utf-8")
+        for mode in ("notify", "capture", "skim", "digest"):
+            self.assertIn(f'"{mode}"', app_js)
+        self.assertNotIn('["notify", "capture", "auto"]', app_js)
+
     def test_sse_import_job_and_two_step_revert(self) -> None:
         auth = {"X-TransFolio-Token": self.server.auth_token}
         encoded = base64.b64encode(b"# Uploaded Note\n\nStreamed through SSE import job.\n").decode("ascii")
