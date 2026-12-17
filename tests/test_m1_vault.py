@@ -32,6 +32,7 @@ def _run_cli(
     env["PYTHONPATH"] = str(SRC_DIR)
     env.pop("TRANSFOLIO_VAULT", None)
     env.pop("KW_VAULT", None)
+    env.pop("XDG_CONFIG_HOME", None)
     if env_override:
         env.update(env_override)
     proc = subprocess.run(
@@ -53,6 +54,7 @@ class TestVaultInit(unittest.TestCase):
         gitconfig.write_text("[user]\n\tname = Test Researcher\n\temail = test@example.com\n", encoding="utf-8")
         return {
             "HOME": str(home_dir),
+            "XDG_CONFIG_HOME": str(home_dir / ".config"),
             "GIT_CONFIG_GLOBAL": str(gitconfig),
             "GIT_CONFIG_NOSYSTEM": "1",
         }
