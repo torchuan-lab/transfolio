@@ -702,6 +702,9 @@ def list_proposals(
                     "review_md_path": review_md_path,
                     "seal_sha256": proposal.get("seal_sha256"),
                     "summary_first_line": first_line[:200],
+                    **({"published_commit": proposal["published_commit"]} if proposal.get("published_commit") else {}),
+                    **({"published_at": proposal["published_at"]} if proposal.get("published_at") else {}),
+                    **({"auto_published": True} if proposal.get("auto_published") is True else {}),
                     **({"privacy_scope": proposal["privacy_scope"]} if proposal.get("privacy_scope") else {}),
                 }
             )

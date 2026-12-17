@@ -26,6 +26,8 @@ LOCK_FILENAME = "vault.lock"
 FORMAL_PATHS = ("wiki/", ".knowledge-wiki/topics/")
 VAULT_FORMAT_VERSION = 2
 SUPPORTED_MAX_VAULT_FORMAT_VERSION = 2
+AUTONOMY_MODES = ("autonomous", "supervised")
+DEFAULT_AUTONOMY_MODE = "autonomous"
 METRIC_ALLOWED_FIELDS = frozenset({"ts", "task", "slot", "provider", "model", "prompt_tokens", "completion_tokens", "duration_ms", "audio_seconds", "chunks", "validation_passed", "retries", "is_local"})
 
 
@@ -557,6 +559,35 @@ def write_preferred_language(vault: Vault, value: str) -> str:
     return tag
 
 
+def _validate_autonomy_mode(value: str) -> str:
+    normalized = str(value or "").strip().lower()
+    if normalized not in AUTONOMY_MODES:
+        raise WikiError(
+            ErrorCode.INVALID_INPUT,
+            f"Unsupported autonomy mode {value!r}; choose one of: {', '.join(AUTONOMY_MODES)}.",
+        )
+    return normalized
+
+
+def read_autonomy_mode(vault: Vault) -> tuple[str, bool]:
+    """Return the Vault's autonomy mode ('autonomous' default or 'supervised') and whether configured."""
+    config = read_vault_config(vault)
+    raw = config.get("autonomy_mode")
+    if isinstance(raw, str) and raw.strip().lower() in AUTONOMY_MODES:
+        return raw.strip().lower(), True
+    return DEFAULT_AUTONOMY_MODE, False
+
+
+def write_autonomy_mode(vault: Vault, value: str) -> str:
+    """Persist the Vault's autonomy mode ('autonomous' or 'supervised')."""
+    mode = _validate_autonomy_mode(value)
+    with vault.write_lock():
+        config = read_vault_config(vault)
+        config["autonomy_mode"] = mode
+        save_vault_config(vault, config)
+    return mode
+
+
 _SECRET_KEY = re.compile(r"(?:^|_)(?:api_key|secret|token|cookie|password|authorization)$", re.IGNORECASE)
 _SECRET_VALUE = re.compile(r"(?:sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{20,}|AIza[0-9A-Za-z_-]{20,}|^(?i:bearer)\s+\S+|(?:^|[;\s])(?i:sessionid)=[^\s;]+)")
 
@@ -691,6 +722,7 @@ def init_vault(
     *,
     attachments_dir: Path | None = None,
     preferred_language: str | None = None,
+    autonomy_mode: str | None = None,
 ) -> dict[str, Any]:
     """Initialize a fresh Knowledge Wiki Vault, Git repository, and initial index."""
     root = vault_path.expanduser().resolve()
@@ -716,6 +748,7 @@ def init_vault(
             )
 
     language = detect_system_language() if preferred_language is None else _validate_preferred_language(preferred_language)
+    autonomy = DEFAULT_AUTONOMY_MODE if autonomy_mode is None else _validate_autonomy_mode(autonomy_mode)
     root.mkdir(parents=True, exist_ok=True)
 
     # Initialize git repository first so git config checks can inspect repo or global config.
@@ -760,6 +793,7 @@ def init_vault(
             "created_at": now,
             "attachments_dir": str(resolved_attachments),
             "preferred_language": language,
+            "autonomy_mode": autonomy,
         },
     )
 
@@ -773,6 +807,7 @@ def init_vault(
         "attachments_dir": str(resolved_attachments),
         "git_head": head,
         "preferred_language": language,
+        "autonomy_mode": autonomy,
         "git_author": {"name": author_name, "email": author_email},
         "index_path": "wiki/_index.md",
         "start_here_path": "START_HERE.md",

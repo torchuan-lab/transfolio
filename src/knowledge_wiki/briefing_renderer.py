@@ -55,6 +55,9 @@ _LABELS = {
     "stale": ("Review due", "待复查"),
     "drift": ("New source", "有新来源"),
     "pending": ("Pending review", "待审阅"),
+    "auto_published": ("Auto-published", "自动更新"),
+    "needs_review_badge": ("needs review", "待复核"),
+    "review_diff": ("changes", "变更记录"),
     "skipped": ("Items not included", "暂未纳入"),
 }
 _COMPONENT = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*")
@@ -303,6 +306,19 @@ def render_briefing(vault: Vault, ir: dict[str, Any]) -> str:
             lines.append(
                 f"- {labels['pending']} · {_issue_link(row['topic_id'], row['path'], issue)}"
             )
+        for row in memory.get("auto_published_updates") or []:
+            parts = [
+                labels["auto_published"],
+                _issue_link(row.get("title") or row["topic_id"], row["path"], issue),
+            ]
+            if row.get("needs_review"):
+                parts.append(labels["needs_review_badge"])
+            if row.get("review_path"):
+                parts.append(_issue_link(labels["review_diff"], row["review_path"], issue))
+            commit = str(row.get("commit") or "")[:8]
+            if commit:
+                parts.append(f"`{commit}`")
+            lines.append("- " + " · ".join(parts))
     health = ir.get("feed_health", {})
     if health.get("subscriptions") or health.get("engines"):
         lines.extend(["", f"## {labels['feed_health']}", ""])

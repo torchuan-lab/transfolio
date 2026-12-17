@@ -144,13 +144,15 @@ claude plugin install transfolio@transfolio
 2. **无 URL 找源 / 采集并先出 `skim` 速览（自动跨语言翻译）**
    > 帮我找一下 *Dwarkesh Podcast* 最新一期（或直接采集 `https://arxiv.org/abs/2505.17612`），先发候选链接让我确认，采集后按我的常用语言先出一份 `skim` 速览稿，我看了再决定要不要升级成 `deep` 深度精读。
 
-3. **沉淀专题页或公司 `entity` 实体页（`1/2/3` 审稿再发布）**
-   > 基于我刚采集的财报电话会和 10-Q 资料，在 TransFolio 中起草或更新 `nvidia` 公司实体页。把下一次财报日期按 `YYYY-MM-DD` 格式填入 `stale_after`。附带逐字引文并封存，把审阅卡片发给我，等我明确同意后再发布。
-
-4. **新证据到来后做 `Dreaming` 漂移复核，或安全撤回**
-   > 我刚导入了一篇新的复现研究。请用 TransFolio 对 `local-inference` 运行一次 Dreaming 复核，告诉我哪些旧结论或引文受影响，并生成修订卡片供我确认。
+3. **全自动沉淀专题页或公司 `entity` 实体页（机审封存后直接入库，随时可回滚）**
+   > 基于我刚采集的财报电话会和 10-Q 资料，在 TransFolio 中起草或更新 `nvidia` 公司实体页，把下一次财报日期按 `YYYY-MM-DD` 填入 `stale_after`。逐字核验引文后用 `folio seal --publish` 直接入库，给我 3 行变更摘要和 commit 号即可。
    >
-   > *（需要撤回时）*：请为 `local-inference` 的上一次发布准备一个撤回提案，我核对后再回滚。
+   > *（如果希望每次入库前都弹 `1/2/3` 人工审阅卡，可运行 `folio config --autonomy supervised` 切换。）*
+
+4. **新证据到来后做 `Dreaming` 自主演进，或安全撤回**
+   > 我刚导入了一篇新的复现研究。请用 TransFolio 对 `local-inference` 运行一次 Dreaming 复核，按「Close, Don't Delete」更新页面（如有核心结论冲突标为 `needs_review`），机审封存后直接入库并在今天日报中提醒我。
+   >
+   > *（需要撤回任意一次发布时）*：请为 `local-inference` 的上一次发布准备一个撤回提案，我核对后再回滚。
 
 5. **严格只读问答与自媒体 Unslop 素材提取**
    > 只读检索我的 TransFolio 正式知识库，提取关于 4-bit 量化的关键实验数据、适用前提和带行号/时间戳的逐字原话，帮我整理成去 AI 味的创作素材（适合写 X 长推或小红书），不要改动 Vault。
@@ -275,7 +277,7 @@ folio asr configure --endpoint https://api.example.com/v1/audio/transcriptions -
 <details>
 <summary><strong>每日/每周简报与可选本地认知加工算子</strong></summary>
 
-使用 `folio briefing [show]` 只读查看简报，缺刊时会提示生成命令。用 `--period daily|weekly`、`--date YYYY-MM-DD` 或 `--week YYYY-Www` 选择期数，`--show-skipped` 查看跳过条目，`--human` 适合在终端阅读。
+使用 `folio briefing [show]` 只读查看简报；加上 `--auto-build --include-captured` 可在缺刊时现场确定性秒建（Personal Agent 自主模式默认用法）。用 `--period daily|weekly`、`--date YYYY-MM-DD` 或 `--week YYYY-Www` 选择期数，`--show-skipped` 查看跳过条目，`--human` 适合在终端阅读。日报/周报还会汇总近期 AI 自动入库的知识页更新（标注 `待复核` 冲突项），方便事后 1 分钟集中抽查或一键撤回。
 
 运行 `folio briefing build` 生成指定期数，日报写入 `briefings/daily/YYYY-MM-DD.md`，周报写入 `briefings/weekly/YYYY-Www.md`（往期归档见 `briefings/_index.md`）。**全程无需本地 LLM**：成刊会自动收录带有宿主 Agent 评分（`folio triage <id> --record <json>`）、已产出 `digest.md` / `polished.md` 整理稿或本地 `skim` 卡片的来源；传入 `--include-captured` 还可将当日刚采集尚未初筛的原文一并纳入。`--force` 用于重算，`--rerender-only` 从本地固定快照直接确定性重排。
 
@@ -419,9 +421,9 @@ folio feed digest-config --disable
 | 子命令 | 参数 / 作用 |
 | --- | --- |
 | `--version` / `-V` | 输出当前 `folio` CLI 版本号 |
-| `init` | `[vault] [--attachments <dir>] [--preferred-language <lang>]`（默认 `./vault` 和系统语言） |
+| `init` | `[vault] [--attachments <dir>] [--preferred-language <lang>] [--autonomy autonomous\|supervised]`（默认 `./vault`、系统语言与 `autonomous` 自主模式） |
 | `setup` | `[--yes] [--uninstall] [--preferred-language <lang>]`（6 步交互式向导：支持回退、Agent Skills + MCP、Vault 初始化与默认路径持久化、语言与可选 ASR） |
-| `config` | `[--preferred-language <lang>]`（查看或修改 Vault 常用语言） |
+| `config` | `[--preferred-language <lang>] [--autonomy autonomous\|supervised]`（查看或修改 Vault 常用语言与自主权模式） |
 | `doctor` | `[--bin-dir <dir>] [--human]`（只读离线体检与当前 Vault ASR 状态检查） |
 | `update` | `[--check] [--remote <name>] [--branch <name>] [--skip-deps\|--sync-deps] [--bin-dir <dir>] [--human]`（安全检查或更新 TransFolio） |
 | `discover` | `<query> [--sort hybrid\|citations\|recent\|relevance] [--categories ...] [--since YYYY] [--min-citations N] [--venue-only] [--with-code] [--exclude ...] [--include-flagged] [--limit N] [--human]`（只读双轨主题论文发现与质量过滤） |
@@ -430,7 +432,7 @@ folio feed digest-config --disable
 | `sources` / `evidence` | 列出已登记来源 / 分窗查看带行号的 `evidence.md`（`--start-line`、`--max-lines`） |
 | `episodes` | `<url> [--limit <n>] [--include-shorts]`（只读查看频道、播放列表、播客或公司 IR 源的近期条目，YouTube 默认过滤 Shorts 与 `<= 3 分钟` 短视频，含采集状态与财报上下文） |
 | `triage` | `<source-id>… [--record <json\|->] [--model-id <id>] [--version <ver>] [--force] [--human]`（零本地 LLM 落盘宿主 Agent 评分，或执行本地模型评分） |
-| `briefing` | `[show\|build] [--period daily\|weekly] [--date YYYY-MM-DD] [--week YYYY-Www] [--show-skipped] [--include-captured] [--force\|--rerender-only] [--human]` |
+| `briefing` | `[show\|build] [--period daily\|weekly] [--date YYYY-MM-DD] [--week YYYY-Www] [--auto-build] [--show-skipped] [--include-captured] [--force\|--rerender-only] [--human]` |
 | `feed` | `add` / `policy` / `sync` / `digest-config` / `schedule {install,status,uninstall,print-config <systemd\|cron>}` / `list` / `check` / `remove` |
 | `asr` | `setup` / `configure` / `start` / `restart` / `status` / `watch` / `logs` / `stop` / `disable` |
 | `validate-digest` | `<source-id> <digest.md> [--version <version>] [--depth skim\|deep]` |
@@ -438,7 +440,7 @@ folio feed digest-config --disable
 | `skim` / `translate` / `digest` / `polish` | 可选本地加工算子（`--mode`、`--depth`、`--force`、`--human`） |
 | `model` | `detect` / `setup` / `configure` / `status`（可选本地模型运行时配置） |
 | `prepare` | `<topic> [--title <title>] [--source <id>]… [--dream [--remove-source <id>]…]` |
-| `seal` / `amend` | 封存候选页（`<run-id> <candidate.md> --summary <summary.md>`）或修订待审提案 |
+| `seal` / `amend` | 封存候选页（`<run-id> <candidate.md> --summary <summary.md> [--publish]`）或修订待审提案；在 `autonomous` 模式下加 `--publish` 会在机审通过后一步自动入库 |
 | `review` / `proposals` | 查看审阅卡片（`--human`）/ 列出提案（`--status pending\|published\|rejected\|superseded\|all`） |
 | `publish` / `reject` / `revert` | 批准发布（`--revision <n> --seal <sha256>`）、拒绝或创建撤回提案 |
 | `recover` | 自动恢复中断的发布事务 |

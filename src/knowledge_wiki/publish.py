@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import html
 import json
+from pathlib import Path
 from typing import Any
 
 from . import CONTRACT_VERSION
@@ -12,11 +13,13 @@ from .evidence import PAGE_TYPES, parse_frontmatter, verify_candidate_markdown
 from .privacy import effective_topic_privacy
 from .proposals import (
     _read_json,
+    amend_proposal,
     load_proposal,
     read_sealed_files,
     require_fresh,
     require_pending,
     revert_target,
+    seal_proposal,
     topic_paths,
 )
 from .transactions import (
@@ -30,6 +33,7 @@ from .vault import (
     atomic_write_json,
     check_formal_tree_clean,
     check_git_author,
+    read_autonomy_mode,
     read_git_blob,
     run_git,
     sha256_bytes,
@@ -125,17 +129,32 @@ def rebuild_index_md(vault: Vault) -> str:
     return _render_index(vault, log=log.read_bytes() if log.is_file() else b"")
 
 
-def _append_log(previous: bytes, topic_id: str, revision: int, *, is_revert: bool) -> bytes:
+def _append_log(
+    previous: bytes,
+    topic_id: str,
+    revision: int,
+    *,
+    is_revert: bool,
+    auto_published: bool = False,
+) -> bytes:
     log = previous or b"# Knowledge Wiki Log\n\n"
     if not log.endswith(b"\n"):
         log += b"\n"
     if not log.endswith(b"\n\n"):
         log += b"\n"
     operation = "revert" if is_revert else "publish"
-    return log + f"## [{utc_now_iso()[:10]}] {operation} | {topic_id} (r{revision})\n\n".encode("utf-8")
+    suffix = " [auto]" if auto_published and not is_revert else ""
+    return log + f"## [{utc_now_iso()[:10]}] {operation} | {topic_id} (r{revision}){suffix}\n\n".encode("utf-8")
 
 
-def publish_proposal(vault: Vault, proposal_id: str, revision: int, seal_sha256: str) -> dict[str, Any]:
+def publish_proposal(
+    vault: Vault,
+    proposal_id: str,
+    revision: int,
+    seal_sha256: str,
+    *,
+    auto_published: bool = False,
+) -> dict[str, Any]:
     """Verify approval, materialize formal files, and record one scoped Git commit."""
     with vault.write_lock():
         recovery = recover_vault_locked(vault)
@@ -155,6 +174,13 @@ def publish_proposal(vault: Vault, proposal_id: str, revision: int, seal_sha256:
         check_git_author(vault.root)
         check_formal_tree_clean(vault)
         is_revert = proposal.get("operation") == "revert"
+        if is_revert and auto_published:
+            raise WikiError(
+                ErrorCode.INVALID_INPUT,
+                "Revert proposals require explicit publish approval and cannot be auto-published.",
+            )
+        if auto_published:
+            proposal["auto_published"] = True
         sources = proposal["target_sources"]
         freshness_sources = [] if is_revert else sources
 
@@ -184,7 +210,9 @@ def publish_proposal(vault: Vault, proposal_id: str, revision: int, seal_sha256:
 
         replacement = _topic_entry(topic_id, candidate, relation) if page_bytes is not None else None
         previous_log = read_git_blob(vault, proposal["base_commit"], "wiki/_log.md") or b""
-        log_contents = _append_log(previous_log, topic_id, revision, is_revert=is_revert)
+        log_contents = _append_log(
+            previous_log, topic_id, revision, is_revert=is_revert, auto_published=auto_published,
+        )
         index_contents = _render_index(vault, replacement, exclude_topic=topic_id, log=log_contents).encode("utf-8")
         artifacts = {
             page: page_bytes,
@@ -197,4 +225,63 @@ def publish_proposal(vault: Vault, proposal_id: str, revision: int, seal_sha256:
             vault, proposal_path, proposal, artifacts, verify_baseline=verify_baseline,
             git=run_git, write_json=atomic_write_json, write_bytes=atomic_write_bytes,
         )
+        if auto_published:
+            commit_sha = receipt.get("published_commit") or receipt.get("git_head") or ""
+            receipt = {
+                **receipt,
+                "auto_published": True,
+                "revert_command": f"folio revert {commit_sha}" if commit_sha else None,
+            }
         return _index_warning(receipt, index_contents)
+
+
+def _maybe_auto_publish_sealed(vault: Vault, sealed: dict[str, Any]) -> dict[str, Any]:
+    if sealed.get("status") == "no_changes":
+        return sealed
+    autonomy_mode, _ = read_autonomy_mode(vault)
+    if autonomy_mode != "autonomous":
+        return {
+            **sealed,
+            "auto_published": False,
+            "auto_publish_skipped_reason": f"Vault autonomy_mode is '{autonomy_mode}'.",
+        }
+    published = publish_proposal(
+        vault,
+        sealed["proposal_id"],
+        sealed["revision"],
+        sealed["seal_sha256"],
+        auto_published=True,
+    )
+    return {
+        **published,
+        "review_md_path": sealed.get("review_md_path"),
+        "review_card": sealed.get("review_card"),
+        "existing_pending_proposals": sealed.get("existing_pending_proposals", []),
+    }
+
+
+def seal_and_publish(
+    vault: Vault,
+    run_id: str,
+    candidate_path: Path,
+    summary_path: Path,
+    *,
+    model_id: str | None = None,
+) -> dict[str, Any]:
+    """Verify, seal, and immediately publish a candidate when Vault autonomy_mode is autonomous."""
+    sealed = seal_proposal(vault, run_id, candidate_path, summary_path, model_id=model_id)
+    return _maybe_auto_publish_sealed(vault, sealed)
+
+
+def amend_and_publish(
+    vault: Vault,
+    proposal_id: str,
+    revision: int,
+    candidate_path: Path,
+    summary_path: Path,
+    *,
+    model_id: str | None = None,
+) -> dict[str, Any]:
+    """Verify, seal a replacement revision, and immediately publish when autonomy_mode is autonomous."""
+    sealed = amend_proposal(vault, proposal_id, revision, candidate_path, summary_path, model_id=model_id)
+    return _maybe_auto_publish_sealed(vault, sealed)

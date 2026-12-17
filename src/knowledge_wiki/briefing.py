@@ -255,6 +255,8 @@ def show_briefing(
     date_value: str | None = None,
     week_value: str | None = None,
     show_skipped: bool = False,
+    auto_build: bool = False,
+    include_captured: bool = False,
 ) -> dict[str, Any]:
     actual, _, _, key = _period_key(period, date_value, week_value)
     with read_briefing_lock(vault):
@@ -262,13 +264,33 @@ def show_briefing(
         ir = _read_issue(vault, actual, key)
         if ir and issue.is_file():
             return _public_view(ir, show_skipped=show_skipped)
-        flag = "--date" if actual == "daily" else "--week"
-        return {
-            "exists": False,
-            "period": actual,
-            "key": key,
-            "command_hint": f"folio briefing build {flag} {key}",
-        }
+    if auto_build:
+        built = build_briefing(
+            vault,
+            period=actual,
+            date_value=date_value,
+            week_value=week_value,
+            include_captured=include_captured,
+            deterministic=True,
+        )
+        if show_skipped:
+            shown = show_briefing(
+                vault,
+                period=actual,
+                date_value=date_value,
+                week_value=week_value,
+                show_skipped=True,
+                auto_build=False,
+            )
+            return {**shown, "auto_built": True}
+        return {**built, "auto_built": True}
+    flag = "--date" if actual == "daily" else "--week"
+    return {
+        "exists": False,
+        "period": actual,
+        "key": key,
+        "command_hint": f"folio briefing build {flag} {key}",
+    }
 
 
 def _timestamp(value: object) -> datetime | None:
@@ -818,13 +840,19 @@ def _editions(items: list[dict[str, Any]], filename: str) -> dict[str, Any]:
 
 
 def _memory(
-    vault: Vault, items: list[dict[str, Any]], enabled: bool
+    vault: Vault,
+    items: list[dict[str, Any]],
+    enabled: bool,
+    *,
+    lower: datetime | None = None,
+    upper: datetime | None = None,
 ) -> dict[str, Any]:
     selected = {item["source_id"] for item in items}
     memory: dict[str, Any] = {
         "dream_candidates": [],
         "stale_topics": [],
         "pending_proposals": [],
+        "auto_published_updates": [],
     }
     if not enabled:
         return memory
@@ -849,6 +877,40 @@ def _memory(
                 "topic_id": proposal["topic_id"],
                 "proposal_id": proposal["proposal_id"],
                 "path": proposal["review_md_path"],
+            }
+        )
+    for proposal in list_proposals(vault, status="published"):
+        if proposal.get("auto_published") is not True:
+            continue
+        published_at = _timestamp(proposal.get("published_at") or proposal.get("sealed_at"))
+        if lower is not None and upper is not None:
+            if published_at is None or not (lower <= published_at < upper):
+                continue
+        topic_id = proposal["topic_id"]
+        page_path = vault.checked_path(vault.wiki_dir / f"{topic_id}.md")
+        if not page_path.is_file():
+            continue
+        topic_status = "active"
+        try:
+            fm, _ = parse_frontmatter(page_path.read_text(encoding="utf-8"))
+            topic_status = str(fm.get("status") or "active")
+        except (OSError, UnicodeError, WikiError):
+            pass
+        review_rel = proposal.get("review_md_path")
+        review_ok = (
+            isinstance(review_rel, str)
+            and review_rel
+            and vault.checked_path(vault.root / review_rel).is_file()
+        )
+        memory["auto_published_updates"].append(
+            {
+                "topic_id": topic_id,
+                "title": clean_editorial(proposal.get("title") or topic_id, 100) or topic_id,
+                "path": f"wiki/{topic_id}.md",
+                "review_path": review_rel if review_ok else None,
+                "commit": str(proposal.get("published_commit") or ""),
+                "operation": str(proposal.get("operation") or "ingest"),
+                "needs_review": topic_status == "needs_review",
             }
         )
     return memory
@@ -1185,7 +1247,11 @@ def build_briefing(
             "engines": {slot: status for slot, status in recent.get("engines", {}).items() if status not in {"ready", "disabled"}},
         }
         memory = _memory(
-            vault, rows, settings.get("include_memory_hygiene", True)
+            vault,
+            rows,
+            settings.get("include_memory_hygiene", True),
+            lower=lower,
+            upper=upper,
         )
         inputs = json.dumps(
             [

@@ -146,13 +146,15 @@ Talk naturally to **Claude Code, Codex, OpenCode, or Pi** (or launch directly vi
 2. **Find, Capture & Skim/Deep-Read Any Source (Even Without a URL)**
    > Find the latest episode of *Dwarkesh Podcast* (or capture `https://arxiv.org/abs/2505.17612`), confirm the URL with me first, then capture it and give me a `skim` digest in my preferred language so I can decide whether to upgrade it to `deep`.
 
-3. **Compile a Verified Topic or Company Entity Page (Review with `1/2/3`)**
-   > Draft or update the `nvidia` entity page using my latest earnings call and 10-Q sources. Set `stale_after` to the next earnings date in `YYYY-MM-DD` format. Seal the page with verbatim quotes and show me the Review Card. Wait for my approval before publishing.
+3. **Compile & Auto-Publish a Verified Topic or Company Entity Page (Zero-Interrupt Personal Agent)**
+   > Synthesize my latest earnings call and 10-Q sources into the `nvidia` entity page (set `stale_after` to the next earnings date in `YYYY-MM-DD`). Verify every quote with `folio seal --publish` and publish directly to `wiki/` — give me a 3-line summary and commit hash so I can inspect or revert anytime.
+   >
+   > *(Prefer manual `1/2/3` review cards per edit? Run `folio config --autonomy supervised`.)*
 
 4. **Evolve Notes When New Evidence Arrives (`Dreaming`) — or Undo**
-   > I just added a new replication study. Run a TransFolio Dreaming check on `local-inference`, show me which conclusions or anchors drifted, and prepare a revision card for my review.
+   > I just added a new replication study. Run a TransFolio Dreaming check on `local-inference`, apply *Close, Don't Delete* (marking `status: needs_review` if core claims conflict), auto-publish via `folio seal --publish`, and highlight the changes in today's briefing.
    >
-   > *(To undo a published update)*: Prepare a revert proposal for the last update to `local-inference` so I can review and roll it back safely.
+   > *(To undo any published update)*: Prepare a revert proposal for the last update to `local-inference` so I can confirm and roll it back safely.
 
 5. **Read-Only Q&A & Unslop Creator Material Extraction**
    > Search my published TransFolio wiki (read-only) and pull the key verified metrics, caveats, and verbatim quotes with line/timestamp anchors on 4-bit quantization so I can write a concise X thread without any AI fluff.
@@ -277,7 +279,7 @@ Lifecycle commands: `folio asr status --human`, `folio asr watch`, `folio asr lo
 <details>
 <summary><strong>Briefings &amp; Optional Local Cognitive Operators</strong></summary>
 
-Use `folio briefing [show]` to read an issue without changing the Vault. A missing issue returns a build hint. Add `--period daily|weekly`, `--date YYYY-MM-DD`, or `--week YYYY-Www` to select an issue, `--show-skipped` to see skipped items, and `--human` for terminal output.
+Use `folio briefing [show]` to read an issue without changing the Vault (pass `--auto-build --include-captured` to build deterministically on the spot when missing — the default in autonomous Personal Agent mode). Add `--period daily|weekly`, `--date YYYY-MM-DD`, or `--week YYYY-Www` to select an issue, `--show-skipped` to see skipped items, and `--human` for terminal output. Daily/weekly briefings also list recent AI auto-published wiki updates (flagging `needs_review` tensions) for a quick post-hoc Editor-in-Chief sweep.
 
 Run `folio briefing build` to generate `briefings/daily/YYYY-MM-DD.md` or `briefings/weekly/YYYY-Www.md` (with archive at `briefings/_index.md`). **No local LLM is required**: builds automatically include sources with Host-Agent triage verdicts (`folio triage <id> --record <json>`), curated `digest.md` / `polished.md` artifacts, or local `skim` cards. Pass `--include-captured` to also include newly captured raw sources, `--force` to recompute, or `--rerender-only` to re-render the pinned local snapshot deterministically.
 
@@ -421,9 +423,9 @@ Existing Vaults without a saved preference use the system language. Run `folio -
 | Command | Arguments / Role |
 | --- | --- |
 | `--version` / `-V` | Print installed `folio` CLI version |
-| `init` | `[vault] [--attachments <dir>] [--preferred-language <lang>]` (defaults to `./vault` and the system language) |
+| `init` | `[vault] [--attachments <dir>] [--preferred-language <lang>] [--autonomy autonomous\|supervised]` (defaults to `./vault`, system language, and `autonomous`) |
 | `setup` | `[--yes] [--uninstall] [--preferred-language <lang>]` — 6-step interactive wizard (backtracking, Agent skills + MCP, Vault init & default persistence, language, optional ASR) |
-| `config` | `[--preferred-language <lang>]` reads or updates the Vault preference |
+| `config` | `[--preferred-language <lang>] [--autonomy autonomous\|supervised]` reads or updates Vault preferences |
 | `doctor` | `[--bin-dir <dir>] [--human]` — offline, read-only environment & active Vault ASR check |
 | `update` | `[--check] [--remote <name>] [--branch <name>] [--skip-deps\|--sync-deps] [--bin-dir <dir>] [--human]` — check for or apply safe TransFolio updates |
 | `discover` | `<query> [--sort hybrid\|citations\|recent\|relevance] [--categories ...] [--since YYYY] [--min-citations N] [--venue-only] [--with-code] [--exclude ...] [--include-flagged] [--limit N] [--human]` — read-only high-quality topic paper discovery & filtering |
@@ -432,7 +434,7 @@ Existing Vaults without a saved preference use the system language. Run `folio -
 | `sources` / `evidence` | List registered sources / read line-numbered `evidence.md` window (`--start-line`, `--max-lines`) |
 | `episodes` | `<url> [--limit <n>] [--include-shorts]` — list recent channel, playlist, podcast, or company IR feed items (YouTube Shorts & `<= 3 min` clips filtered out by default) with capture status and earnings context |
 | `triage` | `<source-id>... [--record <json\|->] [--model-id <id>] [--version <ver>] [--force] [--human]` — persist Host-Agent triage scores (no local LLM) or run local-model scoring |
-| `briefing` | `[show\|build] [--period daily\|weekly] [--date YYYY-MM-DD] [--week YYYY-Www] [--show-skipped] [--include-captured] [--force\|--rerender-only] [--human]` |
+| `briefing` | `[show\|build] [--period daily\|weekly] [--date YYYY-MM-DD] [--week YYYY-Www] [--auto-build] [--show-skipped] [--include-captured] [--force\|--rerender-only] [--human]` |
 | `feed` | `add` / `policy` / `sync` / `digest-config` / `schedule {install,status,uninstall,print-config <systemd\|cron>}` / `list` / `check` / `remove` |
 | `asr` | `setup` / `configure` / `start` / `restart` / `status` / `watch` / `logs` / `stop` / `disable` |
 | `validate-digest` | `<source-id> <digest.md> [--version <version>] [--depth skim\|deep]` |
@@ -440,7 +442,7 @@ Existing Vaults without a saved preference use the system language. Run `folio -
 | `skim` / `translate` / `digest` / `polish` | Optional local-first processing operators (`--mode`, `--depth`, `--force`, `--human`) |
 | `model` | `detect` / `setup` / `configure` / `status` — optional local model runtime configuration |
 | `prepare` | `<topic> [--title <title>] [--source <id>]... [--dream [--remove-source <id>]...]` |
-| `seal` / `amend` | Seal a candidate (`<run-id> <candidate.md> --summary <summary.md>`) or revise a pending proposal |
+| `seal` / `amend` | Seal a candidate (`<run-id> <candidate.md> --summary <summary.md> [--publish]`) or revise a pending proposal; `--publish` auto-publishes after deterministic quote verification in `autonomous` mode |
 | `review` / `proposals` | Inspect sealed `review_card` (`--human`) / list proposals (`--status pending\|published\|rejected\|superseded\|all`) |
 | `publish` / `reject` / `revert` | Approve (`--revision <n> --seal <sha256>`), reject, or prepare a revert proposal |
 | `recover` | Reconcile an interrupted publish transaction |

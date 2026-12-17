@@ -16,7 +16,7 @@ from .publish import (
     INDEX_HEADER,
     _topic_entry,
 )
-from .vault import Vault, run_git, utc_now_iso
+from .vault import Vault, read_autonomy_mode, run_git, utc_now_iso
 
 _CJK_RUN = re.compile(
     r"([\u3040-\u30ff\u31f0-\u31ff\u3400-\u4dbf\u4e00-\u9fff"
@@ -260,6 +260,7 @@ def vault_status(vault: Vault) -> dict[str, Any]:
     return {
         "vault_path": str(vault.root),
         "git_head": vault.git_head(),
+        "autonomy_mode": read_autonomy_mode(vault)[0],
         "sources_count": len(sources),
         "sources": sources,
         "topics_count": len(topics),

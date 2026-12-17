@@ -172,7 +172,7 @@ def _render_status(data: dict[str, Any]) -> str:
     lines: list[str] = [
         _heading("TransFolio Vault Status"),
         f"  Vault:    {data.get('vault_path', '-')}",
-        f"  Git HEAD: {short_head}",
+        f"  Git HEAD: {short_head} | Autonomy: {data.get('autonomy_mode', 'autonomous')}",
         (
             f"  Summary:  {data.get('sources_count', 0)} sources | "
             f"{data.get('topics_count', 0)} published topics | "
@@ -785,9 +785,16 @@ def _render_briefing(command: str, data: dict[str, Any]) -> str:
         ("dream_candidates", "topics to revisit"),
         ("stale_topics", "topics past their review date"),
         ("pending_proposals", "pending proposals"),
+        ("auto_published_updates", "auto-published wiki updates"),
     ):
         if entries := memory.get(key):
             lines.append(f"  {len(entries)} {label}")
+            if key == "auto_published_updates":
+                for row in entries:
+                    badge = " [needs review]" if row.get("needs_review") else ""
+                    commit = str(row.get("commit") or "")[:8]
+                    commit_suffix = f" ({commit})" if commit else ""
+                    lines.append(f"    • {row.get('title') or row.get('topic_id')}{badge}{commit_suffix}")
     return "\n".join(lines)
 
 

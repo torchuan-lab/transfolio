@@ -77,15 +77,18 @@ from .proposals import (
     review_proposal,
     seal_proposal,
 )
-from .publish import publish_proposal
+from .publish import amend_and_publish, publish_proposal, seal_and_publish
 from .query import list_topics, search_wiki, show_topic, vault_status
 from .transactions import recover_vault
 from .updater import run_update
 from .vault import (
+    AUTONOMY_MODES,
     init_vault,
     load_vault,
+    read_autonomy_mode,
     read_preferred_language,
     resolve_vault_path,
+    write_autonomy_mode,
     write_preferred_language,
 )
 
@@ -183,9 +186,21 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     p_init.add_argument("--preferred-language", help="Preferred language tag (defaults to the system language).")
-    p_config = sub.add_parser("config", help="Read or set the Vault's preferred language.")
+    p_init.add_argument(
+        "--autonomy",
+        choices=list(AUTONOMY_MODES),
+        default=None,
+        help="Vault autonomy mode: autonomous (default, auto-publish after seal verification) or supervised (manual review card per change).",
+    )
+    p_config = sub.add_parser("config", help="Read or set Vault preferences (language and autonomy mode).")
     _add_human_option(p_config)
     p_config.add_argument("--preferred-language", help="Save a preferred language tag, such as en or zh-CN.")
+    p_config.add_argument(
+        "--autonomy",
+        choices=list(AUTONOMY_MODES),
+        default=None,
+        help="Set Vault autonomy mode: autonomous (Personal Agent default) or supervised (require manual publish approval).",
+    )
 
     # folio capture <url-or-local-pdf>
     p_cap = sub.add_parser(
@@ -569,6 +584,11 @@ def build_parser() -> argparse.ArgumentParser:
         draft.add_argument("candidate", type=Path)
         draft.add_argument("--summary", type=Path, required=True)
         draft.add_argument("--model-id")
+        draft.add_argument(
+            "--publish",
+            action="store_true",
+            help="Immediately auto-publish after deterministic seal verification when Vault autonomy_mode is autonomous.",
+        )
 
     review = sub.add_parser(
         "review", help="Read a sealed revision and its baseline status."
@@ -963,10 +983,34 @@ def build_parser() -> argparse.ArgumentParser:
     briefing = sub.add_parser("briefing", help="Read or explicitly build daily and weekly briefings.")
     _add_briefing_options(briefing)
     briefing.add_argument("--show-skipped", action="store_true", default=argparse.SUPPRESS)
+    briefing.add_argument(
+        "--auto-build",
+        action="store_true",
+        default=argparse.SUPPRESS,
+        help="Automatically build the issue deterministically if it does not exist yet.",
+    )
+    briefing.add_argument(
+        "--include-captured",
+        action="store_true",
+        default=argparse.SUPPRESS,
+        help="With --auto-build, include newly captured sources without local triage/skim.",
+    )
     briefing_sub = briefing.add_subparsers(dest="briefing_action")
     briefing_show = briefing_sub.add_parser("show", help="Read an existing issue.")
     _add_briefing_options(briefing_show)
     briefing_show.add_argument("--show-skipped", action="store_true", default=argparse.SUPPRESS)
+    briefing_show.add_argument(
+        "--auto-build",
+        action="store_true",
+        default=argparse.SUPPRESS,
+        help="Automatically build the issue deterministically if it does not exist yet.",
+    )
+    briefing_show.add_argument(
+        "--include-captured",
+        action="store_true",
+        default=argparse.SUPPRESS,
+        help="With --auto-build, include newly captured sources without local triage/skim.",
+    )
     briefing_build = briefing_sub.add_parser("build", help="Generate and publish an issue.")
     _add_briefing_options(briefing_build)
     briefing_build.add_argument("--force", action="store_true")
@@ -1121,18 +1165,28 @@ def main(argv: list[str] | None = None) -> int:
             date_value = getattr(args, "date", None)
             week_value = getattr(args, "week", None)
             show_skipped = getattr(args, "show_skipped", False)
+            auto_build = getattr(args, "auto_build", False)
+            include_captured = getattr(args, "include_captured", False)
             if action == "build" and show_skipped:
                 raise WikiError(ErrorCode.INVALID_INPUT, "--show-skipped is only available when reading an issue.")
+            if action == "build" and auto_build:
+                raise WikiError(ErrorCode.INVALID_INPUT, "--auto-build is only available when reading an issue.")
             vault = load_vault(_resolve_vault_arg(args.vault))
             if action == "show":
                 data = show_briefing(
-                    vault, period=period, date_value=date_value, week_value=week_value, show_skipped=show_skipped,
+                    vault,
+                    period=period,
+                    date_value=date_value,
+                    week_value=week_value,
+                    show_skipped=show_skipped,
+                    auto_build=auto_build,
+                    include_captured=include_captured,
                 )
             else:
                 data = build_briefing(
                     vault, period=period, date_value=date_value, week_value=week_value,
                     force=args.force, rerender_only=args.rerender_only,
-                    include_captured=args.include_captured,
+                    include_captured=include_captured,
                 )
             _emit_result(cmd, data, human=human, vault_path=vault.root)
             return 0
@@ -1279,7 +1333,10 @@ def main(argv: list[str] | None = None) -> int:
         if cmd == "init":
             attachments = Path(args.attachments) if args.attachments else None
             data = init_vault(
-                Path(args.target_vault), attachments_dir=attachments, preferred_language=args.preferred_language,
+                Path(args.target_vault),
+                attachments_dir=attachments,
+                preferred_language=args.preferred_language,
+                autonomy_mode=args.autonomy,
             )
             _emit_result(cmd, data, human=human)
             return 0
@@ -1292,9 +1349,16 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 preferred = write_preferred_language(vault, args.preferred_language)
                 configured = True
+            if args.autonomy is None:
+                autonomy_mode, autonomy_configured = read_autonomy_mode(vault)
+            else:
+                autonomy_mode = write_autonomy_mode(vault, args.autonomy)
+                autonomy_configured = True
             _emit_result(cmd, {
                 "preferred_language": preferred,
                 "preferred_language_configured": configured,
+                "autonomy_mode": autonomy_mode,
+                "autonomy_mode_configured": autonomy_configured,
             }, human=human)
             return 0
 
@@ -1580,9 +1644,14 @@ def main(argv: list[str] | None = None) -> int:
                     )
                 data = prepare_ingest(vault, args.topic, args.source, title=args.title, promote_topic_local_only=args.promote_topic_local_only)
         elif cmd == "seal":
-            data = seal_proposal(
-                vault, args.run_id, args.candidate, args.summary, model_id=args.model_id
-            )
+            if args.publish:
+                data = seal_and_publish(
+                    vault, args.run_id, args.candidate, args.summary, model_id=args.model_id
+                )
+            else:
+                data = seal_proposal(
+                    vault, args.run_id, args.candidate, args.summary, model_id=args.model_id
+                )
         elif cmd == "review":
             data = review_proposal(vault, args.proposal_id, revision=args.revision)
         elif cmd == "proposals":
@@ -1595,14 +1664,24 @@ def main(argv: list[str] | None = None) -> int:
         elif cmd == "status":
             data = vault_status(vault)
         elif cmd == "amend":
-            data = amend_proposal(
-                vault,
-                args.proposal_id,
-                args.revision,
-                args.candidate,
-                args.summary,
-                model_id=args.model_id,
-            )
+            if args.publish:
+                data = amend_and_publish(
+                    vault,
+                    args.proposal_id,
+                    args.revision,
+                    args.candidate,
+                    args.summary,
+                    model_id=args.model_id,
+                )
+            else:
+                data = amend_proposal(
+                    vault,
+                    args.proposal_id,
+                    args.revision,
+                    args.candidate,
+                    args.summary,
+                    model_id=args.model_id,
+                )
         elif cmd == "publish":
             data = publish_proposal(vault, args.proposal_id, args.revision, args.seal)
         elif cmd == "reject":
