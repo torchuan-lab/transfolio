@@ -113,7 +113,7 @@ def assert_endpoint_allowed(endpoint: str, *, privacy_scope: str, target: str, s
 
 
 def assert_cli_backend_allowed(backend: str, *, privacy_scope: str, target: str, stage: str | None = None) -> None:
-    if privacy_scope == "local_only" and backend in {"codex", "claude", "command", "auto"}:
+    if privacy_scope == "local_only" and backend in {"pi", "codex", "claude", "command", "auto"}:
         raise privacy_blocked_error(reason="external_cli_backend_disallowed", target=target, message=f"External CLI backend '{backend}' cannot process local_only source '{target}'.", suggested_actions=["Use a local loopback model runtime instead of an external CLI runner for local_only sources."], stage=stage)
 
 

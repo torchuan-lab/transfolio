@@ -41,7 +41,7 @@ DEFAULT_AUTO_DIGEST_CONFIG = {
     "command_template": None,
     "command_env_vars": [],
 }
-VALID_DIGEST_BACKENDS = ("auto", "local", "codex", "claude", "command")
+VALID_DIGEST_BACKENDS = ("auto", "local", "pi", "codex", "claude", "command")
 
 
 def _validate_config(config: dict[str, Any]) -> dict[str, Any]:
@@ -174,6 +174,40 @@ class _CliRunner:
         }
 
 
+class PiDigestRunner(_CliRunner):
+    backend_name = "pi"
+    allowed_env_prefixes = ("PI_", "OPENAI_", "ANTHROPIC_", "GEMINI_", "GOOGLE_", "OPENROUTER_", "DEEPSEEK_", "NODE_")
+
+    def run(self, vault: Vault, prompt: str, *, timeout_seconds: int) -> dict[str, Any]:
+        if not shutil.which("pi"):
+            raise WikiError(
+                ErrorCode.ADAPTER_UNSUPPORTED,
+                "pi CLI is unavailable",
+                stage="auto_digest",
+            )
+        return self._invoke(
+            vault,
+            [
+                "pi",
+                "-p",
+                "--no-session",
+                "--no-extensions",
+                "--no-mcp",
+                "--no-skills",
+                "--no-prompt-templates",
+                "--no-themes",
+                "--no-context-files",
+                "--no-approve",
+                "--offline",
+                "--tools",
+                "read,write,edit,bash",
+                "--",
+                prompt,
+            ],
+            timeout_seconds,
+        )
+
+
 class CodexDigestRunner(_CliRunner):
     backend_name = "codex"
     allowed_env_prefixes = ("OPENAI_", "CODEX_")
@@ -258,6 +292,10 @@ def resolve_digest_runner(
             return CodexDigestRunner()
         if shutil.which("claude"):
             return ClaudeDigestRunner()
+        if shutil.which("pi"):
+            return PiDigestRunner()
+    elif backend == "pi" and shutil.which("pi"):
+        return PiDigestRunner()
     elif backend == "codex" and shutil.which("codex"):
         return CodexDigestRunner()
     elif backend == "claude" and shutil.which("claude"):

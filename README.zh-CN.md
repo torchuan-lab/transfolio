@@ -433,12 +433,14 @@ folio feed digest-config --disable
 | `episodes` | `<url> [--limit <n>] [--include-shorts]`（只读查看频道、播放列表、播客或公司 IR 源的近期条目，YouTube 默认过滤 Shorts 与 `<= 3 分钟` 短视频，含采集状态与财报上下文） |
 | `triage` | `<source-id>… [--record <json\|->] [--model-id <id>] [--version <ver>] [--force] [--human]`（零本地 LLM 落盘宿主 Agent 评分，或执行本地模型评分） |
 | `briefing` | `[show\|build] [--period daily\|weekly] [--date YYYY-MM-DD] [--week YYYY-Www] [--auto-build] [--show-skipped] [--include-captured] [--force\|--rerender-only] [--human]` |
-| `feed` | `add` / `policy` / `sync` / `digest-config` / `schedule {install,status,uninstall,print-config <systemd\|cron>}` / `list` / `check` / `remove` |
+| `feed` | `add` / `policy` / `sync [--dream] [--build-briefing]` / `digest-config` / `schedule {install,status,uninstall,print-config <systemd\|cron>}` / `list` / `check` / `remove` |
 | `asr` | `setup` / `configure` / `start` / `restart` / `status` / `watch` / `logs` / `stop` / `disable` |
 | `validate-digest` | `<source-id> <digest.md> [--version <version>] [--depth skim\|deep]` |
 | `validate-translation` | `<source-id> <translation.md> [--version <version>] [--mode full\|bilingual]` |
 | `skim` / `translate` / `digest` / `polish` | 可选本地加工算子（`--mode`、`--depth`、`--force`、`--human`） |
-| `model` | `detect` / `setup` / `configure` / `status`（可选本地模型运行时配置） |
+| `model` | `detect` / `setup` / `configure [--provider openai_compatible\|anthropic\|gemini]` / `status`（本地 oMLX/Ollama 与云端强模型槽位配置） |
+| `dream` | `scan` / `run` / `config`（两阶段自动 Dreaming：0 Token 规则触发 + AI 语义路由，由 TransFolio 内部认知运行时驱动，支持 `pi` / 云端 API / 本地 oMLX） |
+| `synthesize` | `<topic> --source <id>… --title <title> [--backend auto\|pi\|api\|local]`（由内部 Runtime 直接完成综合起草、引文自修与自动入库） |
 | `prepare` | `<topic> [--title <title>] [--source <id>]… [--dream [--remove-source <id>]…]` |
 | `seal` / `amend` | 封存候选页（`<run-id> <candidate.md> --summary <summary.md> [--publish]`）或修订待审提案；在 `autonomous` 模式下加 `--publish` 会在机审通过后一步自动入库 |
 | `review` / `proposals` | 查看审阅卡片（`--human`）/ 列出提案（`--status pending\|published\|rejected\|superseded\|all`） |

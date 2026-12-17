@@ -989,6 +989,10 @@ def render_human_response(
         return f"{_heading('Triage')}\n" + render_item(data)
     if command in {"briefing-show", "briefing-build"}:
         return _render_briefing(command, data)
+    if command in {"dream-scan", "dream-run", "dream-config"}:
+        return _render_dream(command, data)
+    if command == "synthesize":
+        return _render_synthesize(data)
     if command == "search":
         return _render_search(data)
     if command == "proposals":
@@ -1016,6 +1020,91 @@ def render_human_response(
     if command == "mcp" and "snippet" in data:
         return _render_mcp_config(data)
     return _render_generic(command, data)
+
+
+def _render_dream(command: str, data: dict[str, Any]) -> str:
+    if command == "dream-config":
+        lines = [_heading("Auto-Dreaming & Runtime Config")]
+        for key in (
+            "enabled",
+            "runtime_backend",
+            "pi_model",
+            "max_topics_per_run",
+            "max_topics_per_day",
+            "lookback_days",
+            "use_ai_router",
+            "include_new_topics",
+            "min_cluster_size",
+            "cooldown_hours",
+        ):
+            if key in data:
+                lines.append(f"  {key}: {data[key]}")
+        pi_info = data.get("pi_runtime")
+        if isinstance(pi_info, dict):
+            state = f"v{pi_info.get('version') or '?'} ({pi_info.get('path')})" if pi_info.get("installed") else "not installed"
+            lines.append(f"  pi_runtime: {state}")
+        return "\n".join(lines)
+
+    if command == "dream-scan":
+        ai = data.get("ai_router") or {}
+        lines = [
+            _heading(f"Dreaming Scan ({data.get('candidates_count', 0)} candidates)"),
+            f"  Topics: {data.get('published_topics_count', 0)} | Recent sources ({data.get('lookback_days', 14)}d): {data.get('recent_sources_count', 0)} | AI router: {ai.get('status', 'disabled')}",
+        ]
+        for row in data.get("candidates") or []:
+            triggers = ", ".join(row.get("triggers") or [])
+            sids = ", ".join(row.get("add_source_ids") or [])
+            lines.append(
+                f"  - [{row.get('operation')}] {_style(str(row.get('topic_id')), '1')}: {row.get('title', '')} ({triggers})"
+            )
+            if sids:
+                lines.append(f"    sources: {sids}")
+            for reason in (row.get("reasons") or [])[:2]:
+                lines.append(f"    reason: {reason}")
+        if not (data.get("candidates") or []):
+            lines.append("  No Dreaming candidates triggered right now.")
+        return "\n".join(lines)
+
+    # dream-run
+    executed = data.get("executed") or []
+    failed = data.get("failed") or []
+    planned = data.get("planned") or []
+    lines = [
+        _heading("Dreaming Run (dry-run)" if data.get("dry_run") else "Dreaming Run"),
+        f"  Executed: {len(executed)} | Failed: {len(failed)} | Deferred: {len(data.get('deferred') or [])}",
+    ]
+    if data.get("dry_run") and planned:
+        lines.append(_section(f"Planned ({len(planned)})"))
+        for row in planned:
+            lines.append(f"  - [{row.get('operation')}] {row.get('topic_id')} ({', '.join(row.get('triggers') or [])})")
+    for row in executed:
+        badge = " [NEEDS REVIEW]" if row.get("has_conflict") else ""
+        commit = str(row.get("published_commit") or "")[:12]
+        lines.append(
+            f"  ✓ [{row.get('operation')}] {row.get('topic_id')} -> {row.get('status')}{badge}"
+            + (f" ({commit})" if commit else "")
+        )
+    for row in failed:
+        lines.append(f"  ✗ {row.get('topic_id')}: [{row.get('error_code')}] {row.get('message')}")
+    if data.get("briefing_refreshed"):
+        lines.append(f"  Briefing refreshed: {data.get('briefing_path', '-')}")
+    return "\n".join(lines)
+
+
+def _render_synthesize(data: dict[str, Any]) -> str:
+    rt = data.get("runtime") or {}
+    commit = str(data.get("published_commit") or "")[:12]
+    lines = [
+        _heading(f"Synthesize: {data.get('topic_id', '-')}"),
+        f"  Status: {data.get('status', '-')} | Auto-published: {bool(data.get('auto_published'))}"
+        + (f" | Commit: {commit}" if commit else ""),
+        f"  Model:  {rt.get('provider', '-')}/{rt.get('model', '-')} (attempts: {rt.get('attempts', 1)})",
+    ]
+    if data.get("review_md_path"):
+        lines.append(f"  Review: {data['review_md_path']}")
+    if data.get("revert_command"):
+        lines.append(f"  Undo:   {data['revert_command']}")
+    return "\n".join(lines)
 
 
 def _render_model(command: str, data: dict[str, Any]) -> str:

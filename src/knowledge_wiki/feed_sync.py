@@ -871,6 +871,7 @@ def _sync_stages(
     check, aliases, reused, sub_id, additional_results, dry_run, build_briefing,
     max_items, max_asr_minutes, asr_name, with_digest, max_digests, digest_backend,
     digest_fn, retry_failed, fetcher, capture_fn, can_start, stopped, clock,
+    run_dream=False, dream_max_topics=None, dream_backend=None, dream_fn=None,
 ):
     from .auto_digest import read_auto_digest_config
     from .local_ops import run_skim
@@ -1321,6 +1322,38 @@ def _sync_stages(
         digest_backend=digest_backend, max_digests=max_digests, digest_fn=digest_fn,
         retry_failed=retry_failed, clock=clock,
     )
+    dream_summary = None
+    if run_dream and "low_disk" not in stopped and can_start():
+        from .auto_dream import run_auto_dream
+
+        try:
+            dream_summary = (
+                dream_fn(vault)
+                if dream_fn is not None
+                else run_auto_dream(
+                    vault,
+                    max_topics=dream_max_topics,
+                    backend=dream_backend,
+                    dry_run=dry_run,
+                    build_briefing_after=False,
+                    now=clock(),
+                )
+            )
+        except (WikiError, OSError, ValueError) as exc:
+            dream_summary = {
+                "executed": [],
+                "failed": [{"error_code": exc.error_code if isinstance(exc, WikiError) else "DREAM_FAILED", "message": str(exc)}],
+            }
+        if (
+            build_briefing
+            and isinstance(dream_summary, dict)
+            and any(r.get("auto_published") for r in (dream_summary.get("executed") or []))
+        ):
+            from .briefing import build_feed_briefings
+
+            dirty[local_day.isoformat()] = True
+            briefings = build_feed_briefings(vault, local_day, clock(), dirty)
+            checkpoint()
     with sync_log_file(vault).open("a", encoding="utf-8") as log:
         log.write(json.dumps(state["last_run"], ensure_ascii=False) + "\n")
     budgets.update(selected_items=len(admitted), used_asr_minutes=asr_minutes, used_local_llm_tasks=local_used)
@@ -1332,6 +1365,7 @@ def _sync_stages(
         "stopped_window_end": "window_end" in stopped, "skipped_outside_window": False,
         "skipped_on_battery": "battery" in stopped, "skipped_low_disk": "low_disk" in stopped,
         "sync_state_path": str(state_path), **digest_summary,
+        **({"dream": dream_summary} if dream_summary is not None else {}),
     }
 
 
@@ -1478,6 +1512,10 @@ def sync_subscriptions(
     max_digests: int | None = None,
     digest_backend: str | None = None,
     digest_fn=None,
+    run_dream: bool = False,
+    dream_max_topics: int | None = None,
+    dream_backend: str | None = None,
+    dream_fn=None,
     power_check_fn=None,
     clock_fn=None,
 ) -> dict[str, Any]:
@@ -1730,6 +1768,8 @@ def sync_subscriptions(
                 with_digest=with_digest, max_digests=max_digests, digest_backend=digest_backend,
                 digest_fn=digest_fn, retry_failed=retry_failed, fetcher=fetcher, capture_fn=capture_fn,
                 can_start=can_start, stopped=stopped, clock=window_clock,
+                run_dream=run_dream, dream_max_topics=dream_max_topics,
+                dream_backend=dream_backend, dream_fn=dream_fn,
             )
         digest_config = {}
         if with_digest:

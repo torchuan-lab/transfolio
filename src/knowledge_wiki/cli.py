@@ -35,6 +35,7 @@ from .digest import (
 )
 from .dream import prepare_dream
 from .errors import ErrorCode, WikiError, error_response, ok_response
+from .evidence import PAGE_TYPES
 from .feed_scheduler import (
     feed_schedule_status,
     install_feed_schedule,
@@ -63,6 +64,7 @@ from .installer import (
 from .lint import lint_vault
 from .mcp_server import serve_stdio
 from .model_client import (
+    SUPPORTED_PROVIDERS,
     configure_model_slot,
     detect_local_models,
     get_model_status,
@@ -485,9 +487,17 @@ def build_parser() -> argparse.ArgumentParser:
     p_sync.add_argument("--prevent-sleep", action="store_true")
     p_sync.add_argument("--with-digest", action="store_true")
     p_sync.add_argument("--build-briefing", action="store_true", help="Build deterministic daily and due weekly briefings after sync.")
+    p_sync.add_argument("--dream", action="store_true", help="Run automatic Dreaming triggers and synthesis after sync.")
+    p_sync.add_argument("--dream-max-topics", type=int, default=None, help="Maximum topics to Dream per sync run.")
+    p_sync.add_argument(
+        "--dream-backend",
+        choices=["auto", "pi", "api", "local"],
+        default=None,
+        help="Runtime backend for automatic Dreaming (auto | pi | api | local).",
+    )
     p_sync.add_argument("--max-digests", type=int, default=None)
     p_sync.add_argument(
-        "--digest-backend", choices=["auto", "local", "codex", "claude", "command"], default=None
+        "--digest-backend", choices=["auto", "local", "pi", "codex", "claude", "command"], default=None
     )
     p_dcfg = feed_sub.add_parser(
         "digest-config", help="Inspect or configure guarded automatic digests."
@@ -499,7 +509,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_dcfg.add_argument("--max-per-run", type=int)
     p_dcfg.add_argument("--max-per-day", type=int)
     p_dcfg.add_argument("--max-source-chars", type=int)
-    p_dcfg.add_argument("--backend", choices=["auto", "local", "codex", "claude", "command"])
+    p_dcfg.add_argument("--backend", choices=["auto", "local", "pi", "codex", "claude", "command"])
     p_dcfg.add_argument("--command-template")
 
     p_sched = feed_sub.add_parser(
@@ -520,7 +530,7 @@ def build_parser() -> argparse.ArgumentParser:
         p_inst.add_argument("--" + flag, action="store_true")
     p_inst.add_argument("--max-digests", type=int, default=None)
     p_inst.add_argument(
-        "--digest-backend", choices=["auto", "local", "codex", "claude", "command"], default=None
+        "--digest-backend", choices=["auto", "local", "pi", "codex", "claude", "command"], default=None
     )
     p_stat = sched_sub.add_parser("status")
     _add_human_option(p_stat)
@@ -545,7 +555,7 @@ def build_parser() -> argparse.ArgumentParser:
         p_fprint.add_argument("--" + flag, action="store_true")
     p_fprint.add_argument("--max-digests", type=int, default=None)
     p_fprint.add_argument(
-        "--digest-backend", choices=["auto", "local", "codex", "claude", "command"], default=None
+        "--digest-backend", choices=["auto", "local", "pi", "codex", "claude", "command"], default=None
     )
 
     prepare = sub.add_parser(
@@ -918,6 +928,7 @@ def build_parser() -> argparse.ArgumentParser:
     for flag in ("endpoint", "chat-model", "vision-model", "asr-model", "api-key-env"): p_ms.add_argument("--"+flag)
     p_mc = model_sub.add_parser("configure", help="Configure one model slot.")
     _add_human_option(p_mc); p_mc.add_argument("--vault", default=argparse.SUPPRESS); p_mc.add_argument("--slot", choices=["chat", "vision", "asr", "llm_local", "vlm_local", "llm_strong"], required=True)
+    p_mc.add_argument("--provider", choices=list(SUPPORTED_PROVIDERS), default=None, help="Wire protocol provider (openai_compatible | anthropic | gemini).")
     for flag in ("endpoint", "model", "api-key-env"): p_mc.add_argument("--"+flag)
     p_mc.add_argument("--max-context-tokens", type=int); thinking=p_mc.add_mutually_exclusive_group(); thinking.add_argument("--disable-thinking", dest="disable_thinking", action="store_true"); thinking.add_argument("--allow-thinking", dest="disable_thinking", action="store_false"); p_mc.set_defaults(disable_thinking=None)
     p_mst = model_sub.add_parser("status", help="Read model configuration and local reachability.")
@@ -929,11 +940,94 @@ def build_parser() -> argparse.ArgumentParser:
         op.add_argument("--vault", default=argparse.SUPPRESS)
         op.add_argument("source_id"); op.add_argument("--version")
         op.add_argument("--local", action="store_true")
-        op.add_argument("--backend", choices=["auto", "local", "codex", "claude", "command"], default="auto")
+        op.add_argument("--backend", choices=["auto", "local", "pi", "codex", "claude", "command"], default="auto")
         op.add_argument("--force", action="store_true")
         if name == "skim": op.add_argument("--refresh", action="store_true"); op.add_argument("--stale-model", action="store_true")
         if name == "translate": op.add_argument("--mode", choices=["full", "bilingual"], default="full")
         if name == "digest": op.add_argument("--depth", choices=["deep", "skim"], default="deep"); op.add_argument("--command-template")
+
+    p_dream = sub.add_parser(
+        "dream",
+        help="Scan or autonomously execute rule- and AI-triggered Dreaming consolidation.",
+    )
+    dream_sub = p_dream.add_subparsers(dest="dream_action", required=True)
+
+    p_dscan = dream_sub.add_parser(
+        "scan",
+        help="Scan Vault for Dreaming triggers (Stage 1 rules + optional Stage 2 AI router, read-only).",
+    )
+    _add_human_option(p_dscan)
+    p_dscan.add_argument("--vault", default=argparse.SUPPRESS)
+    p_dscan.add_argument("--days", type=int, default=None, help="Lookback window in days (0 = all ready sources).")
+    dscan_ai = p_dscan.add_mutually_exclusive_group()
+    dscan_ai.add_argument("--ai-router", dest="use_ai_router", action="store_true")
+    dscan_ai.add_argument("--no-ai-router", dest="use_ai_router", action="store_false")
+    p_dscan.set_defaults(use_ai_router=None)
+    p_dscan.add_argument("--no-new-topics", action="store_true", help="Skip emerging new-topic cluster detection.")
+    p_dscan.add_argument("--backend", choices=["auto", "pi", "api", "local"], default=None)
+    p_dscan.add_argument("--pi-model", default=None, help="Optional pi model pattern (e.g. anthropic/claude-sonnet-4-5).")
+    p_dscan.add_argument("--force", action="store_true", help="Ignore topic cooldown window.")
+
+    p_drun = dream_sub.add_parser(
+        "run",
+        help="Autonomously run triggered Dreaming and emerging-topic synthesis via TransFolio's Runtime.",
+    )
+    _add_human_option(p_drun)
+    p_drun.add_argument("--vault", default=argparse.SUPPRESS)
+    p_drun.add_argument("--max-topics", type=int, default=None, help="Maximum topics to process in this run.")
+    p_drun.add_argument("--days", type=int, default=None, help="Lookback window in days (0 = all ready sources).")
+    drun_ai = p_drun.add_mutually_exclusive_group()
+    drun_ai.add_argument("--ai-router", dest="use_ai_router", action="store_true")
+    drun_ai.add_argument("--no-ai-router", dest="use_ai_router", action="store_false")
+    p_drun.set_defaults(use_ai_router=None)
+    p_drun.add_argument("--no-new-topics", action="store_true", help="Only update existing topics; skip new topic creation.")
+    p_drun.add_argument("--backend", choices=["auto", "pi", "api", "local"], default=None)
+    p_drun.add_argument("--pi-model", default=None, help="Optional pi model pattern.")
+    p_drun.add_argument("--dry-run", action="store_true", help="Preview planned Dreaming queue without modifying the Vault.")
+    p_drun.add_argument("--force", action="store_true", help="Ignore daily cap and topic cooldown.")
+    p_drun.add_argument("--no-publish", action="store_true", help="Seal pending proposals instead of auto-publishing.")
+    p_drun.add_argument("--build-briefing", action="store_true", help="Refresh today's daily briefing if any topic updated.")
+
+    p_dconf = dream_sub.add_parser(
+        "config",
+        help="Inspect or configure automatic Dreaming and runtime backend defaults.",
+    )
+    _add_human_option(p_dconf)
+    p_dconf.add_argument("--vault", default=argparse.SUPPRESS)
+    dconf_en = p_dconf.add_mutually_exclusive_group()
+    dconf_en.add_argument("--enable", action="store_true")
+    dconf_en.add_argument("--disable", action="store_true")
+    p_dconf.add_argument("--max-per-run", type=int, default=None)
+    p_dconf.add_argument("--max-per-day", type=int, default=None)
+    p_dconf.add_argument("--days", type=int, default=None)
+    dconf_ai = p_dconf.add_mutually_exclusive_group()
+    dconf_ai.add_argument("--ai-router", dest="use_ai_router", action="store_true")
+    dconf_ai.add_argument("--no-ai-router", dest="use_ai_router", action="store_false")
+    p_dconf.set_defaults(use_ai_router=None)
+    dconf_new = p_dconf.add_mutually_exclusive_group()
+    dconf_new.add_argument("--include-new-topics", dest="include_new_topics", action="store_true")
+    dconf_new.add_argument("--no-new-topics", dest="include_new_topics", action="store_false")
+    p_dconf.set_defaults(include_new_topics=None)
+    p_dconf.add_argument("--min-cluster", type=int, default=None)
+    p_dconf.add_argument("--cooldown-hours", type=int, default=None)
+    p_dconf.add_argument("--backend", choices=["auto", "pi", "api", "local"], default=None)
+    p_dconf.add_argument("--pi-model", default=None)
+
+    p_synth = sub.add_parser(
+        "synthesize",
+        help="Compile, deterministically verify, and publish a wiki topic via TransFolio's internal Runtime.",
+    )
+    _add_human_option(p_synth)
+    p_synth.add_argument("--vault", default=argparse.SUPPRESS)
+    p_synth.add_argument("topic", help="Lowercase kebab-case topic ID.")
+    p_synth.add_argument("--source", action="append", required=True, help="Ready source ID to include (repeatable).")
+    p_synth.add_argument("--title", required=True, help="Human-readable topic title.")
+    p_synth.add_argument("--type", dest="page_type", choices=list(PAGE_TYPES), default="synthesis")
+    p_synth.add_argument("--focus", default="", help="Optional synthesis angle or questions to prioritize.")
+    p_synth.add_argument("--backend", choices=["auto", "pi", "api", "local"], default=None)
+    p_synth.add_argument("--pi-model", default=None, help="Optional pi model pattern.")
+    p_synth.add_argument("--no-publish", action="store_true", help="Seal pending review proposal instead of auto-publishing.")
+    p_synth.add_argument("--promote-topic-local-only", action="store_true")
 
     polish = sub.add_parser("polish", help="Generate a validated standalone transcript polish.")
     _add_human_option(polish); polish.add_argument("--vault", default=argparse.SUPPRESS)
@@ -1047,7 +1141,7 @@ def main(argv: list[str] | None = None) -> int:
             vault=load_vault(vault_path) if (action!="detect" or args.apply or has_vault) else None
             if action=="detect": data=detect_local_models(vault=vault,apply=args.apply,prefer=args.prefer)
             elif action=="setup": data=setup_model_preset(vault,preset=args.preset,prefer=args.prefer,endpoint=args.endpoint,chat_model=args.chat_model,vision_model=args.vision_model,asr_model=args.asr_model,api_key_env=args.api_key_env)
-            elif action=="configure": data=configure_model_slot(vault,slot=args.slot,endpoint=args.endpoint,model=args.model,api_key_env=args.api_key_env,max_context_tokens=args.max_context_tokens,disable_thinking=args.disable_thinking)
+            elif action=="configure": data=configure_model_slot(vault,slot=args.slot,endpoint=args.endpoint,model=args.model,provider=args.provider,api_key_env=args.api_key_env,max_context_tokens=args.max_context_tokens,disable_thinking=args.disable_thinking)
             else: data=get_model_status(vault)
             _emit_result("model-"+action,data,human=human,vault_path=vault.root if vault else None); return 0
 
@@ -1099,6 +1193,106 @@ def main(argv: list[str] | None = None) -> int:
             vault = load_vault(_resolve_vault_arg(getattr(args, "vault", None)))
             data = run_polish(vault, args.source_id, version=args.version, mode=args.mode, force=args.force, progress_fn=_stderr_progress)
             _emit_result(cmd, data, human=human, vault_path=vault.root); return 0
+
+        if cmd == "dream":
+            from .auto_dream import (
+                configure_dream,
+                read_dream_config,
+                run_auto_dream,
+                scan_dream_candidates,
+            )
+            from .runtime import detect_pi_runtime
+
+            vault = load_vault(_resolve_vault_arg(getattr(args, "vault", None)))
+            action = args.dream_action
+            if action == "scan":
+                data = scan_dream_candidates(
+                    vault,
+                    days=args.days,
+                    use_ai_router=args.use_ai_router,
+                    include_new_topics=False if args.no_new_topics else None,
+                    backend=args.backend,
+                    pi_model=args.pi_model,
+                    force=args.force,
+                )
+            elif action == "run":
+                data = run_auto_dream(
+                    vault,
+                    max_topics=args.max_topics,
+                    days=args.days,
+                    use_ai_router=args.use_ai_router,
+                    include_new_topics=False if args.no_new_topics else None,
+                    backend=args.backend,
+                    pi_model=args.pi_model,
+                    dry_run=args.dry_run,
+                    force=args.force,
+                    auto_publish=not args.no_publish,
+                    build_briefing_after=args.build_briefing,
+                    progress_fn=_stderr_progress,
+                )
+            else:
+                mutating = any(
+                    x is not None
+                    for x in (
+                        True if args.enable else (False if args.disable else None),
+                        args.max_per_run,
+                        args.max_per_day,
+                        args.days,
+                        args.use_ai_router,
+                        args.include_new_topics,
+                        args.min_cluster,
+                        args.cooldown_hours,
+                        args.backend,
+                        args.pi_model,
+                    )
+                )
+                if mutating:
+                    data = configure_dream(
+                        vault,
+                        enabled=True if args.enable else (False if args.disable else None),
+                        max_topics_per_run=args.max_per_run,
+                        max_topics_per_day=args.max_per_day,
+                        lookback_days=args.days,
+                        use_ai_router=args.use_ai_router,
+                        include_new_topics=args.include_new_topics,
+                        min_cluster_size=args.min_cluster,
+                        cooldown_hours=args.cooldown_hours,
+                        backend=args.backend,
+                        pi_model=args.pi_model,
+                    )
+                else:
+                    from .vault import read_vault_config
+
+                    rt = read_vault_config(vault).get("runtime")
+                    rt = rt if isinstance(rt, dict) else {}
+                    data = {
+                        **read_dream_config(vault),
+                        "runtime_backend": rt.get("backend", "auto"),
+                        "pi_model": rt.get("pi_model"),
+                        "pi_runtime": detect_pi_runtime(),
+                    }
+            _emit_result(f"dream-{action}", data, human=human, vault_path=vault.root)
+            return 0
+
+        if cmd == "synthesize":
+            from .runtime import run_topic_synthesis
+
+            vault = load_vault(_resolve_vault_arg(getattr(args, "vault", None)))
+            data = run_topic_synthesis(
+                vault,
+                args.topic,
+                args.source,
+                title=args.title,
+                page_type=args.page_type,
+                focus=args.focus,
+                backend=args.backend,
+                pi_model=args.pi_model,
+                auto_publish=not args.no_publish,
+                promote_topic_local_only=args.promote_topic_local_only,
+                progress_fn=_stderr_progress,
+            )
+            _emit_result(cmd, data, human=human, vault_path=vault.root)
+            return 0
 
         if cmd == "discover":
             from .papers import discover_papers
@@ -1543,6 +1737,9 @@ def main(argv: list[str] | None = None) -> int:
                     with_digest=args.with_digest,
                     max_digests=args.max_digests,
                     digest_backend=args.digest_backend,
+                    run_dream=args.dream,
+                    dream_max_topics=args.dream_max_topics,
+                    dream_backend=args.dream_backend,
                 )
             elif action == "digest-config":
                 mutating = (

@@ -435,12 +435,14 @@ Existing Vaults without a saved preference use the system language. Run `folio -
 | `episodes` | `<url> [--limit <n>] [--include-shorts]` — list recent channel, playlist, podcast, or company IR feed items (YouTube Shorts & `<= 3 min` clips filtered out by default) with capture status and earnings context |
 | `triage` | `<source-id>... [--record <json\|->] [--model-id <id>] [--version <ver>] [--force] [--human]` — persist Host-Agent triage scores (no local LLM) or run local-model scoring |
 | `briefing` | `[show\|build] [--period daily\|weekly] [--date YYYY-MM-DD] [--week YYYY-Www] [--auto-build] [--show-skipped] [--include-captured] [--force\|--rerender-only] [--human]` |
-| `feed` | `add` / `policy` / `sync` / `digest-config` / `schedule {install,status,uninstall,print-config <systemd\|cron>}` / `list` / `check` / `remove` |
+| `feed` | `add` / `policy` / `sync [--dream] [--build-briefing]` / `digest-config` / `schedule {install,status,uninstall,print-config <systemd\|cron>}` / `list` / `check` / `remove` |
 | `asr` | `setup` / `configure` / `start` / `restart` / `status` / `watch` / `logs` / `stop` / `disable` |
 | `validate-digest` | `<source-id> <digest.md> [--version <version>] [--depth skim\|deep]` |
 | `validate-translation` | `<source-id> <translation.md> [--version <version>] [--mode full\|bilingual]` |
 | `skim` / `translate` / `digest` / `polish` | Optional local-first processing operators (`--mode`, `--depth`, `--force`, `--human`) |
-| `model` | `detect` / `setup` / `configure` / `status` — optional local model runtime configuration |
+| `model` | `detect` / `setup` / `configure [--provider openai_compatible\|anthropic\|gemini]` / `status` — local oMLX/Ollama + cloud LLM slot configuration |
+| `dream` | `scan` / `run` / `config` — two-stage automatic Dreaming (0-token rules + optional AI semantic router) powered by TransFolio's Cognitive Runtime (`pi`, cloud APIs, or local oMLX) |
+| `synthesize` | `<topic> --source <id>... --title <title> [--backend auto\|pi\|api\|local]` — compile, verify, and publish a topic page directly via TransFolio's internal Runtime |
 | `prepare` | `<topic> [--title <title>] [--source <id>]... [--dream [--remove-source <id>]...]` |
 | `seal` / `amend` | Seal a candidate (`<run-id> <candidate.md> --summary <summary.md> [--publish]`) or revise a pending proposal; `--publish` auto-publishes after deterministic quote verification in `autonomous` mode |
 | `review` / `proposals` | Inspect sealed `review_card` (`--human`) / list proposals (`--status pending\|published\|rejected\|superseded\|all`) |

@@ -30,8 +30,46 @@ SLOT_ALIASES = {
     "vlm_local": "vlm_local",
     "llm_strong": "llm_strong",
 }
+SUPPORTED_PROVIDERS = ("openai_compatible", "anthropic", "gemini")
+DEFAULT_PROVIDER_ENDPOINTS = {
+    "anthropic": "https://api.anthropic.com/v1",
+    "gemini": "https://generativelanguage.googleapis.com/v1beta",
+}
+ANTHROPIC_API_VERSION = "2023-06-01"
 ENV_VAR_RE = re.compile(r"^[A-Z_][A-Z0-9_]*$")
 SIZE_RE = re.compile(r"^\s*([\d.]+)\s*(TB|T|GB|G|MB|M|KB|K|B)?\s*$", re.IGNORECASE)
+
+
+def infer_provider(endpoint: str | None, provider: str | None = None) -> str:
+    """Resolve and validate the wire protocol provider for a model slot."""
+    if provider is not None:
+        normalized = str(provider).strip().lower()
+        if normalized not in SUPPORTED_PROVIDERS:
+            raise WikiError(
+                ErrorCode.INVALID_INPUT,
+                f"Unsupported provider {provider!r}; choose one of: {', '.join(SUPPORTED_PROVIDERS)}.",
+            )
+        return normalized
+    host = (urllib.parse.urlsplit(str(endpoint or "")).hostname or "").lower()
+    if host == "api.anthropic.com" or host.endswith(".anthropic.com"):
+        return "anthropic"
+    if host == "generativelanguage.googleapis.com":
+        return "gemini"
+    return "openai_compatible"
+
+
+def _normalize_provider_endpoint(endpoint: str, provider: str) -> str:
+    clean = endpoint.strip().rstrip("/")
+    if provider == "anthropic":
+        for suffix in ("/v1/messages", "/messages"):
+            if clean.endswith(suffix):
+                clean = clean[: -len(suffix)].rstrip("/")
+        return clean if clean.endswith("/v1") else clean + "/v1"
+    if provider == "gemini":
+        if "/models/" in clean:
+            clean = clean.split("/models/", 1)[0].rstrip("/")
+        return clean if re.search(r"/v1(?:beta)?$", clean) else clean + "/v1beta"
+    return _api_v1_url(clean)
 
 
 class _LoopbackRedirect(urllib.request.HTTPRedirectHandler):
@@ -171,7 +209,7 @@ def _validate_api_key_env(value: str | None) -> str | None:
 
 
 class ModelClient:
-    """Zero-dependency OpenAI-compatible chat client with thinking guard and bounded JSON repair."""
+    """Zero-dependency multi-provider chat client (OpenAI-compatible, Anthropic, Gemini) with bounded JSON repair."""
 
     def __init__(
         self,
@@ -183,8 +221,10 @@ class ModelClient:
         disable_thinking: bool = True,
         cache_store: str = "off",
         timeout_seconds: float = 120.0,
+        provider: str | None = None,
     ) -> None:
-        self.endpoint = _api_v1_url(endpoint)
+        self.provider = infer_provider(endpoint, provider)
+        self.endpoint = _normalize_provider_endpoint(endpoint, self.provider)
         self.model = model
         self.slot = slot
         self.api_key_env = _validate_api_key_env(api_key_env)
@@ -200,9 +240,10 @@ class ModelClient:
             message,
             repair_hints={
                 "slot": self.slot,
+                "provider": self.provider,
                 "endpoint": self.endpoint,
                 "expected_model": self.model,
-                "engine_hint": self.engine_hint or "openai_compatible",
+                "engine_hint": self.engine_hint or self.provider,
                 "setup_command": "folio model detect --human",
             },
         )
@@ -213,6 +254,7 @@ class ModelClient:
             message,
             repair_hints={
                 "slot": self.slot,
+                "provider": self.provider,
                 "model": self.model,
                 "stage": stage,
                 "attempts": attempts,
@@ -220,8 +262,7 @@ class ModelClient:
             },
         )
 
-    def _post_chat(self, payload: dict[str, Any], headers: dict[str, str]) -> dict[str, Any]:
-        url = self.endpoint + "/chat/completions"
+    def _post_json(self, url: str, payload: dict[str, Any], headers: dict[str, str]) -> dict[str, Any]:
         req = urllib.request.Request(
             url,
             data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
@@ -230,6 +271,151 @@ class ModelClient:
         )
         with _opener(url).open(req, timeout=self.timeout_seconds) as resp:
             return json.loads(resp.read().decode("utf-8", errors="replace"))
+
+    def _post_chat(self, payload: dict[str, Any], headers: dict[str, str]) -> dict[str, Any]:
+        if self.provider == "anthropic":
+            return self._post_json(self.endpoint + "/messages", payload, headers)
+        if self.provider == "gemini":
+            encoded_model = urllib.parse.quote(self.model, safe="")
+            return self._post_json(f"{self.endpoint}/models/{encoded_model}:generateContent", payload, headers)
+        return self._post_json(self.endpoint + "/chat/completions", payload, headers)
+
+    @staticmethod
+    def _flatten_content(content: Any) -> str:
+        if isinstance(content, str):
+            return content
+        if isinstance(content, list):
+            parts = []
+            for item in content:
+                if isinstance(item, dict) and isinstance(item.get("text"), str):
+                    parts.append(item["text"])
+                elif isinstance(item, str):
+                    parts.append(item)
+            return "\n".join(parts)
+        return str(content or "")
+
+    def _build_provider_request(
+        self,
+        msgs: list[dict[str, Any]],
+        *,
+        api_key: str | None,
+        temperature: float,
+        max_tokens: int,
+        json_schema: dict[str, Any] | None,
+        use_schema: bool,
+        effective_disable_thinking: bool,
+        effective_cache_store: str,
+    ) -> tuple[dict[str, Any], dict[str, str]]:
+        headers = {"Content-Type": "application/json"}
+        if self.provider == "anthropic":
+            if api_key:
+                headers["x-api-key"] = api_key
+            headers["anthropic-version"] = ANTHROPIC_API_VERSION
+            system_parts: list[str] = []
+            anthropic_msgs: list[dict[str, Any]] = []
+            for msg in msgs:
+                role = str(msg.get("role") or "user")
+                text = self._flatten_content(msg.get("content"))
+                if role == "system":
+                    if text.strip():
+                        system_parts.append(text.strip())
+                else:
+                    mapped_role = "assistant" if role == "assistant" else "user"
+                    anthropic_msgs.append({"role": mapped_role, "content": text})
+            if not anthropic_msgs:
+                anthropic_msgs = [{"role": "user", "content": ""}]
+            payload: dict[str, Any] = {
+                "model": self.model,
+                "messages": anthropic_msgs,
+                "max_tokens": max_tokens,
+                "temperature": temperature,
+            }
+            if system_parts:
+                payload["system"] = "\n\n".join(system_parts)
+            return payload, headers
+
+        if self.provider == "gemini":
+            if api_key:
+                headers["x-goog-api-key"] = api_key
+            system_parts = []
+            contents: list[dict[str, Any]] = []
+            for msg in msgs:
+                role = str(msg.get("role") or "user")
+                text = self._flatten_content(msg.get("content"))
+                if role == "system":
+                    if text.strip():
+                        system_parts.append(text.strip())
+                else:
+                    gemini_role = "model" if role == "assistant" else "user"
+                    contents.append({"role": gemini_role, "parts": [{"text": text}]})
+            if not contents:
+                contents = [{"role": "user", "parts": [{"text": ""}]}]
+            gen_cfg: dict[str, Any] = {
+                "temperature": temperature,
+                "maxOutputTokens": max_tokens,
+            }
+            if json_schema is not None and use_schema:
+                gen_cfg["responseMimeType"] = "application/json"
+            payload = {
+                "contents": contents,
+                "generationConfig": gen_cfg,
+            }
+            if system_parts:
+                payload["systemInstruction"] = {"parts": [{"text": "\n\n".join(system_parts)}]}
+            return payload, headers
+
+        # Default: OpenAI-compatible (local oMLX/Ollama or cloud OpenAI/DeepSeek/OpenRouter).
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
+        loopback = is_loopback_url(self.endpoint)
+        if loopback and effective_cache_store == "off":
+            headers["X-oMLX-Cache-Store"] = "off"
+        payload = {
+            "model": self.model,
+            "messages": msgs,
+            "temperature": temperature,
+            "max_tokens": max_tokens,
+        }
+        if loopback and effective_disable_thinking:
+            payload["chat_template_kwargs"] = {"enable_thinking": False}
+        if use_schema and json_schema is not None:
+            schema_body = (
+                json_schema
+                if "name" in json_schema and "schema" in json_schema
+                else {"name": json_schema.get("title", "structured_response"), "strict": True, "schema": json_schema}
+            )
+            payload["response_format"] = {"type": "json_schema", "json_schema": schema_body}
+        return payload, headers
+
+    def _extract_response_text(self, raw: Any) -> str:
+        if not isinstance(raw, dict):
+            return ""
+        if self.provider == "anthropic":
+            blocks = raw.get("content")
+            if isinstance(blocks, list):
+                return "".join(
+                    block.get("text", "")
+                    for block in blocks
+                    if isinstance(block, dict) and block.get("type") == "text" and isinstance(block.get("text"), str)
+                )
+            return ""
+        if self.provider == "gemini":
+            candidates = raw.get("candidates")
+            if isinstance(candidates, list) and candidates and isinstance(candidates[0], dict):
+                content = candidates[0].get("content")
+                parts = content.get("parts") if isinstance(content, dict) else None
+                if isinstance(parts, list):
+                    return "".join(
+                        part.get("text", "")
+                        for part in parts
+                        if isinstance(part, dict) and isinstance(part.get("text"), str)
+                    )
+            return ""
+        choices = raw.get("choices")
+        first_choice = choices[0] if isinstance(choices, list) and choices and isinstance(choices[0], dict) else {}
+        message = first_choice.get("message") if isinstance(first_choice.get("message"), dict) else {}
+        raw_content = message.get("content")
+        return raw_content if isinstance(raw_content, str) else ""
 
     def chat(
         self,
@@ -246,16 +432,22 @@ class ModelClient:
         privacy_scope: str = "public",
     ) -> Any:
         assert_endpoint_allowed(self.endpoint, privacy_scope=privacy_scope, target=self.slot, stage="model_chat")
-        headers = {"Content-Type": "application/json"}
         api_key = os.environ.get(self.api_key_env) if self.api_key_env else None
-        if api_key:
-            headers["Authorization"] = f"Bearer {api_key}"
+        if self.api_key_env and not api_key and not is_loopback_url(self.endpoint):
+            raise WikiError(
+                ErrorCode.MODEL_UNAVAILABLE,
+                f"Environment variable '{self.api_key_env}' is not set for slot '{self.slot}'.",
+                repair_hints={
+                    "slot": self.slot,
+                    "provider": self.provider,
+                    "api_key_env": self.api_key_env,
+                    "action": f"export {self.api_key_env}=<your-api-key>",
+                },
+            )
         effective_cache_store = self.cache_store if cache_store is None else cache_store
-        if effective_cache_store == "off":
-            headers["X-oMLX-Cache-Store"] = "off"
 
         base_messages = list(messages)
-        if json_schema and self._schema_disabled:
+        if json_schema and (self._schema_disabled or self.provider in {"anthropic", "gemini"}):
             base_messages = _append_schema_hint(base_messages, json_schema)
         msgs = list(base_messages)
         effective_disable_thinking = self.disable_thinking if disable_thinking is None else disable_thinking
@@ -265,38 +457,43 @@ class ModelClient:
         for attempt in range(max_repairs + 1):
             attempts = attempt + 1
             use_schema = bool(json_schema and not self._schema_disabled)
-            payload: dict[str, Any] = {
-                "model": self.model,
-                "messages": msgs,
-                "temperature": temperature if attempt == 0 else (0.1 if attempt == 1 else 0.0),
-                "max_tokens": max_tokens,
-            }
-            if effective_disable_thinking:
-                payload["chat_template_kwargs"] = {"enable_thinking": False}
-            if use_schema and json_schema is not None:
-                schema_body = (
-                    json_schema
-                    if "name" in json_schema and "schema" in json_schema
-                    else {"name": json_schema.get("title", "structured_response"), "strict": True, "schema": json_schema}
-                )
-                payload["response_format"] = {"type": "json_schema", "json_schema": schema_body}
+            temp = temperature if attempt == 0 else (0.1 if attempt == 1 else 0.0)
+            payload, headers = self._build_provider_request(
+                msgs,
+                api_key=api_key,
+                temperature=temp,
+                max_tokens=max_tokens,
+                json_schema=json_schema,
+                use_schema=use_schema,
+                effective_disable_thinking=effective_disable_thinking,
+                effective_cache_store=effective_cache_store,
+            )
 
             try:
                 raw = self._post_chat(payload, headers)
             except urllib.error.HTTPError as exc:
                 code = exc.code
                 exc.close()
-                if use_schema and json_schema is not None and code in (400, 422):
+                if use_schema and json_schema is not None and code in (400, 422) and self.provider != "anthropic":
                     self._schema_disabled = True
-                    msgs = _append_schema_hint(msgs, json_schema)
-                    payload.pop("response_format", None)
-                    payload["messages"] = msgs
+                    if self.provider == "openai_compatible":
+                        msgs = _append_schema_hint(msgs, json_schema)
+                    payload, headers = self._build_provider_request(
+                        msgs,
+                        api_key=api_key,
+                        temperature=temp,
+                        max_tokens=max_tokens,
+                        json_schema=json_schema,
+                        use_schema=False,
+                        effective_disable_thinking=effective_disable_thinking,
+                        effective_cache_store=effective_cache_store,
+                    )
                     try:
                         raw = self._post_chat(payload, headers)
                     except urllib.error.HTTPError as retry_exc:
                         retry_code = retry_exc.code
                         retry_exc.close()
-                        if retry_code in (401, 404):
+                        if retry_code in (401, 403, 404):
                             raise self._unavailable_error("Configured model endpoint is unavailable.", retry_exc) from retry_exc
                         raise self._failed_error(
                             f"Model endpoint returned HTTP {retry_code}.",
@@ -306,15 +503,8 @@ class ModelClient:
                         ) from retry_exc
                     except (OSError, urllib.error.URLError, TimeoutError) as retry_exc:
                         raise self._unavailable_error("Could not reach configured model endpoint.", retry_exc) from retry_exc
-                elif code in (401, 404):
+                elif code in (401, 403, 404):
                     raise self._unavailable_error("Configured model endpoint is unavailable.", exc) from exc
-                elif code >= 500:
-                    raise self._failed_error(
-                        f"Model endpoint returned HTTP {code}.",
-                        stage=stage,
-                        attempts=attempts,
-                        errors=[f"HTTP {code}"],
-                    ) from exc
                 else:
                     raise self._failed_error(
                         f"Model endpoint returned HTTP {code}.",
@@ -325,11 +515,7 @@ class ModelClient:
             except (OSError, urllib.error.URLError, TimeoutError) as exc:
                 raise self._unavailable_error("Could not reach configured model endpoint.", exc) from exc
 
-            choices = raw.get("choices") if isinstance(raw, dict) else None
-            first_choice = choices[0] if isinstance(choices, list) and choices and isinstance(choices[0], dict) else {}
-            message = first_choice.get("message") if isinstance(first_choice.get("message"), dict) else {}
-            raw_content = message.get("content")
-            text = raw_content if isinstance(raw_content, str) else ""
+            text = self._extract_response_text(raw)
             cleaned = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL).strip()
             cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", cleaned, flags=re.IGNORECASE).strip()
 
@@ -787,6 +973,7 @@ def configure_model_slot(
     slot: str,
     endpoint: str | None = None,
     model: str | None = None,
+    provider: str | None = None,
     api_key_env: str | None = None,
     max_context_tokens: int | None = None,
     disable_thinking: bool | None = None,
@@ -803,9 +990,17 @@ def configure_model_slot(
         config = read_vault_config(vault)
         models = config.setdefault("models", {})
         entry = dict(models.get(canonical) or {})
-        entry.setdefault("provider", "openai_compatible")
-        if endpoint is not None:
-            entry["endpoint"] = _asr_endpoint_url(endpoint) if canonical == "asr" else _api_v1_url(endpoint)
+        resolved_provider = infer_provider(endpoint or entry.get("endpoint"), provider or (None if endpoint else entry.get("provider")))
+        if canonical == "asr" and resolved_provider != "openai_compatible":
+            raise WikiError(ErrorCode.INVALID_INPUT, "ASR slot requires an openai_compatible endpoint.")
+        entry["provider"] = resolved_provider
+        effective_endpoint = endpoint or (DEFAULT_PROVIDER_ENDPOINTS.get(resolved_provider) if not entry.get("endpoint") else None)
+        if effective_endpoint is not None:
+            entry["endpoint"] = (
+                _asr_endpoint_url(effective_endpoint)
+                if canonical == "asr"
+                else _normalize_provider_endpoint(effective_endpoint, resolved_provider)
+            )
         if model is not None:
             entry["model"] = model
         if api_key_env is not None:
