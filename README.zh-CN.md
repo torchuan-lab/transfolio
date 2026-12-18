@@ -100,10 +100,10 @@ git clone https://github.com/torchuan-lab/transfolio.git && cd transfolio
 ./install.sh          # 创建隔离 .venv 并运行 folio setup
 ```
 
-下文的 Web 界面、`folio ask`，以及更新后的发布、简报和模型隐私行为可在未发布源码中使用。已发布版本见[变更记录](CHANGELOG.md)。
+下文的 Web 界面、`folio ask`，以及更新后的导入、发布、简报和模型隐私规则适用于未发布源码。正式包 0.1.4 见[变更记录](CHANGELOG.md)。
 
 - `folio ui`：启动本机 Companion Web UI（`http://127.0.0.1:7842`），可切换「晨报纸感 / 深夜书房」主题、拖入文件或链接采集、运行 Dreaming 和研究问答，点击通过核验的引文查看原文。
-- `folio ask "<问题>" --mode qa|x_thread|wechat|xiaohongshu|memo --human` 以只读方式回答问题和起草内容。缺少相关证据时不调用模型。通过核验的引文须有正文引用的唯一编号，并在本次送达的固定版本的单个连续片段内逐字匹配。Web 和终端分别列出「逐字匹配」与「未核验」，并为通过项提供对应的原文版本与行号。
+- `folio ask "<问题>" --mode qa|x_thread|wechat|xiaohongshu|memo --human` 以只读方式回答问题和起草内容，默认只使用已发布专题和绑定的证据。传入 `--include-sources`，或在 Web 界面勾选「本次纳入相关补充资料」，可以为本次问答加入相关资料。调用 Web API 时可传 JSON 布尔值 `include_sources: true`。扩展范围后仍遵守模型隐私规则。所选范围内缺少相关证据时不调用模型。通过核验的引文须有正文引用的唯一编号，并在本次送达的固定版本的单个连续片段内逐字匹配。Web 和终端分别列出「逐字匹配」与「未核验」，并为通过项提供对应的原文版本与行号。
 - `folio dream scan --human` / `folio dream run --human` 预览候选，或执行 Dreaming 并封存提案以供批准。
 - `folio --version`（或 `folio -V`）：查看已安装的 TransFolio 版本号。
 - `folio doctor --human`：只读离线体检（检查 Python、Obsidian、当前 Vault 的 ASR 配置、Skills 与 MCP 状态）。
@@ -174,13 +174,15 @@ claude plugin install transfolio@transfolio
 - **网页文章、本地 PDF 与受限平台专属降级**：自动跟跳安全 `<meta http-equiv="refresh">` 重定向并提取干净 Markdown 正文与 `## Page N` 分页 PDF；遇到微信公众号、X、登录墙或扫描 PDF 时给出平台专属的一步 `folio import` 降级指引（绝不保存明文登录凭证）。
 - 敏感资料可用 `folio capture <url> --local-only` 或 `folio import <file> --kind <kind> --local-only` 标记为本地专属。将其加入已发布的公开主题需运行 `folio prepare <topic> --source <id> --promote-topic-local-only`；MCP 默认隐藏本地专属内容（`privacy.mcp_expose_local_only = false`）。
 
-**本地文件上传（未发布源码）。** 网页上传默认标记为 `local_only`。如允许已配置的外部模型后续处理某份文件，请点击「导入文件」旁的「选项」并确认本次授权，或传入 JSON 布尔值 `public_safe: true`。旧请求传 `local_only: false` 时，仍按仅本地处理，除非本次也明确授权。重新导入时保留来源或版本已有的仅本地限制。链接采集使用独立的隐私设置。
+**本地文件导入（未发布源码）。** `folio import`、MCP `wiki_import` 和网页上传默认标记为 `local_only`。CLI 的 `--url` 和 MCP 的 `url` 仅记录资料出处。如允许已配置的外部模型后续处理本次导入的文件，可传入 `--public-safe`，向 MCP 或 Web API 传入 JSON 布尔值 `public_safe: true`，或点击「导入文件」旁的「选项」并确认授权。发布仍需单独授权。
+
+`--public-safe` 与 `--local-only` 不能同时使用。JSON 隐私字段只接受布尔值，两个字段同时为 `true` 时会拒绝请求。仅传 `local_only: false` 仍按仅本地处理。重新导入时保留来源或版本已有的仅本地限制。`folio capture <url>` 仍按链接采集的隐私规则处理。
 
 使用非 ASCII 文件名的新导入会获得不同的自动来源 ID。重新导入可沿用已有 ID。升级会保留已有 ID、资料归属和隐私标记。
 
 #### 检查旧版网页上传
 
-此前的网页源码预览版可能将上传默认标记为 `public`，升级会保留已有标记。先暂停可能把库内资料发给外部模型的任务。[前往英文说明并展开「Run the local upload audit」](./README.md#check-older-web-uploads)。将命令中的 `/path/to/vault` 换成自己的 Vault 目录，再在本机终端用 Python 3.11 或更新版本运行。
+此前的网页源码预览版可能将上传默认标记为 `public`。正式版 0.1.4 也可能将带 HTTP 或 HTTPS 出处链接的本地导入标为公开。在 0.1.4 中，请用 `folio import ... --local-only` 导入私密文件。升级会保留已有标记。先暂停可能把库内资料发给外部模型的任务。[前往英文说明并展开「Run the local upload audit」](./README.md#check-older-web-uploads)。将命令中的 `/path/to/vault` 换成自己的 Vault 目录，再在本机终端用 Python 3.11 或更新版本运行。
 
 只读命令只输出候选来源 ID 和版本，优先列出符合旧网页上传路径特征的记录，即使临时文件已删除。它也列出其他公开导入，跳过已标记为仅本地的来源。请将清单及资料留在本机核对来源、授权及是否曾经外传。如提示扫描不完整，请另行检查未能读取的记录。复核前只在本机查阅，或使用已确认在本机运行的模型。
 
@@ -370,7 +372,7 @@ folio recover
 
 整理稿默认使用标准 Markdown 相对链接。偏好 Obsidian 双链时，在 Vault 的 `.knowledge-wiki/config.json` 中设置 `"link_style": "obsidian_wikilink"`。校验器兼容两种链接。可在 `.knowledge-wiki/glossary.json` 中提供拼写纠正和翻译时保留的术语，例如 `{"terms": {"Black well": "Blackwell"}, "whitelist": ["Blackwell"]}`。
 
-在未发布源码中，自动精读交给外部执行器时，Vault 的全局词表留在本机。每次生成使用独立的临时工作区。校验重试沿用该来源版本的同一套受限输入。使用 0.1.4 时，如果词表含私密术语，请仅在本机精读。
+在未发布源码中，自动精读交给外部执行器时，Vault 的全局词表留在本机。每次生成使用独立的临时工作区。TransFolio 会过滤含本机文件引用的文本字段，待发送的证据若仍含此类引用，则阻止外部执行。校验重试沿用该来源版本的同一套受限输入。使用 0.1.4 时，如果词表含私密术语，请仅在本机精读。
 
 在未发布源码中，仅本地来源使用 `folio digest <source-id> --backend auto` 时走本机模型。私密资料的速览、翻译和深读仅使用本机回环端点，显式指定 `--local` 或 `--backend local` 同样如此。本机模型不可用时不会回落到云端，可用 `folio evidence <source-id>` 查看原文，或用 `folio model detect --apply` 配置本机模型。
 
@@ -388,7 +390,7 @@ folio recover
 
 实际执行 `folio dream run` 时使用已保存的语义路由设置，默认开启。可用 `folio dream config --ai-router` 或 `folio dream config --no-ai-router` 修改，也可为单次运行覆盖。传入 `--no-ai-router` 后按规则选出候选，生成内容仍可能调用模型。若要在成功写入 Wiki 后刷新今日简报，请为当次运行另加 `--build-briefing` 或勾选 Web 的简报选项。
 
-CLI 的 `folio dream run --force` 跳过每日专题上限和专题冷却期，仍受单次上限、启用开关、隐私规则、Vault 写入检查和并发限制约束。Web 界面的普通执行与单专题执行均遵守配置的预算和冷却期。
+CLI 的 `folio dream run --force` 跳过每日专题上限和专题冷却期，仍受单次上限、启用开关、隐私规则、Vault 写入检查和并发限制约束。Web 界面的普通执行与单专题执行均遵守配置的预算和冷却期。实际执行 Dreaming 时，每次发送模型请求前都会重查执行限制，包括协议回退与重试时的请求。
 
 #### 订阅公司投资者关系源
 

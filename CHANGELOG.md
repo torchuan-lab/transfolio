@@ -13,12 +13,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Briefing access** — Read issues without building in the CLI and Web. Build a selected issue explicitly with `folio briefing build`, `folio briefing show --auto-build`, or the Web build control.
 
 ### Fixed
-- **External deep-digest privacy** — Keep the Vault glossary, local file URLs, and unrelated metadata out of external prompts and temporary workspaces. Apply the same input limits to validation retries.
-- **Web upload privacy** — Mark file uploads local-only by default. Require permission for each upload sent for external model processing and preserve existing local-only restrictions on reimport. Older flags stay in place, with read-only review steps in the README.
+- **External deep-digest privacy** — Keep the Vault glossary, local file references, and unrelated metadata out of external prompts and temporary workspaces. Apply the same text checks to initial and validation attempts.
+- **Local file import privacy** — Default CLI, MCP, and Web imports to local-only. Record import URLs as provenance and require explicit permission for external model processing of each import. Reject conflicting privacy settings and non-boolean JSON values. Preserve stricter privacy on reimport and leave older records in place.
 - **Local reading privacy** — Route automatic deep reading of local-only sources to a loopback model. Private reading and explicit local processing block external runners and endpoints, with no cloud fallback.
 - **Model request privacy** — Limit synthesis, Dreaming, and Q&A to the context needed for the task. Check the complete request before sending and keep any request containing local-only material on loopback. Trusted local MCP access leaves those model restrictions in force.
-- **Dreaming execution budgets** — Check the enabled setting, topic budgets, cooldowns, and concurrency before ordinary runs can call a model or write. Web single-topic runs use the same checks.
-- **Grounded Q&A** — Skip inference when there is no relevant evidence. Verify quotes with unique, cited IDs against a continuous excerpt from the exact source version sent to the model. Web and terminal separate verbatim matches from unverified quotes and provide source locations only for matches. Q&A leaves the Vault and Git unchanged.
+- **Dreaming execution budgets** — Check the enabled setting, topic budgets, cooldowns, and concurrency before ordinary runs can call a model or write. Repeat the execution checks immediately before model requests, including protocol fallbacks and retries. Web single-topic runs use the same checks.
+- **Grounded Q&A** — Use published topics and their bound evidence by default. Opt in per request to include related sources. Skip inference when the selected scope has no relevant evidence. Verify quotes with unique, cited IDs against a continuous excerpt from the exact source version sent to the model. Web and terminal separate verbatim matches from unverified quotes and provide source locations only for matches. Evidence windows and quote verification use the same physical line numbers. Q&A leaves the Vault and Git unchanged.
 
 ## [0.1.4] - 2026-12-17
 

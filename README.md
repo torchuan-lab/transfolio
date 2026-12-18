@@ -102,10 +102,10 @@ git clone https://github.com/torchuan-lab/transfolio.git && cd transfolio
 ./install.sh          # creates isolated .venv + runs folio setup
 ```
 
-The Web UI, `folio ask`, and the updated publishing, briefing, and model privacy behavior described below are available in the unreleased source checkout. See the [changelog](CHANGELOG.md) for released versions.
+The Web UI, `folio ask`, and the updated import, publishing, briefing, and model privacy behavior described below apply to the unreleased source checkout. See the [changelog](CHANGELOG.md) for the 0.1.4 release notes.
 
 - `folio ui` — launch the local Companion Web UI (`http://127.0.0.1:7842`) with Morning Paper / Midnight Study themes, drag-and-drop capture, Dreaming, and grounded Q&A with clickable verified citations.
-- `folio ask "<question>" --mode qa|x_thread|wechat|xiaohongshu|memo --human` — read-only Q&A and drafting. If no relevant evidence is available, the command returns without calling a model. To be marked as a verbatim match, a quote needs a unique ID referenced in the answer and a match within one continuous excerpt sent from that source version. The Web UI and terminal show verbatim matches apart from unverified quotes and provide the source version and line location for each match.
+- `folio ask "<question>" --mode qa|x_thread|wechat|xiaohongshu|memo --human` — read-only Q&A and drafting based on published topics and their bound evidence by default. Add `--include-sources` or select **本次纳入相关补充资料** in the Web UI to include related source material for that request. For the Web API, pass the JSON boolean `include_sources: true`. The same model privacy rules apply to the expanded scope. If the selected scope has no relevant evidence, the command returns without calling a model. To be marked as a verbatim match, a quote needs a unique ID referenced in the answer and a match within one continuous excerpt sent from that source version. The Web UI and terminal show verbatim matches apart from unverified quotes and provide the source version and line location for each match.
 - `folio dream scan --human` / `folio dream run --human` — preview candidates or run Dreaming and seal proposals for approval.
 - `folio --version` (or `folio -V`) — print installed TransFolio version.
 - `folio doctor --human` — offline, read-only health check (Python, Obsidian, active Vault ASR config, Skills, MCP clients).
@@ -176,13 +176,15 @@ Talk naturally to **Claude Code, Codex, OpenCode, or Pi** (or launch directly vi
 - **Web articles, local PDFs & restricted-platform fallback** — clean Markdown extraction for web pages (following safe `<meta http-equiv="refresh">` redirects automatically), page-anchored (`## Page N`) PDF extraction, and platform-specific `folio import` fallback guidance for paywalled pages, WeChat, X, or scanned PDFs (never storing plaintext credentials).
 - Use `folio capture <url> --local-only` or `folio import <file> --kind <kind> --local-only` to mark sensitive material local-only. Adding it to a published public topic requires `folio prepare <topic> --source <id> --promote-topic-local-only`; MCP redacts local-only items by default (`privacy.mcp_expose_local_only = false`).
 
-**Local file uploads (unreleased source checkout).** Web uploads default to `local_only`. To let configured external models process a specific file later, choose **Options (选项)** next to **Import file (导入文件)** and confirm permission for that upload, or send the JSON boolean `public_safe: true`. A legacy request with `local_only: false` keeps the local-only default unless it also grants explicit permission. Reimporting preserves any existing local-only restriction on the source or version. Link capture uses its own privacy settings.
+**Local file imports (unreleased source checkout).** `folio import`, MCP `wiki_import`, and Web uploads default to `local_only`. The CLI `--url` flag and MCP `url` field record provenance only. To allow configured external models to process the file from this import, use `--public-safe`, pass the JSON boolean `public_safe: true` to MCP or the Web API, or confirm permission under **Options (选项)** next to **Import file (导入文件)**. Publication requires separate authorization.
+
+Combining `--public-safe` and `--local-only` is an error. JSON privacy fields require booleans and reject conflicting `true` values. `local_only: false` on its own keeps the local-only default. Reimporting preserves any existing local-only restriction on the source or version. `folio capture <url>` uses the link capture privacy rules.
 
 New imports with non-ASCII filenames receive distinct automatic IDs. Reimports can reuse their existing IDs. Upgrading preserves existing IDs, source groupings, and privacy flags.
 
 #### Check older Web uploads
 
-Earlier Web previews could mark uploads `public` by default. Upgrading leaves existing flags in place. Before reviewing a Vault with older uploads, pause tasks that can send Vault data to external models.
+Earlier Web previews could mark uploads `public` by default. The released 0.1.4 package can also mark a local import with an HTTP or HTTPS provenance URL as public. Use `folio import ... --local-only` for private files on 0.1.4. Upgrading leaves existing flags in place. Before reviewing a Vault with older uploads, pause tasks that can send Vault data to external models.
 
 <details>
 <summary>Run the local upload audit</summary>
@@ -450,7 +452,7 @@ For a complete translation of pinned evidence, draft `translation.md` next to th
 
 Digests use standard relative Markdown links by default. To prefer Obsidian links, set `"link_style": "obsidian_wikilink"` in the Vault's `.knowledge-wiki/config.json`. Validation accepts both formats. An optional `.knowledge-wiki/glossary.json` can supply spelling corrections and terms to preserve during translation, for example `{"terms": {"Black well": "Blackwell"}, "whitelist": ["Blackwell"]}`.
 
-In the unreleased source checkout, automated deep digests sent to external runners leave the Vault glossary on your machine. Each attempt runs in its own temporary workspace. Validation retries use the same restricted inputs for the selected source version. On 0.1.4, keep deep reading local when the glossary contains private terms.
+In the unreleased source checkout, automated deep digests sent to external runners leave the Vault glossary on your machine. Each attempt runs in its own temporary workspace. TransFolio filters text fields that reference local files and blocks external execution if the evidence to be sent still contains such references. Validation retries use the same restricted inputs for the selected source version. On 0.1.4, keep deep reading local when the glossary contains private terms.
 
 In the unreleased source checkout, `folio digest <source-id> --backend auto` uses a local model for `local_only` sources. Skim, translation, and deep reading of private sources require a loopback endpoint, as does explicit `--local` or `--backend local` processing. If the local model is unavailable, use `folio evidence <source-id>` to read the original or `folio model detect --apply` to configure a local model. These operations have no cloud fallback.
 
@@ -468,7 +470,7 @@ Capture and import save source material. Model execution uses the selected backe
 
 A live `folio dream run` follows the saved semantic routing setting, enabled by default. Set it with `folio dream config --ai-router` or `folio dream config --no-ai-router`, or override it for one run. With `--no-ai-router`, Dreaming uses rule candidates and may still call a model to synthesize them. To refresh today's briefing after a successful Wiki write, separately pass `--build-briefing` or select the dedicated Web checkbox for that run.
 
-`folio dream run --force` skips the daily topic cap and topic cooldowns. It still respects the per-run cap, the enabled setting, privacy rules, and Vault write and concurrency checks. In the Web UI, both the ordinary run and a single-topic run respect the configured budgets and cooldowns.
+`folio dream run --force` skips the daily topic cap and topic cooldowns. It still respects the per-run cap, the enabled setting, privacy rules, and Vault write and concurrency checks. In the Web UI, both the ordinary run and a single-topic run respect the configured budgets and cooldowns. Live Dreaming rechecks execution limits just before each model request, including protocol fallbacks and retries.
 
 #### Follow Company Investor Relations Feeds
 
