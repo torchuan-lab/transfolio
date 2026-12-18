@@ -100,11 +100,11 @@ git clone https://github.com/torchuan-lab/transfolio.git && cd transfolio
 ./install.sh          # 创建隔离 .venv 并运行 folio setup
 ```
 
-下列 Web 界面和 `folio ask` 可在未发布源码中使用。
+下文的 Web 界面、`folio ask`，以及更新后的发布、简报和模型隐私行为可在未发布源码中使用。已发布版本见[变更记录](CHANGELOG.md)。
 
-- `folio ui`：一键启动本地图形化 Companion Web UI（`http://127.0.0.1:7842`，纯本机回环访问），提供「晨报纸感 / 深夜书房」双主题、今日晨报、点击 `[S1]` 逐字原文抽屉、拖入 PDF/URL 采集、自动 Dreaming 与研究问答。
-- `folio ask "<问题>" --mode qa|x_thread|wechat|xiaohongshu|memo --human` — 只读问答与起草，缺少相关证据时不调用模型，引文仅在本次实际发送的固定版本片段中逐字核验。
-- `folio dream scan --human` / `folio dream run --build-briefing --human` — 预览候选，或执行 Dreaming 并更新简报。
+- `folio ui`：启动本机 Companion Web UI（`http://127.0.0.1:7842`），可切换「晨报纸感 / 深夜书房」主题、拖入文件或链接采集、运行 Dreaming 和研究问答，点击通过核验的引文查看原文。
+- `folio ask "<问题>" --mode qa|x_thread|wechat|xiaohongshu|memo --human` 以只读方式回答问题和起草内容。缺少相关证据时不调用模型。通过核验的引文须有正文引用的唯一编号，并在本次送达的固定版本的单个连续片段内逐字匹配。Web 和终端分别列出「逐字匹配」与「未核验」，并为通过项提供对应的原文版本与行号。
+- `folio dream scan --human` / `folio dream run --human` 预览候选，或执行 Dreaming 并封存提案以供批准。
 - `folio --version`（或 `folio -V`）：查看已安装的 TransFolio 版本号。
 - `folio doctor --human`：只读离线体检（检查 Python、Obsidian、当前 Vault 的 ASR 配置、Skills 与 MCP 状态）。
 - `folio update --human`（或 `folio update --check --human`）：检查或更新 PyPI（`uv tool` / `pipx`）发行包或 Git 检出目录，保留 Vault 和 `.venv-asr`。
@@ -148,13 +148,11 @@ claude plugin install transfolio@transfolio
 2. **无 URL 找源 / 采集并先出 `skim` 速览（自动跨语言翻译）**
    > 帮我找一下 *Dwarkesh Podcast* 最新一期（或直接采集 `https://arxiv.org/abs/2505.17612`），先发候选链接让我确认，采集后按我的常用语言先出一份 `skim` 速览稿，我看了再决定要不要升级成 `deep` 深度精读。
 
-3. **全自动沉淀专题页或公司 `entity` 实体页（机审封存后直接入库，随时可回滚）**
-   > 基于我刚采集的财报电话会和 10-Q 资料，在 TransFolio 中起草或更新 `nvidia` 公司实体页，把下一次财报日期按 `YYYY-MM-DD` 填入 `stale_after`。逐字核验引文后用 `folio seal --publish` 直接入库，给我 3 行变更摘要和 commit 号即可。
-   >
-   > *（如果希望每次入库前都弹 `1/2/3` 人工审阅卡，可运行 `folio config --autonomy supervised` 切换。）*
+3. **起草并审阅专题页或公司 `entity` 实体页**
+   > 基于我刚采集的财报电话会和 10-Q 资料，在 TransFolio 中起草或更新 `nvidia` 公司实体页，把下一次财报日期按 `YYYY-MM-DD` 填入 `stale_after`。逐字核验后封存草稿，给我审阅卡和三行变更摘要，由我确认写入本地 Wiki。
 
 4. **新证据到来后做 `Dreaming` 自主演进，或安全撤回**
-   > 我刚导入了一篇新的复现研究。请用 TransFolio 对 `local-inference` 运行一次 Dreaming 复核，按「Close, Don't Delete」更新页面（如有核心结论冲突标为 `needs_review`），机审封存后直接入库并在今天日报中提醒我。
+   > 我刚导入了一篇新的复现研究。请用 TransFolio 对 `local-inference` 运行一次 Dreaming 复核，按「Close, Don't Delete」起草更新，把冲突的结论列在审阅卡上。写入本地 Wiki 和刷新今日简报分别向我确认。
    >
    > *（需要撤回任意一次发布时）*：请为 `local-inference` 的上一次发布准备一个撤回提案，我核对后再回滚。
 
@@ -242,7 +240,7 @@ python3 scripts/run_demo_walkthrough.py --fast
 
 TransFolio 内置零依赖本地 stdio MCP 服务（`io.github.torchuan-lab/transfolio`），支持按场景分层的 Profile 及只读 Resources / Prompts：
 
-MCP 默认隐藏本地专属来源和主题；仅在信任 MCP 客户端时，才在 Vault 配置中设置 `privacy.mcp_expose_local_only = true`。
+MCP 默认隐藏本地专属来源和主题。仅在信任本地 MCP 客户端时，才在 Vault 配置中设置 `privacy.mcp_expose_local_only = true`，允许该客户端读取本地资料。使用远端模型或对外分享需要独立授权，TransFolio 仍将仅本地的模型请求限制在本机回环端点。
 
 在 `bridge` Profile 中，`wiki_feed_sync` 会拒绝 `with_digest`、`digest_backend` 和 `max_digests`。MCP 也会阻止配置或调用自定义 `command` 自动整理稿后端；请改用本地 `folio` CLI 配置和运行。
 
@@ -293,7 +291,7 @@ folio asr configure --endpoint https://api.example.com/v1/audio/transcriptions -
 <details>
 <summary><strong>每日/每周简报与可选本地认知加工算子</strong></summary>
 
-使用 `folio briefing [show]` 只读查看简报；加上 `--auto-build --include-captured` 可在缺刊时现场确定性秒建（Personal Agent 自主模式默认用法）。用 `--period daily|weekly`、`--date YYYY-MM-DD` 或 `--week YYYY-Www` 选择期数，`--show-skipped` 查看跳过条目，`--human` 适合在终端阅读。日报/周报还会汇总近期 AI 自动入库的知识页更新（标注 `待复核` 冲突项），方便事后 1 分钟集中抽查或一键撤回。
+两种自主模式下，`folio briefing [show]` 和 Web 的 `GET /api/briefing` 都默认只读。Web GET 即使收到旧参数 `auto_build=1` 也只读。缺刊时可显式执行 `folio briefing show --auto-build`、`folio briefing build`，或点击 Web 的构建按钮。用 `--period daily|weekly`、`--date YYYY-MM-DD` 或 `--week YYYY-Www` 选刊，查看时可用 `--show-skipped` 显示跳过条目，或用 `--human` 在终端阅读。简报可汇总最近的 Wiki 提交并标出 `needs_review` 项。
 
 运行 `folio briefing build` 生成指定期数，日报写入 `briefings/daily/YYYY-MM-DD.md`，周报写入 `briefings/weekly/YYYY-Www.md`（往期归档见 `briefings/_index.md`）。**全程无需本地 LLM**：成刊会自动收录带有宿主 Agent 评分（`folio triage <id> --record <json>`）、已产出 `digest.md` / `polished.md` 整理稿或本地 `skim` 卡片的来源；传入 `--include-captured` 还可将当日刚采集尚未初筛的原文一并纳入。`--force` 用于重算，`--rerender-only` 从本地固定快照直接确定性重排。
 
@@ -376,11 +374,19 @@ folio recover
 
 在未发布源码中，仅本地来源使用 `folio digest <source-id> --backend auto` 时走本机模型。私密资料的速览、翻译和深读仅使用本机回环端点，显式指定 `--local` 或 `--backend local` 同样如此。本机模型不可用时不会回落到云端，可用 `folio evidence <source-id>` 查看原文，或用 `folio model detect --apply` 配置本机模型。
 
+在未发布源码中，专题综合、Dreaming 和问答仅向模型提供相关专题上下文和所需的来源版本、字段或片段。TransFolio 在发送前核查整份请求。只要纳入的材料含有仅本地内容，包括旧绑定版本或专题历史，整份请求就限定在本机回环模型。本机模型不可用时，仍可在本地查阅证据。
+
+#### 确认写入本地 Wiki（未发布源码）
+
+新建 Vault 和缺少自主模式设置的 Vault 默认采用 `supervised`，现有模式设置照旧。`folio seal`、`folio amend`、`folio synthesize` 和 `folio dream run` 产生的已核验提案默认等待批准。`autonomous` 模式下，使用 `--publish` 或 Web 的写入选项，授权当次写入本地 `wiki/` 与 Git。`synthesize` 和 `dream run` 仍支持 `--no-publish`，将提案留待批准。
+
+采集与导入会保存资料。模型调用使用所选后端，外部推理可能产生费用。写入本地 Wiki 与公开上网分别需要授权。待批准提案留在审阅队列。带 Git 提交且标记为 `needs_review` 的更新已写入，需要复核。撤回时先核对将恢复的版本，再批准 `folio revert` 生成的提案，记录一笔反向提交。
+
 #### 预览与执行 Dreaming（未发布源码）
 
 `folio dream scan` 和 `folio dream run --dry-run` 默认按规则预览候选，零模型调用、零 Vault 写入。加上 `--ai-router` 可进行只读语义预览，模型比较最多 40 个已发布专题和 30 个近期来源的元数据，包括标题、标签、摘要和来源绑定。用 `--backend` 选择 `auto`、`pi`、`api` 或 `local`，外部推理可能产生费用。
 
-实际执行 `folio dream run` 时使用已保存的语义路由设置，默认开启。可用 `folio dream config --ai-router` 或 `folio dream config --no-ai-router` 修改，也可为单次运行覆盖。传入 `--no-ai-router` 后按规则选出候选，生成内容仍可能调用模型。实际执行可以发布变更，传入 `--no-publish` 可保留待审提案。
+实际执行 `folio dream run` 时使用已保存的语义路由设置，默认开启。可用 `folio dream config --ai-router` 或 `folio dream config --no-ai-router` 修改，也可为单次运行覆盖。传入 `--no-ai-router` 后按规则选出候选，生成内容仍可能调用模型。若要在成功写入 Wiki 后刷新今日简报，请为当次运行另加 `--build-briefing` 或勾选 Web 的简报选项。
 
 CLI 的 `folio dream run --force` 跳过每日专题上限和专题冷却期，仍受单次上限、启用开关、隐私规则、Vault 写入检查和并发限制约束。Web 界面的普通执行与单专题执行均遵守配置的预算和冷却期。
 
@@ -453,7 +459,7 @@ folio feed digest-config --disable
 | 子命令 | 参数 / 作用 |
 | --- | --- |
 | `--version` / `-V` | 输出当前 `folio` CLI 版本号 |
-| `init` | `[vault] [--attachments <dir>] [--preferred-language <lang>] [--autonomy autonomous\|supervised]`（默认 `./vault`、系统语言与 `autonomous` 自主模式） |
+| `init` | `[vault] [--attachments <dir>] [--preferred-language <lang>] [--autonomy autonomous\|supervised]`（默认 `./vault` 和系统语言，未发布源码默认采用 `supervised`） |
 | `setup` | `[--yes] [--uninstall] [--preferred-language <lang>]`（6 步交互式向导：支持回退、Agent Skills + MCP、Vault 初始化与默认路径持久化、语言与可选 ASR） |
 | `config` | `[--preferred-language <lang>] [--autonomy autonomous\|supervised]`（查看或修改 Vault 常用语言与自主权模式） |
 | `doctor` | `[--bin-dir <dir>] [--human]`（只读离线体检与当前 Vault ASR 状态检查） |
@@ -471,10 +477,10 @@ folio feed digest-config --disable
 | `validate-translation` | `<source-id> <translation.md> [--version <version>] [--mode full\|bilingual]` |
 | `skim` / `translate` / `digest` / `polish` | 可选本地加工算子（`--mode`、`--depth`、`--force`、`--human`，速览、翻译和深读支持 `--local`） |
 | `model` | `detect` / `setup` / `configure [--provider openai_compatible\|anthropic\|gemini]` / `status`（本地 oMLX/Ollama 与云端强模型槽位配置） |
-| `dream` | `scan [--ai-router]` / `run [--dry-run] [--ai-router\|--no-ai-router]` / `config`（规则预览、按预算执行及可选语义路由） |
-| `synthesize` | `<topic> --source <id>… --title <title> [--backend auto\|pi\|api\|local]`（由内部 Runtime 直接完成综合起草、引文自修与自动入库） |
+| `dream` | `scan [--ai-router]` / `run [--dry-run] [--ai-router\|--no-ai-router] [--publish\|--no-publish] [--build-briefing]` / `config` |
+| `synthesize` | `<topic> --source <id>… --title <title> [--backend auto\|pi\|api\|local] [--publish\|--no-publish]`（起草并核验专题页） |
 | `prepare` | `<topic> [--title <title>] [--source <id>]… [--dream [--remove-source <id>]…]` |
-| `seal` / `amend` | 封存候选页（`<run-id> <candidate.md> --summary <summary.md> [--publish]`）或修订待审提案；在 `autonomous` 模式下加 `--publish` 会在机审通过后一步自动入库 |
+| `seal` / `amend` | 封存候选页（`<run-id> <candidate.md> --summary <summary.md> [--publish]`）或修订待审提案。在 `autonomous` 模式下，`--publish` 授权本次在引文核验通过后写入本地 Wiki 并提交 Git。 |
 | `review` / `proposals` | 查看审阅卡片（`--human`）/ 列出提案（`--status pending\|published\|rejected\|superseded\|all`） |
 | `publish` / `reject` / `revert` | 批准发布（`--revision <n> --seal <sha256>`）、拒绝或创建撤回提案 |
 | `recover` | 自动恢复中断的发布事务 |
