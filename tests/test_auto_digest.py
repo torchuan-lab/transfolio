@@ -155,7 +155,9 @@ class TestAutoDigest(unittest.TestCase):
         with patch(
             "knowledge_wiki.auto_digest.validate_digest",
             side_effect=[
-                {"valid": False, "errors": [{"error_code": "MISSING_SEGMENT"}]},
+                {"valid": False, "errors": [{"error_code": "MISSING_SEGMENT", "repair_hints": {
+                    "missing_segments": [{"id": 2}], "reason": "/tmp/synthetic-private-repair",
+                }}]},
                 report,
             ],
         ):
@@ -163,9 +165,13 @@ class TestAutoDigest(unittest.TestCase):
         self.assertTrue(repaired["ok"])
         self.assertEqual(repaired["attempts"], 2)
         self.assertIn("MISSING_SEGMENT", runner.calls[1])
+        self.assertIn('"missing_segments": [{"id": 2}]', runner.calls[1])
+        self.assertNotIn("synthetic-private-repair", runner.calls[1])
 
     def test_external_digest_filters_every_attempt_and_validates_original(self):
         marker = "private-digest-fixture-abc"
+        local_reference = "/tmp/synthetic-private-location/report.md"
+        private_url = "http://127.0.0.1:8888/synthetic-private-location"
         source_file = Path(self.tmp.name) / f"{marker}.srt"
         source_file.write_text("1\n00:00:00,000 --> 00:00:04,000\nWe tested each sample twice.\n")
         source = import_local_file(
@@ -178,16 +184,19 @@ class TestAutoDigest(unittest.TestCase):
         evidence_bytes, evidence_hash = evidence.read_bytes(), sha256_file(evidence)
         metadata_path = self.vault.root / source["metadata_path"]
         metadata = json.loads(metadata_path.read_text())
-        metadata.update(original_url=public_url, attachments=[{"path": marker}], warnings=[marker])
+        metadata.update(
+            original_url=public_url, canonical_url=private_url,
+            attachments=[{"path": marker}], warnings=[marker],
+        )
         metadata["details"].update(
             description="Public show notes", chapters=[{"title": "Testing", "notes": marker}],
-            account=marker,
+            shownotes=local_reference, account=marker,
         )
         metadata_path.write_text(json.dumps(metadata))
         transcript_path = evidence.with_name("transcript.json")
         transcript = json.loads(transcript_path.read_text())
         transcript.update(model=marker, warnings=[marker])
-        transcript["segments"][0]["trace"] = marker
+        transcript["segments"][0].update(trace=marker, speaker=local_reference)
         transcript_path.write_text(json.dumps(transcript))
         registry = self.vault.source_registry_dir / "public-test.json"
         record = json.loads(registry.read_text())
@@ -227,15 +236,17 @@ class TestAutoDigest(unittest.TestCase):
         self.assertTrue(result["ok"], result)
         self.assertEqual(result["attempts"], 2)
         self.assertIn("BROKEN_LINK", runner.calls[1])
-        for prompt, files in zip(runner.calls, observations, strict=True):
-            staged_evidence = files[source["evidence_path"]]
-            self.assertNotIn(marker, prompt + json.dumps(files))
-            self.assertNotIn(source_file.as_uri(), staged_evidence)
-            self.assertFalse(any(path.endswith("/glossary.json") for path in files))
-            self.assertEqual(staged_evidence.splitlines().index("## Transcript"),
-                             evidence_bytes.decode().splitlines().index("## Transcript"))
-            for context in (public_url, "Public show notes", "Testing"):
-                self.assertIn(context, prompt)
+        for attempt, (prompt, files) in enumerate(zip(runner.calls, observations, strict=True), 1):
+            with self.subTest(attempt=attempt):
+                staged_evidence = files[source["evidence_path"]]
+                for withheld in (marker, local_reference, private_url):
+                    self.assertNotIn(withheld, prompt + json.dumps(files))
+                self.assertNotIn(source_file.as_uri(), staged_evidence)
+                self.assertFalse(any(path.endswith("/glossary.json") for path in files))
+                self.assertEqual(staged_evidence.splitlines().index("## Transcript"),
+                                 evidence_bytes.decode().splitlines().index("## Transcript"))
+                for context in (public_url, "Public show notes", "Testing"):
+                    self.assertIn(context, prompt)
         self.assertEqual(result["validation"]["evidence_sha256"], evidence_hash)
         saved_report = self.vault.root / result["validation"]["validation_path"]
         self.assertEqual(json.loads(saved_report.read_text())["evidence_sha256"], evidence_hash)
@@ -246,7 +257,8 @@ class TestAutoDigest(unittest.TestCase):
     def test_unshareable_evidence_is_rejected_before_external_staging(self):
         evidence = self.vault.sources_dir / self.source / "v1" / "evidence.md"
         for reference in ("file:/fixture-marker", "file:///private/fixture-marker", r"file:\fixture-marker",
-                          "file:./fixture-marker", "file:fixture-marker.txt", "/Users/fixture-marker"):
+                          "file:./fixture-marker", "file:fixture-marker.txt", "/Users/fixture-marker",
+                          "/tmp/fixture-marker", "%2Ftmp%2Ffixture-marker"):
             with self.subTest(reference=reference):
                 evidence.write_text(f"Verbatim source link: {reference}")
                 runner = Runner(lambda *_: self.fail("runner received unshareable evidence"))
@@ -259,6 +271,27 @@ class TestAutoDigest(unittest.TestCase):
                 self.assertEqual(caught.exception.error_code, ErrorCode.PRIVACY_BLOCKED)
                 self.assertEqual(caught.exception.repair_hints["reason"], "local_evidence_reference")
                 self.assertNotIn("fixture-marker", str(caught.exception))
+
+    def test_private_reference_in_evidence_can_be_processed_locally(self):
+        evidence = self.vault.sources_dir / self.source / "v1" / "evidence.md"
+        original = b"Source names /tmp/synthetic-private-location/report.md.\n"
+        evidence.write_bytes(original)
+        with patch("knowledge_wiki.local_ops.run_local_digest", return_value={"ok": True}) as local:
+            result = run_auto_digest(self.vault, self.source, backend="local")
+        self.assertTrue(result["ok"])
+        local.assert_called_once_with(self.vault, self.source, version="v1", force=True)
+        self.assertEqual(evidence.read_bytes(), original)
+
+    def test_local_reference_in_staged_version_is_blocked(self):
+        version = "%2Ftmp%2Ffixture-marker"
+        version_path = self.vault.sources_dir / self.source / version
+        version_path.mkdir()
+        (version_path / "evidence.md").write_text("Public evidence.")
+        runner = Runner(lambda *_: self.fail("runner received unshareable version"))
+        with self.assertRaises(WikiError) as caught:
+            run_auto_digest(self.vault, self.source, version=version, runner=runner)
+        self.assertEqual(caught.exception.error_code, ErrorCode.PRIVACY_BLOCKED)
+        self.assertNotIn("fixture-marker", str(caught.exception))
 
     def test_unknown_runner_cannot_stage_local_only_source(self):
         source_dir = self.vault.sources_dir / self.source / "v1"
@@ -407,6 +440,24 @@ class TestAutoDigest(unittest.TestCase):
         for staged in observed:
             self.assertNotIn(marker, staged)
             self.assertEqual(staged.splitlines().index("Public evidence."), evidence.splitlines().index("Public evidence."))
+
+    def test_external_evidence_keeps_lf_anchors_when_a_title_contains_a_line_separator(self):
+        title = "甲\u2028乙"
+        quote = "观测结果表明校准过程稳定。"
+        relative = "sources/source-demo/v1/evidence.md"
+        evidence = self.vault.root / relative
+        for registered_title, tail in ((title, "\n"), ("Other title", "")):
+            with self.subTest(registered_title=registered_title, tail=tail):
+                evidence.write_text(f"---\ntitle: {title}\n---\n{quote}{tail}", encoding="utf-8")
+                evidence.with_name("metadata.json").write_text(json.dumps({"title": registered_title}))
+                observed = []
+                runner = Runner(lambda staging, _attempt, observed=observed: observed.append(
+                    (staging.root / relative).read_text(encoding="utf-8")
+                ))
+                run_auto_digest(self.vault, self.source, runner=runner)
+                self.assertEqual([text.split("\n").index(quote) + 1 for text in observed], [4, 4])
+                header = f"title: {title}" if registered_title == title else ""
+                self.assertEqual(observed, [f"---\n{header}\n---\n{quote}{tail}"] * 2)
 
     def test_legacy_bom_nested_in_import_wrapper_is_blocked_before_staging(self):
         evidence = self.vault.sources_dir / self.source / "v1" / "evidence.md"
