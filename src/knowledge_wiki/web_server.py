@@ -721,7 +721,12 @@ class _CompanionHandler(BaseHTTPRequestHandler):
                 raw_b64 = str(body.get("content_base64") or "")
                 kind = str(body.get("kind") or ("paper" if filename.lower().endswith(".pdf") else "article"))
                 title = body.get("title") or Path(filename).stem
-                local_only = bool(body.get("local_only", False))
+                for field in ("local_only", "public_safe"):
+                    if field in body and not isinstance(body[field], bool):
+                        raise WikiError(ErrorCode.INVALID_INPUT, f"{field} must be a boolean.")
+                public_safe = body.get("public_safe", False)
+                if public_safe and body.get("local_only", False):
+                    raise WikiError(ErrorCode.INVALID_INPUT, "local_only and public_safe cannot both be true.")
                 if not raw_b64:
                     raise WikiError(ErrorCode.INVALID_INPUT, "Missing file content_base64.")
                 file_bytes = base64.b64decode(raw_b64)
@@ -736,8 +741,8 @@ class _CompanionHandler(BaseHTTPRequestHandler):
                             tmp_file,
                             kind=kind,
                             title=str(title),
-                            public_safe=not local_only,
-                            local_only=local_only,
+                            public_safe=public_safe,
+                            local_only=not public_safe,
                         )
 
                 self._send_json({"ok": True, "data": self.server.jobs.start("import", work)})

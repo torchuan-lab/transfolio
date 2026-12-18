@@ -9,18 +9,32 @@ import re
 import tempfile
 import threading
 import unittest
+from functools import partial
 from pathlib import Path
 from typing import Any
+from unittest.mock import Mock, patch
 
-from knowledge_wiki.capture import import_local_file
+from knowledge_wiki.adapters import CapturePayload
+from knowledge_wiki.capture import capture_url, import_local_file
 from knowledge_wiki.errors import WikiError
 from knowledge_wiki.runtime import run_grounded_qa, run_topic_synthesis
-from knowledge_wiki.vault import init_vault, load_vault, run_git
+from knowledge_wiki.vault import (
+    init_vault,
+    load_vault,
+    read_vault_config,
+    run_git,
+    save_vault_config,
+)
 from knowledge_wiki.web_server import (
     TransFolioWebServer,
     start_companion_server,
     ui_assets_dir,
 )
+
+if __package__:
+    from .test_privacy_gate import _minimal_pdf_bytes
+else:
+    from test_privacy_gate import _minimal_pdf_bytes
 
 
 class _StubModelClient:
@@ -330,27 +344,171 @@ class CompanionWebServerTests(unittest.TestCase):
             self.assertIn(f'"{mode}"', app_js)
         self.assertNotIn('["notify", "capture", "auto"]', app_js)
 
-    def test_sse_import_job_and_two_step_revert(self) -> None:
-        auth = {"X-TransFolio-Token": self.server.auth_token}
-        encoded = base64.b64encode(b"# Uploaded Note\n\nStreamed through SSE import job.\n").decode("ascii")
+    def _completed_source_job(self, path: str, body: dict[str, Any]) -> dict[str, Any]:
         status, _, raw = self._request(
-            "POST",
-            "/api/import",
-            body={"filename": "sse-note.md", "content_base64": encoded, "local_only": True},
-            headers=auth,
+            "POST", path, body=body, headers={"X-TransFolio-Token": self.server.auth_token},
         )
-        self.assertEqual(status, 200)
+        self.assertEqual(status, 200, raw)
         job_id = json.loads(raw)["data"]["job_id"]
-
-        # Read SSE stream until job terminates
         status, headers, raw_sse = self._request("GET", f"/api/jobs/{job_id}/stream")
         self.assertEqual(status, 200)
         self.assertIn("text/event-stream", headers.get("content-type", ""))
-        sse_text = raw_sse.decode("utf-8")
-        self.assertIn("event: done", sse_text)
-        self.assertIn("sse-note", sse_text)
+        done = re.search(r"^event: done\ndata: (.+)$", raw_sse.decode("utf-8"), re.MULTILINE)
+        self.assertIsNotNone(done, raw_sse)
+        return json.loads(done.group(1))["result"]
 
-        # Safe 2-step revert flow on published commit
+    def _import_file(self, filename: str, data: bytes, **privacy: object) -> dict[str, Any]:
+        return self._completed_source_job("/api/import", {
+            "filename": filename,
+            "content_base64": base64.b64encode(data).decode("ascii"),
+            **privacy,
+        })
+
+    def _assert_import_scope(
+        self, result: dict[str, Any], scope: str, *, public_safe: bool,
+    ) -> None:
+        metadata = self.vault.root / result["metadata_path"]
+        registry = self.vault.source_registry_dir / f"{result['source_id']}.json"
+        stored = [json.loads(path.read_text(encoding="utf-8")) for path in (metadata, registry)]
+        for record in (result, *stored):
+            self.assertEqual(record["privacy_scope"], scope)
+            self.assertIs(record["public_safe"], public_safe)
+
+    def test_file_import_requires_explicit_public_permission_per_file(self) -> None:
+        cases = (
+            ("default", {}, "local_only"),
+            ("legacy", {"local_only": False}, "local_only"),
+            ("private", {"local_only": True}, "local_only"),
+            ("deny", {"public_safe": False}, "local_only"),
+            ("allow", {"public_safe": True}, "public"),
+            ("allow-legacy-false", {"local_only": False, "public_safe": True}, "public"),
+            ("next-default", {}, "local_only"),
+        )
+        for extension, data in (
+            ("md", b"# Uploaded Note\n\nA synthetic research observation.\n"),
+            ("pdf", _minimal_pdf_bytes("A synthetic research observation.")),
+        ):
+            for name, flags, scope in cases:
+                with self.subTest(extension=extension, name=name):
+                    result = self._import_file(f"{name}-{extension}.{extension}", data, **flags)
+                    self.assertEqual(result["kind"], "paper" if extension == "pdf" else "article")
+                    self.assertIn("synthetic research observation", (self.vault.root / result["evidence_path"]).read_text(encoding="utf-8"))
+                    self._assert_import_scope(result, scope, public_safe=scope == "public")
+
+    def test_file_import_rejects_invalid_privacy_flags_before_starting_a_job(self) -> None:
+        cases = [
+            {field: value}
+            for field in ("local_only", "public_safe")
+            for value in ("true", 1, 0, None, {}, [])
+        ] + [{"local_only": True, "public_safe": True}]
+
+        def snapshot() -> dict[Path, bytes]:
+            return {path.relative_to(self.vault.root): path.read_bytes() for path in self.vault.root.rglob("*") if path.is_file()}
+
+        before = snapshot()
+        with patch.object(self.server.jobs, "start") as start:
+            start.return_value = {}
+            for flags in cases:
+                with self.subTest(flags=flags):
+                    status, _, raw = self._request(
+                        "POST", "/api/import",
+                        body={"filename": "invalid.md", "content_base64": "dGVzdA==", **flags},
+                        headers={"X-TransFolio-Token": self.server.auth_token},
+                    )
+                    self.assertEqual(status, 400)
+                    self.assertEqual(json.loads(raw)["error_code"], "INVALID_INPUT")
+            start.assert_not_called()
+        self.assertEqual(snapshot(), before)
+
+    def test_file_import_cannot_relax_private_reimports_or_vault_policy(self) -> None:
+        path = self.vault.root / "review.md"
+        original = b"---\ntitle: Review\n---\n\nPrivate annotated copy.\n"
+        path.write_bytes(original)
+        existing = import_local_file(
+            self.vault, path, kind="article", local_only=True, original_url="https://example.org/research",
+        )
+        metadata = json.loads((self.vault.root / existing["metadata_path"]).read_text(encoding="utf-8"))
+        self.assertEqual(metadata["original_url"], "https://example.org/research")
+        reused = self._import_file(path.name, original, public_safe=True)
+        self.assertEqual(reused["source_id"], existing["source_id"])
+        self.assertEqual(reused["version"], existing["version"])
+        self.assertTrue(reused["reused"])
+        self._assert_import_scope(reused, "local_only", public_safe=False)
+        revised = self._import_file(path.name, original + b"New private notes.\n", public_safe=True)
+        self.assertNotEqual(revised["version"], existing["version"])
+        self._assert_import_scope(revised, "local_only", public_safe=False)
+
+        pdf_data = _minimal_pdf_bytes("Private PDF evidence.")
+        private_pdf = self._import_file("private-reimport.pdf", pdf_data)
+        opted_in_pdf = self._import_file("private-reimport.pdf", pdf_data, public_safe=True)
+        self.assertEqual(opted_in_pdf["source_id"], private_pdf["source_id"])
+        self._assert_import_scope(opted_in_pdf, "local_only", public_safe=False)
+
+        formerly_public = self._import_file("previously-public.md", original, public_safe=True)
+        tightened = self._import_file("previously-public.md", original)
+        self.assertTrue(tightened["reused"])
+        self.assertEqual(tightened["version"], formerly_public["version"])
+        self._assert_import_scope(tightened, "local_only", public_safe=False)
+
+        cfg = read_vault_config(self.vault)
+        cfg["privacy"] = {"vault_local_only": True}
+        save_vault_config(self.vault, cfg)
+        for extension, data in (("md", original), ("pdf", _minimal_pdf_bytes("Vault-only evidence."))):
+            with self.subTest(extension=extension):
+                result = self._import_file(f"vault-protected-{extension}.{extension}", data, public_safe=True)
+                self._assert_import_scope(result, "local_only", public_safe=False)
+
+    def test_non_ascii_file_imports_keep_separate_source_ids(self) -> None:
+        for first, second in (("第一份笔记", "第二篇文章"), ("AI 2 笔记", "AI 2 文章")):
+            with self.subTest(first=first, second=second):
+                private = self._import_file(f"{first}.md", b"Private first document.")
+                public = self._import_file(f"{second}.md", b"Public second document.", public_safe=True)
+                self.assertRegex(private["source_id"], r"^import-[a-z0-9-]+-[0-9a-f]{12}$")
+                self.assertNotEqual(private["source_id"], public["source_id"])
+                self._assert_import_scope(private, "local_only", public_safe=False)
+                self._assert_import_scope(public, "public", public_safe=True)
+
+                revised = self._import_file(f"{first}.md", b"New private version.", public_safe=True)
+                self.assertEqual(revised["source_id"], private["source_id"])
+                self.assertNotEqual(revised["version"], private["version"])
+                self._assert_import_scope(revised, "local_only", public_safe=False)
+
+    def test_web_import_distinguishes_named_legacy_sources_and_preserves_bom_frontmatter(self) -> None:
+        original = b"---\ntitle: Stored private note\n---\n\nA private document.\n"
+        private = import_local_file(
+            self.vault, self.vault.root / "第一份旧笔记.md", kind="article",
+            source_id="import-source", _snapshot=original,
+        )
+        unrelated = b"---\ntitle: Uploaded article\n---\n\nIndependent public evidence.\n"
+        public = self._import_file("第二篇新文章.md", b"\xef\xbb\xbf" + unrelated, public_safe=True)
+        self.assertNotEqual(public["source_id"], private["source_id"])
+        self._assert_import_scope(public, "public", public_safe=True)
+        self.assertEqual((self.vault.root / public["evidence_path"]).read_bytes(), unrelated)
+
+        same = self._import_file("第一份旧笔记.md", b"\xef\xbb\xbf" + original, public_safe=True)
+        self.assertEqual(same["source_id"], private["source_id"])
+        self.assertEqual(same["version"], private["version"])
+        self._assert_import_scope(same, "local_only", public_safe=False)
+
+    def test_url_capture_keeps_its_independent_privacy_rules(self) -> None:
+        url = "https://example.org/public"
+        for local_only, scope in ((False, "public"), (True, "local_only")):
+            with self.subTest(local_only=local_only):
+                adapter = Mock()
+                adapter.name = "offline-control"
+                adapter.capture.return_value = CapturePayload(
+                    source_id=f"url-control-{scope}", kind="article", title="URL control",
+                    original_url=url, canonical_url=url, evidence_md="# Public research evidence\n",
+                    public_safe=local_only,
+                )
+                with patch("knowledge_wiki.web_server.capture_url", partial(capture_url, adapters=(adapter,))):
+                    result = self._completed_source_job(
+                        "/api/capture", {"url": url, "local_only": True, "public_safe": True} if local_only else {"url": url},
+                    )
+                self._assert_import_scope(result, scope, public_safe=local_only)
+
+    def test_two_step_revert(self) -> None:
+        auth = {"X-TransFolio-Token": self.server.auth_token}
         commit = self.published["published_commit"]
         status, _, raw = self._request("POST", "/api/revert", body={"commit": commit}, headers=auth)
         self.assertEqual(status, 200)

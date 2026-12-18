@@ -2095,13 +2095,12 @@ async function openSettingsModal() {
 // File Import (Drag-and-Drop or File Picker)
 // ---------------------------------------------------------------------------
 
-async function handleFileImport(file) {
+async function handleFileImport(file, publicSafe = false) {
   if (!file) return;
   if (file.size > 20 * 1024 * 1024) {
     showToast("文件过大", "单文件上限 20 MB", "err");
     return;
   }
-  const localOnly = document.getElementById("quick-capture-local").checked;
   const buf = await file.arrayBuffer();
   const bytes = new Uint8Array(buf);
   let binary = "";
@@ -2110,14 +2109,17 @@ async function handleFileImport(file) {
   }
   const b64 = btoa(binary);
   try {
-    await runJobWithSSE(
+    const result = await runJobWithSSE(
       `导入 ${file.name}`,
       apiPost("/api/import", {
         filename: file.name,
         content_base64: b64,
-        local_only: localOnly,
+        ...(publicSafe ? { public_safe: true } : {}),
       })
     );
+    if (publicSafe && result?.privacy_scope === "local_only") {
+      showToast("已仅本地导入", "现有资料或知识库的隐私设置优先。", "ok");
+    }
     await refreshBootstrap();
     if (state.view === "sources") await loadSourcesView();
     if (state.view === "briefing") await loadBriefingView();
@@ -2190,11 +2192,32 @@ function wireChrome() {
     fileInput.value = "";
   };
 
+  const fileOptions = document.getElementById("file-import-options");
+  const externalInput = document.getElementById("external-file-input");
+  const allowExternal = document.getElementById("btn-allow-external");
+  const importError = document.getElementById("file-import-error");
+  const updateImportPermission = () => {
+    allowExternal.disabled = externalInput.files.length !== 1;
+    importError.textContent = "";
+  };
+  document.getElementById("btn-import-options").onclick = () => {
+    externalInput.value = "";
+    updateImportPermission();
+    fileOptions.showModal();
+  };
+  externalInput.onchange = updateImportPermission;
+  allowExternal.onclick = () => {
+    const file = externalInput.files[0];
+    if (!file || externalInput.files.length !== 1) return;
+    fileOptions.close();
+    handleFileImport(file, true);
+  };
+
   // Drag & drop PDF/MD onto window
   let dragDepth = 0;
   const veil = document.getElementById("drop-veil");
   window.addEventListener("dragenter", (e) => {
-    if (e.dataTransfer?.types?.includes("Files")) {
+    if (!fileOptions.open && e.dataTransfer?.types?.includes("Files")) {
       dragDepth++;
       veil.hidden = false;
     }
@@ -2210,8 +2233,24 @@ function wireChrome() {
     e.preventDefault();
     dragDepth = 0;
     veil.hidden = true;
-    const file = e.dataTransfer?.files?.[0];
-    if (file) handleFileImport(file);
+    const files = e.dataTransfer?.files;
+    if (!files?.length) return;
+    if (files.length > 1) {
+      if (fileOptions.open) {
+        externalInput.value = "";
+        updateImportPermission();
+        importError.textContent = "请一次选择或拖入一个文件。";
+      } else {
+        showToast("请一次导入一个文件", "", "err");
+      }
+      return;
+    }
+    if (fileOptions.open) {
+      externalInput.files = files;
+      updateImportPermission();
+    } else {
+      handleFileImport(files[0]);
+    }
   });
 
   // Evidence Drawer controls

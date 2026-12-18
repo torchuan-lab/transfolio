@@ -177,6 +177,96 @@ Talk naturally to **Claude Code, Codex, OpenCode, or Pi** (or launch directly vi
 - **Web articles, local PDFs & restricted-platform fallback** — clean Markdown extraction for web pages (following safe `<meta http-equiv="refresh">` redirects automatically), page-anchored (`## Page N`) PDF extraction, and platform-specific `folio import` fallback guidance for paywalled pages, WeChat, X, or scanned PDFs (never storing plaintext credentials).
 - Use `folio capture <url> --local-only` or `folio import <file> --kind <kind> --local-only` to mark sensitive material local-only. Adding it to a published public topic requires `folio prepare <topic> --source <id> --promote-topic-local-only`; MCP redacts local-only items by default (`privacy.mcp_expose_local_only = false`).
 
+**Local file uploads (unreleased source checkout).** Web uploads default to `local_only`. To let configured external models process a specific file later, choose **Options (选项)** next to **Import file (导入文件)** and confirm permission for that upload, or send the JSON boolean `public_safe: true`. A legacy request with `local_only: false` keeps the local-only default unless it also grants explicit permission. Reimporting preserves any existing local-only restriction on the source or version. Link capture uses its own privacy settings.
+
+New imports with non-ASCII filenames receive distinct automatic IDs. Reimports can reuse their existing IDs. Upgrading preserves existing IDs, source groupings, and privacy flags.
+
+#### Check older Web uploads
+
+Earlier Web previews could mark uploads `public` by default. Upgrading leaves existing flags in place. Before reviewing a Vault with older uploads, pause tasks that can send Vault data to external models.
+
+<details>
+<summary>Run the local upload audit</summary>
+
+Replace `/path/to/vault` with the Vault folder and run this in a local terminal with Python 3.11 or newer.
+
+```bash
+python3 - "/path/to/vault" <<'PYTHON'
+import json
+import sys
+from pathlib import Path, PurePosixPath
+from urllib.parse import unquote, urlsplit
+
+vault = Path(sys.argv[1]).expanduser().resolve()
+registry = vault / ".knowledge-wiki" / "sources"
+web_uploads, other_imports = [], []
+incomplete = False
+read_errors = (OSError, ValueError, KeyError, TypeError, AttributeError, RuntimeError)
+
+def read_record(path):
+    if path.resolve() != path:
+        raise ValueError
+    record = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(record, dict):
+        raise ValueError
+    return record
+
+try:
+    if registry.resolve() != registry:
+        raise ValueError
+    source_files = sorted(path for path in registry.iterdir() if path.suffix == ".json")
+except read_errors:
+    sys.exit("Audit incomplete. Check that the Vault registry is readable locally.")
+
+for source_file in source_files:
+    try:
+        source = read_record(source_file)
+        if source.get("privacy_scope") == "local_only":
+            continue
+        versions = source["versions"]
+        if not isinstance(versions, list):
+            raise ValueError
+    except read_errors:
+        incomplete = True
+        continue
+    for version in versions:
+        try:
+            path = vault / version["metadata_path"]
+            if (path.parent.parent != vault / "sources" / source_file.stem
+                    or path.parent.name != version["version"] or path.name != "metadata.json"):
+                raise ValueError
+            meta = read_record(path)
+            scope = meta.get("privacy_scope")
+            if scope == "local_only":
+                continue
+            if scope != "public":
+                incomplete = True
+                if source.get("privacy_scope") != "public" and meta.get("public_safe") is not True:
+                    continue
+            urls = [urlsplit(meta.get(key) or "") for key in ("original_url", "canonical_url")]
+            file_urls = [url for url in urls if url.scheme == "file"]
+            candidate = {"source_id": source_file.stem, "version": path.parent.name}
+            if any(PurePosixPath(unquote(url.path)).parent.name.startswith("transfolio-upload-")
+                   for url in file_urls):
+                web_uploads.append(candidate)
+            elif file_urls or meta.get("details", {}).get("imported_filename"):
+                other_imports.append(candidate)
+        except read_errors:
+            incomplete = True
+
+for candidate in web_uploads + other_imports:
+    print(json.dumps(candidate))
+if incomplete:
+    sys.exit("Audit incomplete. Some records could not be checked. Review them locally.")
+PYTHON
+```
+
+The read-only scan prints candidate source IDs and versions, with the old Web upload path pattern listed first even after temporary files have been removed. It also lists other public imports and skips sources already marked local-only. If the scan reports incomplete results, review the remaining records locally. Check each candidate's origin and permission locally, and verify any publication or transfer separately.
+
+Keep the list and its source material out of cloud chats and external agents, including via MCP. Until you finish reviewing, read the material locally or use a verified on-device model. After backing up the Vault, mark each confirmed private source as local-only by reimporting the original under the same source ID. For example, run `folio --vault "/path/to/vault" import "<file>" --kind article --source-id "<source-id>" --local-only` and select the kind that matches the file (`article`, `paper`, or `transcript`). Confirm `privacy_scope: local_only` in the result. This preserves prior versions and can add a new one. If the original is unavailable, keep the source out of external processing.
+
+</details>
+
 ---
 
 ## Browse Your Vault (Obsidian, Notion, Logseq, or Any Markdown Editor)
@@ -358,6 +448,8 @@ folio recover
 For a complete translation of pinned evidence, draft `translation.md` next to the digest. Use `translation_mode: full` for target-language prose or `translation_mode: bilingual` for paired originals and translations. `folio validate-translation` reads the mode from frontmatter, with optional `--mode full` or `--mode bilingual`. The full MCP profile offers `wiki_validate_translation`, and `bridge` and `reader` can use the CLI fallback. The validator writes `translation_validation.json` alongside the translation. See the [digest skill](skills/digest/SKILL.md#write-and-validate-a-standalone-translation) for formatting and repair guidance.
 
 Digests use standard relative Markdown links by default. To prefer Obsidian links, set `"link_style": "obsidian_wikilink"` in the Vault's `.knowledge-wiki/config.json`. Validation accepts both formats. An optional `.knowledge-wiki/glossary.json` can supply spelling corrections and terms to preserve during translation, for example `{"terms": {"Black well": "Blackwell"}, "whitelist": ["Blackwell"]}`.
+
+In the unreleased source checkout, automated deep digests sent to external runners leave the Vault glossary on your machine. Each attempt runs in its own temporary workspace. Validation retries use the same restricted inputs for the selected source version. On 0.1.4, keep deep reading local when the glossary contains private terms.
 
 #### Follow Company Investor Relations Feeds
 

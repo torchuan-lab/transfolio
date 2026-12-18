@@ -106,6 +106,147 @@ class TestPrivacyGate(unittest.TestCase):
         self.assertEqual(tightened["privacy_scope"], "local_only")
         self.assertEqual(effective_source_privacy_by_id(self.vault, "pub-note"), "local_only")
 
+    def test_import_source_id_preserves_existing_history(self) -> None:
+        data = b"Existing private evidence."
+        legacy = import_local_file(
+            self.vault, self.root / "旧笔记.md", kind="article", source_id="import-source",
+            _snapshot=data,
+        )
+        self.assertEqual(legacy["source_id"], "import-source")
+        another_version = import_local_file(
+            self.vault, self.root / "后来归到旧组.md", kind="article", source_id="import-source",
+            _snapshot=b"A second registered version from a different local filename.",
+        )
+        registry_path = self.vault.source_registry_dir / "import-source.json"
+        before_unrelated = registry_path.read_bytes()
+        unrelated = import_local_file(
+            self.vault, self.root / "其他笔记.md", kind="article", public_safe=True, _snapshot=data,
+        )
+        self.assertRegex(unrelated["source_id"], r"^import-source-[0-9a-f]{12}$")
+        self.assertEqual(unrelated["privacy_scope"], "public")
+        self.assertEqual(registry_path.read_bytes(), before_unrelated)
+
+        for filename, flags in (("旧笔记.md", {}), ("ordinary.md", {"source_id": "import-source"})):
+            with self.subTest(filename=filename):
+                imported = import_local_file(
+                    self.vault, self.root / filename, kind="article", public_safe=True,
+                    _snapshot=data, **flags,
+                )
+                self.assertEqual(imported["source_id"], legacy["source_id"])
+                self.assertEqual(imported["privacy_scope"], "local_only")
+
+        metadata = self.root / another_version["metadata_path"]
+        record = json.loads(metadata.read_text(encoding="utf-8"))
+        del record["details"]["imported_filename"]
+        metadata.write_text(json.dumps(record), encoding="utf-8")
+        uncertain = import_local_file(
+            self.vault, self.root / "历史名称未知.md", kind="article", public_safe=True,
+            _snapshot=b"Different file with ambiguous legacy provenance.",
+        )
+        self.assertEqual(uncertain["source_id"], legacy["source_id"])
+        self.assertEqual(uncertain["privacy_scope"], "local_only")
+
+        migrated_name = import_local_file(self.vault, self.root / "Café 报告.md", kind="article", _snapshot=data)
+        self.assertRegex(migrated_name["source_id"], r"^import-caf-[0-9a-f]{12}$")
+        ascii_source = import_local_file(self.vault, self.root / "Caf.md", kind="article", public_safe=True, _snapshot=data)
+        self.assertEqual(ascii_source["source_id"], "import-caf")
+        reimported = import_local_file(
+            self.vault, self.root / "Cafe\u0301 报告.md", kind="article", public_safe=True,
+            _snapshot=b"New private material.",
+        )
+        self.assertEqual(reimported["source_id"], migrated_name["source_id"])
+        self.assertEqual(reimported["privacy_scope"], "local_only")
+
+        for stem, source_id, public_safe in (
+            ("Résumé 报告", "import-r-sum", True),
+            ("Re\u0301sume\u0301 报告", "import-re-sume", False),
+        ):
+            old = import_local_file(
+                self.vault, self.root / f"{stem}.md", kind="article", source_id=source_id,
+                public_safe=public_safe, _snapshot=data,
+            )
+            self.assertEqual(old["privacy_scope"], "public" if public_safe else "local_only")
+        for stem in ("Résumé 报告", "Re\u0301sume\u0301 报告"):
+            with self.subTest(stem=stem):
+                saved = import_local_file(
+                    self.vault, self.root / f"{stem}.md", kind="article", public_safe=True, _snapshot=data,
+                )
+                self.assertEqual(saved["source_id"], "import-re-sume")
+                self.assertEqual(saved["privacy_scope"], "local_only")
+
+    def test_cli_import_preserves_frontmatter_in_bom_markdown(self) -> None:
+        note = Path(self.tmp.name) / "bom-note.md"
+        document = b"---\ntitle: Original title\n---\n\nOriginal evidence.\n"
+        content = b"\xef\xbb\xbf" + document
+        note.write_bytes(content)
+        proc = subprocess.run(
+            [sys.executable, "-m", "knowledge_wiki", "--vault", str(self.root), "import", str(note), "--kind", "article", "--public-safe"],
+            capture_output=True, text=True, timeout=20,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        result = json.loads(proc.stdout)["data"]
+        self.assertEqual(result["privacy_scope"], "public")
+        self.assertIs(result["public_safe"], True)
+        self.assertEqual((self.root / result["evidence_path"]).read_bytes(), document)
+        self.assertEqual(note.read_bytes(), content)
+
+    def test_reimport_preserves_privacy_from_an_older_version(self) -> None:
+        url = "https://example.org/versioned-original"
+        cases = (
+            ("explicit-private", {"privacy_scope": "local_only"}, "local_only"),
+            ("legacy-local-file", {"public_safe": False, "original_url": "file:///local.md"}, "local_only"),
+            ("legacy-public-url", {"public_safe": False, "original_url": url}, "public"),
+            ("missing", None, "local_only"),
+            ("invalid-json", "invalid JSON", "local_only"),
+            ("invalid-document", [], "local_only"),
+            ("no-privacy-data", {}, "local_only"),
+            ("invalid-scope", {"privacy_scope": "unknown", "original_url": url}, "local_only"),
+            ("invalid-public-safe", {"public_safe": "true", "original_url": url}, "local_only"),
+            ("out-of-bounds", {"privacy_scope": "public"}, "local_only"),
+        )
+        for name, metadata, expected in cases:
+            with self.subTest(name=name):
+                note = Path(self.tmp.name) / f"{name}.md"
+                note.write_text("Historical evidence without later local annotations.\n", encoding="utf-8")
+                historical = import_local_file(self.vault, note, kind="article", original_url=url)
+                note.write_text("Current separate evidence.\n", encoding="utf-8")
+                current = import_local_file(self.vault, note, kind="article", original_url=url)
+                self.assertEqual(current["privacy_scope"], "public")
+
+                path = self.root / historical["metadata_path"]
+                if metadata is None:
+                    path.unlink()
+                elif name == "invalid-json":
+                    path.write_text(metadata, encoding="utf-8")
+                elif name == "out-of-bounds":
+                    registry_path = self.vault.source_registry_dir / f"{historical['source_id']}.json"
+                    registry = json.loads(registry_path.read_text(encoding="utf-8"))
+                    registry["versions"][0]["version"] = "../outside"
+                    registry_path.write_text(json.dumps(registry), encoding="utf-8")
+                else:
+                    path.write_text(json.dumps(metadata), encoding="utf-8")
+
+                note.write_text("Updated copy of the same research material.\n", encoding="utf-8")
+                new = import_local_file(self.vault, note, kind="article", original_url=url, public_safe=True)
+                self.assertEqual(new["privacy_scope"], expected)
+                self.assertEqual(effective_source_privacy_by_id(self.vault, new["source_id"]), expected)
+                self.assertIs(new["public_safe"], expected == "public")
+
+    def test_reused_import_rejects_unreadable_version_metadata(self) -> None:
+        note = Path(self.tmp.name) / "broken-metadata.md"
+        note.write_text("Read-only synthetic evidence.\n", encoding="utf-8")
+        imported = import_local_file(self.vault, note, kind="article", public_safe=True)
+        path = self.root / imported["metadata_path"]
+        path.write_text("null", encoding="utf-8")
+        registry = self.vault.source_registry_dir / f"{imported['source_id']}.json"
+        before = registry.read_bytes()
+
+        with self.assertRaises(WikiError) as caught:
+            import_local_file(self.vault, note, kind="article", public_safe=True)
+        self.assertEqual(caught.exception.error_code, ErrorCode.INVALID_INPUT)
+        self.assertEqual(registry.read_bytes(), before)
+        self.assertEqual(path.read_text(encoding="utf-8"), "null")
+
     def test_model_client_blocks_non_loopback_with_zero_http_and_allows_loopback(self) -> None:
         client = ModelClient("https://api.example.com/v1", "cloud-model")
         with patch.object(client, "_post_chat") as post:
