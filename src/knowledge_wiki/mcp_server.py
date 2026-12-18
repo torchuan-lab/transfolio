@@ -370,9 +370,12 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 "vault": {"type": "string", "description": "Optional Vault path."},
                 "title": {"type": "string", "description": "Optional display title."},
                 "source_id": {"type": "string", "description": "Optional stable source ID override."},
-                "url": {"type": "string", "description": "Optional canonical/original URL."},
+                "url": {"type": "string", "description": "Optional provenance URL to record with the import."},
                 "lang": {"type": "string", "default": "unknown", "description": "Language tag for transcripts."},
-                "public_safe": {"type": "boolean", "default": False, "description": "Mark safe for public evaluation pools."},
+                "public_safe": {
+                    "type": "boolean", "default": False,
+                    "description": "Allow external processing of this import, subject to prior privacy restrictions and Vault policy.",
+                },
             },
             "required": ["path", "kind"],
         },
@@ -1091,7 +1094,8 @@ class KnowledgeWikiMcpServer:
                     source_id=args.get("source_id"),
                     original_url=args.get("url"),
                     language=str(args.get("lang") or "unknown"),
-                    public_safe=bool(args.get("public_safe", False)),
+                    public_safe=args.get("public_safe", False),
+                    local_only=args.get("local_only", False),
                 )
             elif name in ("wiki_validate_digest", "wiki_validate_translation"):
                 source_id = str(args.get("source_id") or "").strip()

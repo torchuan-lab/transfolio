@@ -17,7 +17,11 @@ from knowledge_wiki.auto_digest import (
     CustomCommandDigestRunner,
     run_auto_digest,
 )
-from knowledge_wiki.capture import capture_url, import_local_file
+from knowledge_wiki.capture import (
+    capture_url,
+    import_local_file,
+    read_source_evidence,
+)
 from knowledge_wiki.cli import build_parser
 from knowledge_wiki.clippings import scan_clippings
 from knowledge_wiki.dream import prepare_dream
@@ -109,7 +113,10 @@ class TestPrivacyGate(unittest.TestCase):
 
         note_path = Path(self.tmp.name) / "public-note.md"
         note_path.write_text("Public article sentence verified cleanly.\n", encoding="utf-8")
-        pub = import_local_file(self.vault, note_path, kind="article", source_id="pub-note", original_url="https://example.org/post")
+        pub = import_local_file(
+            self.vault, note_path, kind="article", source_id="pub-note",
+            original_url="https://example.org/post", public_safe=True,
+        )
         self.assertEqual(pub["privacy_scope"], "public")
 
         tightened = import_local_file(self.vault, note_path, kind="article", source_id="pub-note", original_url="https://example.org/post", local_only=True)
@@ -200,6 +207,102 @@ class TestPrivacyGate(unittest.TestCase):
         self.assertEqual((self.root / result["evidence_path"]).read_bytes(), document)
         self.assertEqual(note.read_bytes(), content)
 
+    def _assert_reader_import_access(self, source_id: str, marker: str, *, public: bool) -> None:
+        reader = KnowledgeWikiMcpServer(default_vault=self.root, profile="reader")
+        with patch("knowledge_wiki.mcp_server.read_source_evidence", wraps=read_source_evidence) as read_evidence:
+            response = reader.call_tool("wiki_read_evidence", {"source_id": source_id})
+        self.assertEqual(read_evidence.call_count, int(public))
+        payload = json.loads(response["content"][0]["text"])
+        self.assertIs(response["isError"], not public)
+        if public:
+            self.assertIn(marker, payload["data"]["content"])
+        else:
+            self.assertEqual(payload["error_code"], ErrorCode.PRIVACY_BLOCKED)
+            self.assertNotIn(marker, json.dumps(payload))
+
+    def test_cli_import_provenance_requires_current_public_permission(self) -> None:
+        note = Path(self.tmp.name) / "cli-origin.md"
+        marker = "Synthetic CLI evidence marker."
+        note.write_text(marker, encoding="utf-8")
+        url = "https://example.invalid/cli-origin"
+
+        def run_import(source_id: str, *flags: str) -> tuple[int, dict]:
+            proc = subprocess.run(
+                [sys.executable, "-m", "knowledge_wiki", "--vault", str(self.root), "import",
+                 str(note), "--kind", "article", "--source-id", source_id, "--url", url, *flags],
+                capture_output=True, text=True, timeout=20,
+            )
+            return proc.returncode, json.loads(proc.stdout)
+
+        for source_id, flags, public in (
+            ("cli-default", (), False),
+            ("cli-approved", ("--public-safe",), True),
+            ("cli-default", ("--public-safe",), False),
+            ("cli-approved", (), False),
+        ):
+            with self.subTest(source_id=source_id, flags=flags):
+                code, payload = run_import(source_id, *flags)
+                self.assertEqual(code, 0, payload)
+                self.assertEqual(payload["data"]["privacy_scope"], "public" if public else "local_only")
+                self.assertIs(payload["data"]["public_safe"], public)
+                metadata = json.loads((self.root / payload["data"]["metadata_path"]).read_text(encoding="utf-8"))
+                self.assertEqual(metadata["original_url"], url)
+                self.assertEqual(metadata["canonical_url"], url)
+                self._assert_reader_import_access(source_id, marker, public=public)
+
+        code, payload = run_import("cli-conflict", "--local-only", "--public-safe")
+        self.assertEqual(code, WikiError(ErrorCode.INVALID_INPUT, "").exit_code)
+        self.assertEqual(payload["error_code"], ErrorCode.INVALID_INPUT)
+        self.assertFalse((self.vault.source_registry_dir / "cli-conflict.json").exists())
+
+    def test_mcp_import_provenance_requires_boolean_public_permission(self) -> None:
+        note = Path(self.tmp.name) / "mcp-origin.md"
+        marker = "Synthetic MCP evidence marker."
+        note.write_text(marker, encoding="utf-8")
+        url = "https://example.invalid/mcp-origin"
+        writer = KnowledgeWikiMcpServer(default_vault=self.root, profile="full")
+
+        for source_id, options, public in (
+            ("mcp-default", {}, False),
+            ("mcp-denied", {"public_safe": False}, False),
+            ("mcp-approved", {"public_safe": True}, True),
+            ("mcp-denied", {"public_safe": True}, False),
+            ("mcp-approved", {"public_safe": False}, False),
+        ):
+            with self.subTest(source_id=source_id, options=options):
+                result = writer.call_tool("wiki_import", {
+                    "path": str(note), "kind": "article", "source_id": source_id, "url": url, **options,
+                })
+                self.assertFalse(result["isError"], result)
+                data = json.loads(result["content"][0]["text"])["data"]
+                self.assertEqual(data["privacy_scope"], "public" if public else "local_only")
+                self.assertIs(data["public_safe"], public)
+                metadata = json.loads((self.root / data["metadata_path"]).read_text(encoding="utf-8"))
+                self.assertEqual(metadata["original_url"], url)
+                self._assert_reader_import_access(source_id, marker, public=public)
+
+        opened_paths = []
+        open_path = Path.open
+
+        def record_open(path, *args, **kwargs):
+            opened_paths.append(path)
+            return open_path(path, *args, **kwargs)
+
+        for options in (
+            {"public_safe": "false"}, {"public_safe": 1}, {"public_safe": None},
+            {"public_safe": True, "local_only": True}, {"public_safe": True, "local_only": "false"},
+        ):
+            with self.subTest(options=options), patch.object(Path, "open", record_open):
+                opened_paths.clear()
+                rejected = writer.call_tool("wiki_import", {
+                    "path": str(note), "kind": "article", "source_id": "mcp-rejected", "url": url, **options,
+                })
+                self.assertNotIn(note.resolve(), opened_paths)
+                self.assertTrue(rejected["isError"], rejected)
+                payload = json.loads(rejected["content"][0]["text"])
+                self.assertEqual(payload["error_code"], ErrorCode.INVALID_INPUT)
+                self.assertFalse((self.vault.source_registry_dir / "mcp-rejected.json").exists())
+
     def test_reimport_preserves_privacy_from_an_older_version(self) -> None:
         url = "https://example.org/versioned-original"
         cases = (
@@ -218,9 +321,9 @@ class TestPrivacyGate(unittest.TestCase):
             with self.subTest(name=name):
                 note = Path(self.tmp.name) / f"{name}.md"
                 note.write_text("Historical evidence without later local annotations.\n", encoding="utf-8")
-                historical = import_local_file(self.vault, note, kind="article", original_url=url)
+                historical = import_local_file(self.vault, note, kind="article", original_url=url, public_safe=True)
                 note.write_text("Current separate evidence.\n", encoding="utf-8")
-                current = import_local_file(self.vault, note, kind="article", original_url=url)
+                current = import_local_file(self.vault, note, kind="article", original_url=url, public_safe=True)
                 self.assertEqual(current["privacy_scope"], "public")
 
                 path = self.root / historical["metadata_path"]
@@ -587,7 +690,7 @@ class TestPrivacyGate(unittest.TestCase):
         document.write_text(historical_quote + "\n", encoding="utf-8")
         old = import_local_file(
             self.vault, document, kind="paper", title="Photon metrology history",
-            source_id="photometry", original_url="https://example.org/old",
+            source_id="photometry", original_url="https://example.org/old", public_safe=True,
         )
         private_topic = "photon-history-canary"
         snapshot = prepare_ingest(self.vault, private_topic, ["photometry"], title="Photon metrology history")
@@ -602,7 +705,7 @@ class TestPrivacyGate(unittest.TestCase):
         )
         current = import_local_file(
             self.vault, document, kind="paper", title="Photon metrology follow-up",
-            source_id="photometry", original_url="https://example.org/new",
+            source_id="photometry", original_url="https://example.org/new", public_safe=True,
         )
         old_metadata = (self.root / old["evidence_path"]).with_name("metadata.json")
         fields = json.loads(old_metadata.read_text(encoding="utf-8"))

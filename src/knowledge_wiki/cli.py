@@ -266,7 +266,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_imp.add_argument(
         "--source-id", default=None, help="Optional stable source ID override."
     )
-    p_imp.add_argument("--url", default=None, help="Optional canonical/original URL.")
+    p_imp.add_argument("--url", default=None, help="Optional provenance URL to record with the import.")
     p_imp.add_argument(
         "--lang",
         default="unknown",
@@ -275,9 +275,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_imp.add_argument(
         "--public-safe",
         action="store_true",
-        help="Mark imported material as safe for Phase 2 public training pools (default: false).",
+        help="Allow external processing of this import, subject to prior privacy restrictions and Vault policy.",
     )
-    p_imp.add_argument("--local-only", action="store_true", help="Keep this source local-only.")
+    p_imp.add_argument(
+        "--local-only", action="store_true", help="Keep this import local-only (default). Incompatible with --public-safe.",
+    )
 
     # folio validate-digest <source-id> <digest.md>
     p_val = sub.add_parser(

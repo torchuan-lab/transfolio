@@ -720,6 +720,10 @@ def import_local_file(
     _snapshot: bytes | None = None,
 ) -> dict[str, Any]:
     """Import an existing local Markdown, text, subtitle, or transcript JSON file into sources/."""
+    if not isinstance(public_safe, bool) or not isinstance(local_only, bool):
+        raise WikiError(ErrorCode.INVALID_INPUT, "public_safe and local_only must be booleans.")
+    if public_safe and local_only:
+        raise WikiError(ErrorCode.INVALID_INPUT, "local_only and public_safe cannot both be true.")
     if kind not in ("paper", "transcript", "article"):
         raise WikiError(
             ErrorCode.INVALID_INPUT,
@@ -845,7 +849,7 @@ def import_local_file(
         warnings=warnings,
     )
     result = _persist_capture_payload(
-        vault, payload, language=language, local_only=local_only, preserve_import_privacy=True,
+        vault, payload, language=language, local_only=not public_safe, preserve_import_privacy=True,
     )
     result["adapter"] = "manual-import"
     return result
