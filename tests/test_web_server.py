@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import base64
+import contextlib
 import http.client
+import io
 import json
 import re
 import shutil
@@ -19,10 +21,12 @@ from unittest.mock import Mock, patch
 
 from knowledge_wiki.adapters import CapturePayload
 from knowledge_wiki.capture import capture_url, import_local_file
+from knowledge_wiki.cli import main as cli_main
 from knowledge_wiki.errors import ErrorCode, WikiError
 from knowledge_wiki.human_format import render_human_response
 from knowledge_wiki.runtime import (
     PiModelClient,
+    resolve_runtime_client,
     run_dream_synthesis,
     run_grounded_qa,
     run_topic_synthesis,
@@ -958,6 +962,68 @@ class CompanionWebServerTests(unittest.TestCase):
         done = re.search(r"^event: done\ndata: (.+)$", raw_sse.decode("utf-8"), re.MULTILINE)
         self.assertIsNotNone(done, raw_sse)
         return json.loads(done.group(1))["result"]
+
+    def test_ask_entry_points_expand_scope_only_for_one_request(self) -> None:
+        quote = "Crystal lattice calibration was measured on the MLX platform."
+        unrelated = "Dahlias grew taller in the north garden."
+        for source_id, text in (("calibration", quote), ("garden", unrelated)):
+            note = self.vault.root / f"{source_id}.md"
+            note.write_text(text + "\n", encoding="utf-8")
+            import_local_file(self.vault, note, kind="article", source_id=source_id, public_safe=True)
+
+        def ask_cli(question: str, include: bool | None) -> dict[str, Any]:
+            out = io.StringIO()
+            args = ["--vault", str(self.vault.root), "ask", question, "--backend", "api"]
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+                code = cli_main(args + (["--include-sources"] if include else []))
+            self.assertEqual(code, 0, out.getvalue())
+            return json.loads(out.getvalue())["data"]
+
+        def ask_web(question: str, include: bool | None) -> dict[str, Any]:
+            options = {"include_sources": include} if include is not None else {}
+            return self._completed_source_job("/api/ask", {"question": question, "backend": "api", **options})
+
+        def resolve(client, *args, **kwargs):
+            kwargs["client_override"] = client
+            return resolve_runtime_client(*args, **kwargs)
+
+        bound_id = self.src["source_id"]
+        for ask in (ask_cli, ask_web):
+            for question, include, expected in (
+                ("crystal lattice calibration", None, []),
+                ("crystal lattice calibration", True, ["calibration"]),
+                ("crystal lattice calibration", None, []),
+                ("crystal lattice calibration", False, []),
+                ("MLX", None, [bound_id]),
+                ("MLX", True, [bound_id, "calibration"]),
+            ):
+                with self.subTest(entry=ask.__name__, question=question, include_sources=include):
+                    client = _StubModelClient([{"answer_markdown": "", "citations": []}])
+                    client.endpoint = "https://model.example.invalid/v1"
+                    with patch("knowledge_wiki.runtime.resolve_runtime_client", side_effect=partial(resolve, client)) as route:
+                        result = ask(question, include)
+                    self.assertEqual([source["source_id"] for source in result["grounded_sources"]], expected)
+                    if expected:
+                        route.assert_called_once()
+                        self.assertEqual(len(client.calls), 1)
+                        prompt = client.calls[0]["messages"][1]["content"]
+                        self.assertEqual(quote in prompt, include is True)
+                        self.assertNotIn(unrelated, prompt)
+                    else:
+                        route.assert_not_called()
+                        self.assertEqual(client.calls, [])
+
+    def test_ask_web_rejects_non_boolean_scope_before_starting_a_job(self) -> None:
+        headers = {"X-TransFolio-Token": self.server.auth_token}
+        with patch.object(self.server.jobs, "start", return_value={}) as start:
+            for value in ("true", 1, None):
+                with self.subTest(value=value):
+                    status, _, raw = self._request(
+                        "POST", "/api/ask", body={"question": "MLX", "include_sources": value}, headers=headers,
+                    )
+                    self.assertEqual(status, 400, raw)
+                    self.assertEqual(json.loads(raw)["error_code"], "INVALID_INPUT")
+            start.assert_not_called()
 
     def test_dream_web_previews_require_boolean_opt_in_and_do_not_write(self) -> None:
         def snapshot():

@@ -1940,6 +1940,13 @@ function renderAskView() {
             </button>
           </div>
         </div>
+        <div>
+          <label class="toggle-chip">
+            <input type="checkbox" id="ask-include-sources" autocomplete="off" aria-describedby="ask-scope-hint" ${loading ? "disabled" : ""} />
+            <span>本次纳入相关补充资料</span>
+          </label>
+          <p class="form-hint" id="ask-scope-hint">默认仅使用相关已发布专题及其绑定证据。外部后端可能处理本次提问、相关专题正文和证据摘录。私密内容仅允许本地模型处理。</p>
+        </div>
       </section>
 
       ${
@@ -1988,7 +1995,7 @@ function renderAskView() {
           }
         </article>`
           : `<div class="empty-state">
-              <p>提问或切换上方「X 长推 / 公众号 / 小红书 / 备忘录」模式，从你积累的 <strong>${state.bootstrap?.status?.sources_count ?? 0}</strong> 份资料中一键提炼带溯源引文的初稿。</p>
+              <p>提出研究问题，或选择创作模式生成带引文的初稿。</p>
             </div>`
       }
     </div>
@@ -2044,6 +2051,7 @@ function renderAskView() {
 async function submitAsk() {
   const q = state.ask.question.trim();
   if (!q || state.ask.loading) return;
+  const includeSources = document.getElementById("ask-include-sources").checked;
   state.ask.loading = true;
   renderAskView();
   try {
@@ -2053,6 +2061,7 @@ async function submitAsk() {
         question: q,
         mode: state.ask.mode,
         backend: state.ask.backend,
+        include_sources: includeSources,
       })
     );
     state.ask.result = res;

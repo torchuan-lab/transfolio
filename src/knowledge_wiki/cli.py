@@ -1054,7 +1054,16 @@ def build_parser() -> argparse.ArgumentParser:
         default="qa",
         help="Output preset (default: qa).",
     )
-    p_ask.add_argument("--backend", choices=["auto", "pi", "api", "local"], default=None)
+    p_ask.add_argument(
+        "--include-sources",
+        action="store_true",
+        help="Include relevant supplemental sources for this question. By default, use published topics and their bound evidence.",
+    )
+    p_ask.add_argument(
+        "--backend",
+        choices=["auto", "pi", "api", "local"],
+        help="Inference backend. Remote backends may process the question, matched topic text, and evidence excerpts where privacy rules allow.",
+    )
     p_ask.add_argument("--pi-model", default=None, help="Optional pi model pattern.")
 
     p_ui = sub.add_parser(
@@ -1339,6 +1348,7 @@ def main(argv: list[str] | None = None) -> int:
                 vault,
                 args.question,
                 mode=args.mode,
+                include_sources=args.include_sources,
                 backend=args.backend,
                 pi_model=args.pi_model,
                 progress_fn=_stderr_progress,

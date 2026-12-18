@@ -822,6 +822,9 @@ class _CompanionHandler(BaseHTTPRequestHandler):
             if path == "/api/ask":
                 question = str(body.get("question") or "").strip()
                 mode = str(body.get("mode") or "qa")
+                include_sources = body.get("include_sources", False)
+                if not isinstance(include_sources, bool):
+                    raise WikiError(ErrorCode.INVALID_INPUT, "include_sources must be a boolean.")
                 backend = body.get("backend")
                 pi_model = body.get("pi_model")
                 if not question:
@@ -832,6 +835,7 @@ class _CompanionHandler(BaseHTTPRequestHandler):
                         vault,
                         question,
                         mode=mode,
+                        include_sources=include_sources,
                         backend=backend,
                         pi_model=pi_model,
                         progress_fn=emit,
