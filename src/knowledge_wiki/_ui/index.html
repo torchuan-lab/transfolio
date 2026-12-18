@@ -106,14 +106,15 @@
             placeholder="粘贴 YouTube、播客、arXiv 或网页链接一键投喂，或拖入 PDF / Markdown…"
             aria-label="投喂 URL"
           />
-          <label class="toggle-chip" title="仅本地处理：绝不发送至外部云端模型">
+          <label class="toggle-chip" title="仅本地处理这条链接">
             <input type="checkbox" id="quick-capture-local" />
-            <span>仅本地</span>
+            <span>链接仅本地</span>
           </label>
           <button type="submit" class="btn-primary btn-sm" id="btn-quick-capture">采集</button>
-          <button type="button" class="btn-subtle btn-sm" id="btn-upload-trigger" title="导入本地 PDF / Markdown / 文本">
+          <button type="button" class="btn-subtle btn-sm" id="btn-upload-trigger" title="导入文件并仅在本地处理" aria-label="导入文件（仅本地）">
             导入文件
           </button>
+          <button type="button" class="btn-subtle btn-sm" id="btn-import-options" title="文件导入选项" aria-label="文件导入选项" aria-haspopup="dialog">选项</button>
           <input type="file" id="hidden-file-input" accept=".pdf,.md,.markdown,.txt" hidden />
         </form>
 
@@ -177,11 +178,29 @@
     </div>
   </div>
 
+  <dialog id="file-import-options" aria-labelledby="file-import-title">
+    <form class="modal-dialog" method="dialog">
+      <div class="modal-head">
+        <h3 class="modal-title" id="file-import-title">文件导入选项</h3>
+      </div>
+      <div class="modal-body form-field">
+        <p>授权后，所选文件可在后续任务中交给已配置的外部模型。下一次导入仍默认仅本地。导入操作不会将文件发布到网上。</p>
+        <label for="external-file-input">选择文件，或拖入一个文件</label>
+        <input type="file" id="external-file-input" accept=".pdf,.md,.markdown,.txt" />
+        <p id="file-import-error" role="status"></p>
+      </div>
+      <div class="modal-foot">
+        <button class="btn-subtle" autofocus>取消</button>
+        <button type="button" class="btn-primary" id="btn-allow-external" disabled>允许外部模型处理此文件</button>
+      </div>
+    </form>
+  </dialog>
+
   <!-- Drag & Drop Overlay -->
   <div class="drop-veil" id="drop-veil" hidden>
     <div class="drop-veil-card">
       <div class="drop-veil-icon">⇪</div>
-      <h3>松手即导入到 TransFolio</h3>
+      <h3>松手后仅本地导入</h3>
       <p>支持本地 PDF 论文、Markdown 笔记、会议纪要与纯文本</p>
     </div>
   </div>

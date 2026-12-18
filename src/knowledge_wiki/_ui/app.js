@@ -13,7 +13,7 @@ const state = {
   bootstrap: null,
   briefing: { period: "daily", key: "", data: null, loading: false },
   wiki: { topics: [], pending: [], recent: [], lint: null, activeId: null, activeTopic: null },
-  dream: { scan: null, lastRun: null, aiRouter: true, backend: "auto", maxTopics: 3, buildBriefing: true },
+  dream: { scan: null, lastRun: null, aiRouter: false, backend: "auto", maxTopics: null, buildBriefing: true },
   sources: {
     subtab: "library",
     items: [],
@@ -227,10 +227,14 @@ function renderRailStatus(boot) {
         `<li><span class="dot ${r.cls}"></span><span class="st-name">${escapeHtml(r.name)}</span><span class="st-val" title="${escapeHtml(r.val)}">${escapeHtml(r.val)}</span></li>`
     )
     .join("");
+}
 
-  if (cfg.runtime_backend) {
-    state.dream.backend = cfg.runtime_backend;
-    state.ask.backend = cfg.runtime_backend;
+function applyRuntimeBackend(backend) {
+  state.dream.backend = backend;
+  state.ask.backend = backend;
+  for (const id of ["dream-backend", "ask-backend"]) {
+    const select = document.getElementById(id);
+    if (select) select.value = backend;
   }
 }
 
@@ -1054,7 +1058,7 @@ async function loadDreamView() {
   renderDreamView();
   if (!state.dream.scan) {
     try {
-      state.dream.scan = await apiGet("/api/dream/scan?ai_router=0");
+      state.dream.scan = await apiGet("/api/dream/scan");
       const cnt = state.dream.scan?.candidates_count ?? 0;
       document.getElementById("nav-badge-dream").textContent = cnt > 0 ? String(cnt) : "";
       renderDreamView();
@@ -1068,6 +1072,14 @@ function renderDreamView() {
   const lastRun = state.dream.lastRun;
   const cfg = state.bootstrap?.dream_config || {};
   const cands = scan?.candidates || [];
+  const dreamSkipMessages = {
+    dream_disabled: "已关闭自动 Dreaming。",
+    budget_exhausted: "本次或今日专题额度已用完。",
+    cooldown: "候选专题仍在冷却期。",
+    dream_in_progress: "已有一次 Dreaming 正在运行。",
+    no_candidates: "当前没有合格候选。",
+    candidate_unavailable: "该专题已不在可执行的规则候选中。",
+  };
 
   ws.innerHTML = `
     <div class="view-wrap">
@@ -1075,12 +1087,12 @@ function renderDreamView() {
         <div>
           <div class="kicker">TWO-STAGE AUTONOMOUS CONSOLIDATION</div>
           <h1>Dreaming 自动消化引擎</h1>
-          <div class="masthead-sub">第一阶段 0-token 规则巡检（过期/漂移/实体聚类）+ 第二阶段 AI 跨语言语义路由</div>
+          <div class="masthead-sub">规则预览零模型调用。语义预览向所选后端发送最多 40 个专题和 30 份近期资料的标题、标签、摘要等元数据。预览只读。</div>
         </div>
         <div class="masthead-actions">
-          <button type="button" class="btn-subtle" id="btn-dream-scan-rule">快速规则扫描</button>
-          <button type="button" class="btn-subtle" id="btn-dream-scan-ai">✦ AI 语义聚类扫描</button>
-          <button type="button" class="btn-primary" id="btn-dream-run">▶ 一键自动消化</button>
+          <button type="button" class="btn-subtle" id="btn-dream-scan-rule">规则预览</button>
+          <button type="button" class="btn-subtle" id="btn-dream-scan-ai">AI 语义预览</button>
+          <button type="button" class="btn-primary" id="btn-dream-run">执行 Dreaming</button>
         </div>
       </header>
 
@@ -1093,18 +1105,18 @@ function renderDreamView() {
                 .map((b) => `<option value="${b}" ${state.dream.backend === b ? "selected" : ""}>${b}</option>`)
                 .join("")}
             </select>
-            <div class="form-hint">local 使用本机 oMLX（$0 费用）；pi/api 使用云端大模型</div>
+            <div class="form-hint">local 使用本机模型。auto 按配置选择后端，pi 和 api 可使用外部模型。外部调用可能计费。</div>
           </div>
           <div class="form-field">
             <label for="dream-max">单次最多处理专题数</label>
-            <input id="dream-max" type="number" min="1" max="10" class="field-input" value="${state.dream.maxTopics || cfg.max_topics_per_run || 3}" />
+            <input id="dream-max" type="number" min="0" max="${cfg.max_topics_per_run ?? 3}" class="field-input" value="${state.dream.maxTopics ?? cfg.max_topics_per_run ?? 3}" />
             <div class="form-hint">每日上限：${cfg.max_topics_per_day ?? 5}，冷却：${cfg.cooldown_hours ?? 12}h</div>
           </div>
           <div class="form-field">
             <label>高级选项</label>
             <label class="toggle-chip" style="padding-left:0">
               <input type="checkbox" id="dream-ai-toggle" ${state.dream.aiRouter ? "checked" : ""} />
-              <span>启用第二阶段 AI 语义路由</span>
+              <span>执行时额外调用 AI 语义路由</span>
             </label>
             <label class="toggle-chip" style="padding-left:0">
               <input type="checkbox" id="dream-brief-toggle" ${state.dream.buildBriefing ? "checked" : ""} />
@@ -1112,6 +1124,7 @@ function renderDreamView() {
             </label>
           </div>
         </div>
+        <p class="form-hint">执行会向所选后端发送待处理专题和引用资料的证据片段。验证通过后，按知识库的审核设置生成提案或写入 Wiki。额度按专题数计算，模型可能多次调用。</p>
       </section>
 
       ${
@@ -1122,6 +1135,7 @@ function renderDreamView() {
             <div class="autolog-title">最近一次 Dreaming 执行结果</div>
             <span class="mono-dim">完成 ${lastRun.executed?.length || 0} · 失败 ${lastRun.failed?.length || 0} · 延后 ${lastRun.deferred?.length || 0}</span>
           </div>
+          ${lastRun.skipped_reason ? `<p>${escapeHtml(dreamSkipMessages[lastRun.skipped_reason] || lastRun.skipped_reason)}</p>` : ""}
           <div class="autolog-list">
             ${(lastRun.executed || [])
               .map(
@@ -1175,7 +1189,7 @@ function renderDreamView() {
                     </div>
                     <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center">
                       ${(c.triggers || []).map((tr) => `<span class="badge badge-neutral">${escapeHtml(tr)}</span>`).join("")}
-                      <button type="button" class="btn-xs btn-primary btn-run-single-cand" data-idx="${idx}">立即合成/更新</button>
+                      ${(c.triggers || []).some((trigger) => !trigger.startsWith("AI_")) ? `<button type="button" class="btn-xs btn-primary btn-run-single-cand" data-idx="${idx}">执行规则候选</button>` : ""}
                     </div>
                   </div>
                   <div style="font-size:13px;color:var(--ink-secondary)">
@@ -1191,20 +1205,20 @@ function renderDreamView() {
                 .join("")}
             </div>`
           : `<div class="empty-state">
-              <p>当前规则队列为空。你可以点击右上角 <strong>「✦ AI 语义聚类扫描」</strong>，让本地 oMLX 或云端模型跨中英文自动发现新专题聚类。</p>
+              <p>当前没有候选。可选择 AI 语义预览来查找更多相关资料。</p>
             </div>`
       }
     </div>
   `;
 
   document.getElementById("dream-backend").onchange = (e) => (state.dream.backend = e.target.value);
-  document.getElementById("dream-max").onchange = (e) => (state.dream.maxTopics = Math.max(1, Number(e.target.value) || 3));
+  document.getElementById("dream-max").onchange = (e) => (state.dream.maxTopics = Math.trunc(Math.max(0, Number(e.target.value))));
   document.getElementById("dream-ai-toggle").onchange = (e) => (state.dream.aiRouter = e.target.checked);
   document.getElementById("dream-brief-toggle").onchange = (e) => (state.dream.buildBriefing = e.target.checked);
 
   document.getElementById("btn-dream-scan-rule").onclick = async () => {
     try {
-      state.dream.scan = await apiGet("/api/dream/scan?ai_router=0&force=1");
+      state.dream.scan = await apiGet("/api/dream/scan");
       document.getElementById("nav-badge-dream").textContent = String(state.dream.scan.candidates_count || "");
       renderDreamView();
       showToast("规则扫描完成", `发现 ${state.dream.scan.candidates_count} 个候选`, "ok");
@@ -1217,7 +1231,7 @@ function renderDreamView() {
     try {
       const res = await runJobWithSSE(
         "AI 语义路由扫描",
-        apiPost("/api/dream/scan", { ai_router: true, backend: state.dream.backend, force: true })
+        apiPost("/api/dream/scan", { ai_router: true, backend: state.dream.backend })
       );
       state.dream.scan = res;
       document.getElementById("nav-badge-dream").textContent = String(res?.candidates_count || "");
@@ -1234,11 +1248,11 @@ function renderDreamView() {
           ai_router: state.dream.aiRouter,
           backend: state.dream.backend,
           build_briefing: state.dream.buildBriefing,
-          force: true,
         })
       );
       state.dream.lastRun = res;
       await refreshBootstrap();
+      state.dream.scan = await apiGet("/api/dream/scan");
       renderDreamView();
     } catch (_) {}
   };
@@ -1249,21 +1263,18 @@ function renderDreamView() {
       if (!c) return;
       try {
         const res = await runJobWithSSE(
-          `合成专题 ${c.topic_id}`,
-          apiPost("/api/synthesize", {
+          `执行专题 ${c.topic_id}`,
+          apiPost("/api/dream/run", {
             topic_id: c.topic_id,
-            title: c.title || c.topic_id,
-            page_type: c.page_type || "synthesis",
-            source_ids: c.add_source_ids || [],
-            focus: (c.reasons || []).join("; "),
+            max_topics: state.dream.maxTopics,
             backend: state.dream.backend,
+            build_briefing: state.dream.buildBriefing,
           })
         );
+        state.dream.lastRun = res;
         await refreshBootstrap();
-        if (res?.topic_id) {
-          state.wiki.activeId = res.topic_id;
-          switchView("wiki");
-        }
+        state.dream.scan = await apiGet("/api/dream/scan");
+        renderDreamView();
       } catch (_) {}
     };
   });
@@ -2082,6 +2093,9 @@ async function openSettingsModal() {
     }
     try {
       await apiPost("/api/config", payload);
+      if (payload.runtime_backend !== (cfg.runtime_backend || "auto")) {
+        applyRuntimeBackend(payload.runtime_backend);
+      }
       closeModal();
       showToast("配置已保存", "写入 .knowledge-wiki/config.json", "ok");
       await refreshBootstrap();
@@ -2095,13 +2109,12 @@ async function openSettingsModal() {
 // File Import (Drag-and-Drop or File Picker)
 // ---------------------------------------------------------------------------
 
-async function handleFileImport(file) {
+async function handleFileImport(file, publicSafe = false) {
   if (!file) return;
   if (file.size > 20 * 1024 * 1024) {
     showToast("文件过大", "单文件上限 20 MB", "err");
     return;
   }
-  const localOnly = document.getElementById("quick-capture-local").checked;
   const buf = await file.arrayBuffer();
   const bytes = new Uint8Array(buf);
   let binary = "";
@@ -2110,14 +2123,17 @@ async function handleFileImport(file) {
   }
   const b64 = btoa(binary);
   try {
-    await runJobWithSSE(
+    const result = await runJobWithSSE(
       `导入 ${file.name}`,
       apiPost("/api/import", {
         filename: file.name,
         content_base64: b64,
-        local_only: localOnly,
+        ...(publicSafe ? { public_safe: true } : {}),
       })
     );
+    if (publicSafe && result?.privacy_scope === "local_only") {
+      showToast("已仅本地导入", "现有资料或知识库的隐私设置优先。", "ok");
+    }
     await refreshBootstrap();
     if (state.view === "sources") await loadSourcesView();
     if (state.view === "briefing") await loadBriefingView();
@@ -2190,11 +2206,32 @@ function wireChrome() {
     fileInput.value = "";
   };
 
+  const fileOptions = document.getElementById("file-import-options");
+  const externalInput = document.getElementById("external-file-input");
+  const allowExternal = document.getElementById("btn-allow-external");
+  const importError = document.getElementById("file-import-error");
+  const updateImportPermission = () => {
+    allowExternal.disabled = externalInput.files.length !== 1;
+    importError.textContent = "";
+  };
+  document.getElementById("btn-import-options").onclick = () => {
+    externalInput.value = "";
+    updateImportPermission();
+    fileOptions.showModal();
+  };
+  externalInput.onchange = updateImportPermission;
+  allowExternal.onclick = () => {
+    const file = externalInput.files[0];
+    if (!file || externalInput.files.length !== 1) return;
+    fileOptions.close();
+    handleFileImport(file, true);
+  };
+
   // Drag & drop PDF/MD onto window
   let dragDepth = 0;
   const veil = document.getElementById("drop-veil");
   window.addEventListener("dragenter", (e) => {
-    if (e.dataTransfer?.types?.includes("Files")) {
+    if (!fileOptions.open && e.dataTransfer?.types?.includes("Files")) {
       dragDepth++;
       veil.hidden = false;
     }
@@ -2210,8 +2247,24 @@ function wireChrome() {
     e.preventDefault();
     dragDepth = 0;
     veil.hidden = true;
-    const file = e.dataTransfer?.files?.[0];
-    if (file) handleFileImport(file);
+    const files = e.dataTransfer?.files;
+    if (!files?.length) return;
+    if (files.length > 1) {
+      if (fileOptions.open) {
+        externalInput.value = "";
+        updateImportPermission();
+        importError.textContent = "请一次选择或拖入一个文件。";
+      } else {
+        showToast("请一次导入一个文件", "", "err");
+      }
+      return;
+    }
+    if (fileOptions.open) {
+      externalInput.files = files;
+      updateImportPermission();
+    } else {
+      handleFileImport(files[0]);
+    }
   });
 
   // Evidence Drawer controls
@@ -2250,7 +2303,8 @@ function wireChrome() {
 async function main() {
   wireChrome();
   try {
-    await refreshBootstrap();
+    const boot = await refreshBootstrap();
+    applyRuntimeBackend(boot.config?.runtime_backend || "auto");
     // Pre-fetch sources list in background so Evidence Drawer knows digest availability
     apiGet("/api/sources")
       .then((d) => {

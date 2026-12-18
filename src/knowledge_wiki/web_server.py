@@ -32,7 +32,7 @@ from .auto_dream import (
 from .briefing import _issue_keys, _read_issue, build_briefing, show_briefing
 from .capture import capture_url, import_local_file, read_source_evidence
 from .errors import ErrorCode, WikiError
-from .evidence import _component
+from .evidence import _component, validate_topic_id
 from .feed_sync import sync_subscriptions
 from .feeds import (
     add_subscription,
@@ -634,15 +634,9 @@ class _CompanionHandler(BaseHTTPRequestHandler):
 
             if path == "/api/dream/scan":
                 days_raw = q1("days")
-                ai_raw = q1("ai_router", "0")
-                backend = q1("backend")
-                force = q1("force", "0") in {"1", "true", "yes"}
                 data = scan_dream_candidates(
                     vault,
                     days=int(days_raw) if days_raw is not None and str(days_raw).isdigit() else None,
-                    use_ai_router=ai_raw in {"1", "true", "yes"},
-                    backend=backend,
-                    force=force,
                 )
                 self._send_json({"ok": True, "data": data})
                 return
@@ -721,7 +715,12 @@ class _CompanionHandler(BaseHTTPRequestHandler):
                 raw_b64 = str(body.get("content_base64") or "")
                 kind = str(body.get("kind") or ("paper" if filename.lower().endswith(".pdf") else "article"))
                 title = body.get("title") or Path(filename).stem
-                local_only = bool(body.get("local_only", False))
+                for field in ("local_only", "public_safe"):
+                    if field in body and not isinstance(body[field], bool):
+                        raise WikiError(ErrorCode.INVALID_INPUT, f"{field} must be a boolean.")
+                public_safe = body.get("public_safe", False)
+                if public_safe and body.get("local_only", False):
+                    raise WikiError(ErrorCode.INVALID_INPUT, "local_only and public_safe cannot both be true.")
                 if not raw_b64:
                     raise WikiError(ErrorCode.INVALID_INPUT, "Missing file content_base64.")
                 file_bytes = base64.b64decode(raw_b64)
@@ -736,27 +735,25 @@ class _CompanionHandler(BaseHTTPRequestHandler):
                             tmp_file,
                             kind=kind,
                             title=str(title),
-                            public_safe=not local_only,
-                            local_only=local_only,
+                            public_safe=public_safe,
+                            local_only=not public_safe,
                         )
 
                 self._send_json({"ok": True, "data": self.server.jobs.start("import", work)})
                 return
 
             if path == "/api/dream/scan":
-                ai_router = bool(body.get("ai_router", True))
+                ai_router = body.get("ai_router") is True
                 backend = body.get("backend")
                 days = body.get("days")
-                force = bool(body.get("force", False))
 
                 def work(emit: Callable[[str], None]) -> Any:
-                    emit("Scanning rule triggers and semantic clusters...")
+                    emit("Scanning rule triggers and semantic clusters..." if ai_router else "Scanning rule triggers...")
                     return scan_dream_candidates(
                         vault,
                         days=int(days) if isinstance(days, int) else None,
                         use_ai_router=ai_router,
                         backend=backend,
-                        force=force,
                     )
 
                 self._send_json({"ok": True, "data": self.server.jobs.start("dream_scan", work)})
@@ -764,22 +761,32 @@ class _CompanionHandler(BaseHTTPRequestHandler):
 
             if path == "/api/dream/run":
                 max_topics = body.get("max_topics")
-                ai_router = body.get("ai_router")
+                topic_id = body.get("topic_id")
+                ai_router = body.get("ai_router") is True
+                if "dry_run" in body and not isinstance(body["dry_run"], bool):
+                    raise WikiError(ErrorCode.INVALID_INPUT, "dry_run must be a boolean.")
+                dry_run = body.get("dry_run") is True
                 include_new = body.get("include_new_topics")
                 backend = body.get("backend")
                 pi_model = body.get("pi_model")
-                force = bool(body.get("force", False))
                 build_brief = bool(body.get("build_briefing", True))
+                if topic_id is not None:
+                    if not isinstance(topic_id, str):
+                        raise WikiError(ErrorCode.INVALID_INPUT, "topic_id must be a string.")
+                    validate_topic_id(topic_id)
+                    if ai_router:
+                        raise WikiError(ErrorCode.INVALID_INPUT, "Single-topic Dreaming uses rule candidates.")
 
                 def work(emit: Callable[[str], None]) -> Any:
                     return run_auto_dream(
                         vault,
-                        max_topics=int(max_topics) if isinstance(max_topics, int) else None,
-                        use_ai_router=ai_router if isinstance(ai_router, bool) else None,
+                        max_topics=max_topics if type(max_topics) is int else None,
+                        topic_id=topic_id,
+                        use_ai_router=ai_router,
                         include_new_topics=include_new if isinstance(include_new, bool) else None,
                         backend=backend,
                         pi_model=pi_model,
-                        force=force,
+                        dry_run=dry_run,
                         build_briefing_after=build_brief,
                         progress_fn=emit,
                     )
@@ -905,7 +912,7 @@ class _CompanionHandler(BaseHTTPRequestHandler):
                 return
 
             if path == "/api/feeds/sync":
-                run_dream = bool(body.get("dream", False))
+                run_dream = body.get("dream") is True
                 build_brief = bool(body.get("build_briefing", True))
                 sub_id = body.get("sub_id") or None
 
@@ -918,6 +925,8 @@ class _CompanionHandler(BaseHTTPRequestHandler):
                         include_clippings=True,
                         build_briefing=build_brief,
                         run_dream=run_dream,
+                        dream_ai_router=body.get("dream_ai_router") is True,
+                        dream_backend=body.get("dream_backend"),
                     )
 
                 self._send_json({"ok": True, "data": self.server.jobs.start("feed_sync", work)})

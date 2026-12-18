@@ -9,18 +9,37 @@ import re
 import tempfile
 import threading
 import unittest
+from functools import partial
 from pathlib import Path
 from typing import Any
+from unittest.mock import Mock, patch
 
-from knowledge_wiki.capture import import_local_file
-from knowledge_wiki.errors import WikiError
-from knowledge_wiki.runtime import run_grounded_qa, run_topic_synthesis
-from knowledge_wiki.vault import init_vault, load_vault, run_git
+from knowledge_wiki.adapters import CapturePayload
+from knowledge_wiki.capture import capture_url, import_local_file
+from knowledge_wiki.errors import ErrorCode, WikiError
+from knowledge_wiki.runtime import (
+    PiModelClient,
+    run_dream_synthesis,
+    run_grounded_qa,
+    run_topic_synthesis,
+)
+from knowledge_wiki.vault import (
+    init_vault,
+    load_vault,
+    read_vault_config,
+    run_git,
+    save_vault_config,
+)
 from knowledge_wiki.web_server import (
     TransFolioWebServer,
     start_companion_server,
     ui_assets_dir,
 )
+
+if __package__:
+    from .test_privacy_gate import _minimal_pdf_bytes
+else:
+    from test_privacy_gate import _minimal_pdf_bytes
 
 
 class _StubModelClient:
@@ -184,6 +203,329 @@ class GroundedQATests(unittest.TestCase):
             self.assertEqual(qa_client.calls[0]["privacy_scope"], "local_only")
             self.assertTrue(res["citations"][0]["verified"])
 
+    def test_grounded_qa_matches_english_words_adjacent_to_cjk(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            vault, _, _ = _setup_vault_with_topic(root)
+            doc = root / "sample.md"
+            cases = (
+                ("private-memo", "Quarterly report", "英伟达预计revenue guidance同比增长。", False),
+                ("public-note", "Company comparison", "比较NVIDIA与Tesla过往十年。", True),
+                ("public-title", "探讨TSMC和Samsung", "A second observation.", True),
+            )
+            sources = {}
+            for sid, title, body, public_safe in cases:
+                doc.write_text(body + "\n", encoding="utf-8")
+                sources[sid] = import_local_file(
+                    vault, doc, kind="article", source_id=sid, title=title, public_safe=public_safe,
+                )
+
+            for question, sid, scope in (
+                ("revenue guidance", "private-memo", "local_only"),
+                ("NVIDIA", "public-note", "public"),
+                ("Tesla", "public-note", "public"),
+                ("比较NVIDIA与Tesla", "public-note", "public"),
+                ("TSMC", "public-title", "public"),
+            ):
+                with self.subTest(question=question):
+                    client = _StubModelClient([{"answer_markdown": "", "citations": []}])
+                    result = run_grounded_qa(vault, question, client=client)
+                    self.assertEqual([item["source_id"] for item in result["grounded_sources"]], [sid])
+                    self.assertEqual(client.calls[0]["privacy_scope"], scope)
+
+            source = sources["public-note"]
+            title = "比较NVIDIA与Tesla"
+            quote = "比较NVIDIA与Tesla过往十年。"
+            candidate = (
+                f"---\ntitle: {title}\nsummary: Comparative research.\ntags: [research]\n---\n\n"
+                f"Corporate comparison [S1].\n\n## Sources\n\n"
+                f'- [S1] `public-note` (`{source["version"]}`): "{quote}"\n'
+            )
+            run_topic_synthesis(
+                vault, "public-comparison", ["public-note"], title=title,
+                client=_StubModelClient([{"candidate_markdown": candidate, "summary_markdown": "- Added study."}]),
+            )
+            client = _StubModelClient([{"answer_markdown": "", "citations": []}])
+            result = run_grounded_qa(vault, "NVIDIA", include_sources=False, client=client)
+            self.assertEqual([item["topic_id"] for item in result["grounded_topics"]], ["public-comparison"])
+            self.assertEqual([item["source_id"] for item in result["grounded_sources"]], ["public-note"])
+
+            with patch("knowledge_wiki.runtime.resolve_runtime_client") as route:
+                result = run_grounded_qa(vault, "NVID", client=_StubModelClient([]))
+            route.assert_not_called()
+            self.assertEqual(result["grounded_sources"], [])
+
+            remote = _StubModelClient([])
+            remote.endpoint = "https://model.example.invalid/v1"
+            with self.assertRaises(WikiError) as blocked:
+                run_grounded_qa(vault, "revenue guidance", backend="api", client=remote)
+            self.assertEqual(blocked.exception.error_code, ErrorCode.PRIVACY_BLOCKED)
+            self.assertEqual(remote.calls, [])
+
+    def test_grounded_qa_skips_routing_without_relevant_readable_evidence(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            vault, _, _ = _setup_vault_with_topic(root)
+            doc = root / "unrelated.md"
+            doc.write_text("Both prerevenue guidance and revenue guidanceship are examples.\n", encoding="utf-8")
+            src = import_local_file(vault, doc, kind="article", title="The art of draft terminology", public_safe=True)
+            library = vault.library_dir / src["source_id"] / src["version"]
+            library.mkdir(parents=True, exist_ok=True)
+            (library / "digest.md").write_text("# Reading notes\n\nUnrelated summary.\n", encoding="utf-8")
+            missing = import_local_file(vault, doc, kind="article", title="Missing octopus evidence",
+                                        source_id="missing-octopus", public_safe=True)
+            (root / missing["evidence_path"]).unlink()
+            client = _StubModelClient([])
+
+            for question, include_sources in (
+                ("Draft terminology", False),
+                ("revenue guidance", True),
+                ("octopus", True),
+                ("What is the difference between planets and asteroids?", True),
+                ("How many planets are in our galaxy?", False),
+            ):
+                with self.subTest(question=question, include_sources=include_sources):
+                    with patch("knowledge_wiki.runtime.resolve_runtime_client") as route:
+                        result = run_grounded_qa(vault, question, include_sources=include_sources, client=client)
+                    route.assert_not_called()
+                    self.assertEqual(result["runtime"], {"status": "empty_vault"})
+                    self.assertEqual(result["grounded_sources"], [])
+                    self.assertEqual(result["citations"], [])
+            self.assertEqual(client.calls, [])
+
+    def test_grounded_qa_sends_bound_version_and_only_relevant_supplements(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            vault, bound, _ = _setup_vault_with_topic(root)
+            doc = root / "more.md"
+            doc.write_text("MLX replacement text for the current version only.\n", encoding="utf-8")
+            current = import_local_file(vault, doc, kind="article", title="MLX Current",
+                                        source_id=bound["source_id"], public_safe=True)
+            self.assertNotEqual(bound["version"], current["version"])
+            doc.write_text("MLX was the phrase in the supplemental study.\n", encoding="utf-8")
+            supplemental = import_local_file(vault, doc, kind="article", title="Second study",
+                                             source_id="zzz-second-study", public_safe=True)
+            doc.write_text("Completely unrelated evidence.\n", encoding="utf-8")
+            unrelated = import_local_file(vault, doc, kind="article", title="Unrelated",
+                                          source_id="aaa-unrelated", public_safe=True)
+            library = vault.library_dir / unrelated["source_id"] / unrelated["version"]
+            library.mkdir(parents=True, exist_ok=True)
+            (library / "digest.md").write_text("# Reading notes\n", encoding="utf-8")
+
+            for include_sources, expected in ((False, [bound]), (True, [bound, supplemental])):
+                with self.subTest(include_sources=include_sources):
+                    client = _StubModelClient([{"answer_markdown": "", "citations": []}])
+                    result = run_grounded_qa(vault, "MLX", include_sources=include_sources, client=client)
+                    prompt = client.calls[0]["messages"][1]["content"]
+                    expected_keys = [(item["source_id"], item["version"]) for item in expected]
+                    self.assertEqual(
+                        [(item["source_id"], item["version"]) for item in result["grounded_sources"]],
+                        expected_keys,
+                    )
+                    for sid, ver in expected_keys:
+                        self.assertIn(f"Source: `{sid}` (version: `{ver}`", prompt)
+                    self.assertIn("4-bit MLX quantization delivers 72 tokens per second.", prompt)
+                    self.assertNotIn(current["version"], prompt)
+                    self.assertNotIn(unrelated["source_id"], prompt)
+                    if include_sources:
+                        self.assertIn("not yet bound to a matched topic", prompt)
+
+            metadata = (root / supplemental["evidence_path"]).with_name("metadata.json")
+            metadata.write_text("{", encoding="utf-8")
+            remote = _StubModelClient([])
+            remote.endpoint = "https://model.example.invalid/v1"
+            with self.assertRaises(WikiError) as blocked:
+                run_grounded_qa(vault, "MLX", backend="api", client=remote)
+            self.assertEqual(blocked.exception.error_code, ErrorCode.PRIVACY_BLOCKED)
+            self.assertEqual(remote.calls, [])
+
+    def test_grounded_qa_checks_only_the_evidence_snapshot_sent_to_the_model(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            init_vault(root)
+            vault = load_vault(root)
+            doc = root / "long.md"
+            visible = "Visible passage with the required evidence."
+            hidden = "Hidden passage with separate evidence."
+            lines = ["Repeated padding line with no unique information." for _ in range(3200)]
+            lines[10], lines[880] = visible, hidden
+            doc.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            src = import_local_file(vault, doc, kind="article", title="Calibration study", public_safe=True)
+            evidence = root / src["evidence_path"]
+            doc.write_text("Independent passage unavailable to the model.\n", encoding="utf-8")
+            other = import_local_file(vault, doc, kind="article", title="Unrelated study",
+                                      source_id="unrelated-study", public_safe=True)
+            client = _StubModelClient([{
+                "answer_markdown": "",
+                "citations": [
+                    {"id": "S1", "source_id": src["source_id"], "version": src["version"], "quote": visible},
+                    {"id": "S2", "source_id": src["source_id"], "version": src["version"], "quote": hidden},
+                    {"id": "S3", "source_id": other["source_id"], "version": other["version"],
+                     "quote": "Independent passage unavailable to the model."},
+                    {"id": "S4", "source_id": src["source_id"], "version": src["version"],
+                     "quote": "Visible passage without any evidence."},
+                ],
+            }])
+            original_read = Path.read_text
+
+            def guarded_read(path: Path, *args: Any, **kwargs: Any) -> str:
+                if client.calls and path.name == "evidence.md":
+                    self.fail(f"Evidence was read again after sending the prompt: {path.name}")
+                return original_read(path, *args, **kwargs)
+
+            with patch.object(Path, "read_text", guarded_read):
+                result = run_grounded_qa(vault, "calibration", client=client)
+            visible_line = evidence.read_text(encoding="utf-8").split("\n").index(visible) + 1
+            prompt = client.calls[0]["messages"][1]["content"]
+            self.assertIn(f"L{visible_line}: {visible}", prompt)
+            self.assertNotIn(hidden, prompt)
+            self.assertEqual([item["verified"] for item in result["citations"]], [True, False, False, False])
+            self.assertEqual(result["citations"][0]["line_start"], visible_line)
+
+    def test_grounded_qa_sends_a_deep_body_match_with_physical_line_numbers(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            init_vault(root)
+            vault = load_vault(root)
+            doc = root / "long.md"
+            marker = "AI calibration phrase near a deeply buried observation."
+            metadata_only = "Private metadata sentinel for the old source."
+            lines = ["", "---", f"private_notes: {metadata_only}", "---", ""]
+            lines.extend(["Padding with no semantic overlap." for _ in range(3200)])
+            lines[880] = marker
+            doc.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            src = import_local_file(vault, doc, kind="article", title="Independent study", public_safe=True)
+            evidence = root / src["evidence_path"]
+            evidence.write_bytes(b"\xef\xbb\xbf" + evidence.read_bytes())
+            client = _StubModelClient([{
+                "answer_markdown": "",
+                "citations": [
+                    {"id": "S1", "source_id": src["source_id"], "version": src["version"], "quote": marker},
+                    {"id": "S2", "source_id": src["source_id"], "version": src["version"], "quote": metadata_only},
+                ],
+            }])
+            result = run_grounded_qa(vault, "AI", client=client)
+            prompt = client.calls[0]["messages"][1]["content"]
+            self.assertIn(f"L881: {marker}", prompt)
+            self.assertNotIn(metadata_only, prompt)
+            self.assertNotIn("file://", prompt)
+            self.assertEqual([item["verified"] for item in result["citations"]], [True, False])
+            self.assertEqual(result["citations"][0]["line_start"], 881)
+
+    def test_grounded_qa_local_backend_rejects_non_loopback_clients(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            vault, _, _ = _setup_vault_with_topic(Path(tmp))
+            remote = _StubModelClient([{"answer_markdown": "Public summary.", "citations": []}])
+            remote.endpoint = "https://model.example.invalid/v1"
+            question = "MLX"
+
+            with self.assertRaises(WikiError) as explicit_local:
+                run_grounded_qa(vault, question, backend="local", client=remote)
+            self.assertEqual(explicit_local.exception.error_code, ErrorCode.PRIVACY_BLOCKED)
+            self.assertEqual(remote.calls, [])
+
+            with patch.object(PiModelClient, "chat") as pi_chat:
+                with self.assertRaises(WikiError) as pi_for_local:
+                    run_grounded_qa(vault, question, backend="local", client=PiModelClient(model="fake/model"))
+            self.assertEqual(pi_for_local.exception.error_code, ErrorCode.PRIVACY_BLOCKED)
+            pi_chat.assert_not_called()
+
+            config = read_vault_config(vault)
+            config["runtime"] = {"backend": "local"}
+            config.setdefault("models", {})["llm_local"] = {"endpoint": remote.endpoint, "model": "fake"}
+            save_vault_config(vault, config)
+            for client in (remote, None):
+                with self.subTest(client=client):
+                    with patch("knowledge_wiki.runtime.ModelClient") as model_client:
+                        with self.assertRaises(WikiError) as configured_local:
+                            run_grounded_qa(vault, question, client=client)
+                    self.assertEqual(configured_local.exception.error_code, ErrorCode.PRIVACY_BLOCKED)
+                    model_client.assert_not_called()
+            self.assertEqual(remote.calls, [])
+
+            result = run_grounded_qa(vault, question, backend="api", client=remote)
+            self.assertEqual(result["privacy_scope"], "public")
+            self.assertEqual(remote.calls[0]["privacy_scope"], "public")
+
+    def test_grounded_qa_keeps_private_topic_local_with_only_public_sources(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            vault, source, _ = _setup_vault_with_topic(Path(tmp))
+            title = "Restricted chronology case"
+            candidate = (vault.wiki_dir / "local-inference.md").read_text(encoding="utf-8")
+            candidate = candidate.replace("Local Inference Benchmarks", title)
+            run_topic_synthesis(
+                vault, "restricted-chronology", [source["source_id"]], title=title, promote_topic_local_only=True,
+                client=_StubModelClient([{"candidate_markdown": candidate, "summary_markdown": "- Added case."}]),
+            )
+
+            remote = _StubModelClient([{"answer_markdown": "", "citations": []}])
+            remote.endpoint = "https://model.example.invalid/v1"
+            with self.assertRaises(WikiError) as blocked:
+                run_grounded_qa(vault, title, include_sources=False, backend="api", client=remote)
+            self.assertEqual(blocked.exception.error_code, ErrorCode.PRIVACY_BLOCKED)
+            self.assertEqual(remote.calls, [])
+
+            local = _StubModelClient([{"answer_markdown": "", "citations": []}])
+            result = run_grounded_qa(vault, title, include_sources=False, client=local)
+            self.assertEqual(result["privacy_scope"], "local_only")
+            self.assertEqual(local.calls[0]["privacy_scope"], "local_only")
+            self.assertEqual(result["grounded_sources"][0]["version"], source["version"])
+
+    def test_grounded_qa_protects_legacy_and_corrupt_bound_version_metadata(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            vault, bound, _ = _setup_vault_with_topic(root)
+            update = root / "updated-note.md"
+            update.write_text("New public sample for MLX.\n", encoding="utf-8")
+            current = import_local_file(vault, update, kind="article", title="MLX Public",
+                                        source_id=bound["source_id"], public_safe=True)
+            self.assertNotEqual(bound["version"], current["version"])
+            metadata = (root / bound["evidence_path"]).with_name("metadata.json")
+            original = metadata.read_text(encoding="utf-8")
+            legacy = json.loads(original)
+            legacy.pop("privacy_scope")
+            legacy.update(public_safe=False, original_url=update.as_uri(), canonical_url=update.as_uri())
+            remote = _StubModelClient([{"answer_markdown": "", "citations": []}])
+            remote.endpoint = "https://model.example.invalid/v1"
+
+            for record in (json.dumps(legacy), "{"):
+                with self.subTest(record=record):
+                    metadata.write_text(record, encoding="utf-8")
+                    with self.assertRaises(WikiError) as blocked:
+                        run_grounded_qa(vault, "MLX", include_sources=False, backend="api", client=remote)
+                    self.assertEqual(blocked.exception.error_code, ErrorCode.PRIVACY_BLOCKED)
+                    self.assertEqual(remote.calls, [])
+
+            metadata.write_text(original, encoding="utf-8")
+            result = run_grounded_qa(vault, "MLX", include_sources=False, backend="api", client=remote)
+            self.assertEqual(result["privacy_scope"], "public")
+            self.assertEqual(result["grounded_sources"][0]["version"], bound["version"])
+
+    def test_synthesis_preserves_explicit_api_backend_with_local_default(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            vault, src, _ = _setup_vault_with_topic(Path(tmp))
+            config = read_vault_config(vault)
+            config["runtime"] = {"backend": "local"}
+            save_vault_config(vault, config)
+            candidate = (vault.wiki_dir / "local-inference.md").read_text(encoding="utf-8")
+            response = {"candidate_markdown": candidate, "summary_markdown": "- Reviewed public evidence."}
+            for synthesis in ("topic", "dream"):
+                with self.subTest(synthesis=synthesis):
+                    remote = _StubModelClient([response])
+                    remote.endpoint = "https://model.example.invalid/v1"
+                    if synthesis == "topic":
+                        run_topic_synthesis(
+                            vault, "alternate", [src["source_id"]], title="Alternate",
+                            backend="api", client=remote, auto_publish=False,
+                        )
+                    else:
+                        run_dream_synthesis(
+                            vault, "local-inference", reason="Refresh evidence",
+                            backend="api", client=remote, auto_publish=False,
+                        )
+                    self.assertEqual(len(remote.calls), 1)
+                    self.assertEqual(remote.calls[0]["privacy_scope"], "public")
+
 
 class CompanionWebServerTests(unittest.TestCase):
     def setUp(self) -> None:
@@ -330,27 +672,236 @@ class CompanionWebServerTests(unittest.TestCase):
             self.assertIn(f'"{mode}"', app_js)
         self.assertNotIn('["notify", "capture", "auto"]', app_js)
 
-    def test_sse_import_job_and_two_step_revert(self) -> None:
-        auth = {"X-TransFolio-Token": self.server.auth_token}
-        encoded = base64.b64encode(b"# Uploaded Note\n\nStreamed through SSE import job.\n").decode("ascii")
+    def _completed_source_job(self, path: str, body: dict[str, Any]) -> dict[str, Any]:
         status, _, raw = self._request(
-            "POST",
-            "/api/import",
-            body={"filename": "sse-note.md", "content_base64": encoded, "local_only": True},
-            headers=auth,
+            "POST", path, body=body, headers={"X-TransFolio-Token": self.server.auth_token},
         )
-        self.assertEqual(status, 200)
+        self.assertEqual(status, 200, raw)
         job_id = json.loads(raw)["data"]["job_id"]
-
-        # Read SSE stream until job terminates
         status, headers, raw_sse = self._request("GET", f"/api/jobs/{job_id}/stream")
         self.assertEqual(status, 200)
         self.assertIn("text/event-stream", headers.get("content-type", ""))
-        sse_text = raw_sse.decode("utf-8")
-        self.assertIn("event: done", sse_text)
-        self.assertIn("sse-note", sse_text)
+        done = re.search(r"^event: done\ndata: (.+)$", raw_sse.decode("utf-8"), re.MULTILINE)
+        self.assertIsNotNone(done, raw_sse)
+        return json.loads(done.group(1))["result"]
 
-        # Safe 2-step revert flow on published commit
+    def test_dream_web_previews_require_boolean_opt_in_and_do_not_write(self) -> None:
+        def snapshot():
+            return self.vault.git_head(), {
+                path.relative_to(self.vault.root): path.read_bytes()
+                for path in self.vault.root.rglob("*") if path.is_file() and ".git" not in path.parts
+            }
+
+        before = snapshot()
+        with (
+            patch("knowledge_wiki.auto_dream._ai_route_candidates", return_value=([], [], {"status": "ok"})) as router,
+            patch("knowledge_wiki.auto_dream.run_dream_synthesis") as synth,
+        ):
+            status, _, raw = self._request("GET", "/api/dream/scan?ai_router=1&force=1")
+            self.assertEqual(status, 200)
+            self.assertEqual(json.loads(raw)["data"]["ai_router"]["status"], "disabled")
+            for options in ({}, {"ai_router": "false"}):
+                data = self._completed_source_job("/api/dream/scan", options)
+                self.assertEqual(data["ai_router"]["status"], "disabled")
+            preview = self._completed_source_job("/api/dream/run", {"dry_run": True})
+            self.assertEqual(preview["scanned"]["ai_router"]["status"], "disabled")
+            router.assert_not_called()
+            semantic = self._completed_source_job("/api/dream/scan", {"ai_router": True, "backend": "local"})
+            self.assertEqual(semantic["ai_router"]["status"], "ok")
+            router.assert_called_once()
+            self.assertEqual(router.call_args.kwargs["backend"], "local")
+            synth.assert_not_called()
+        self.assertEqual(snapshot(), before)
+
+    def test_dream_web_execution_respects_vault_caps_and_rechecks_selected_rule_candidate(self) -> None:
+        for index in range(3):
+            note = self.vault.root / f"crystal-{index}.md"
+            note.write_text(f"Crystal measurements in lattice {index}.\n", encoding="utf-8")
+            import_local_file(self.vault, note, kind="article", title="Crystal Lattice Measurements", public_safe=True)
+        config = read_vault_config(self.vault)
+        config["dream"] = {"enabled": True, "max_topics_per_run": 0}
+        save_vault_config(self.vault, config)
+        with (
+            patch("knowledge_wiki.auto_dream._ai_route_candidates") as router,
+            patch("knowledge_wiki.auto_dream.run_topic_synthesis", return_value={"status": "pending"}) as synth,
+        ):
+            blocked = self._completed_source_job("/api/dream/run", {"max_topics": 3, "ai_router": True, "force": True})
+            self.assertEqual(blocked["skipped_reason"], "budget_exhausted")
+            router.assert_not_called()
+            synth.assert_not_called()
+
+            config["dream"]["max_topics_per_run"] = 3
+            save_vault_config(self.vault, config)
+            status, _, raw = self._request("GET", "/api/dream/scan")
+            self.assertEqual(status, 200)
+            candidate = json.loads(raw)["data"]["candidates"][0]
+            self.assertEqual(candidate["operation"], "synthesize")
+            unavailable = self._completed_source_job("/api/dream/run", {"topic_id": "missing-topic"})
+            self.assertEqual(unavailable["skipped_reason"], "candidate_unavailable")
+            synth.assert_not_called()
+            executed = self._completed_source_job("/api/dream/run", {
+                "topic_id": candidate["topic_id"], "source_ids": ["untrusted-input"],
+            })
+            self.assertEqual([row["topic_id"] for row in executed["executed"]], [candidate["topic_id"]])
+            synth.assert_called_once()
+            self.assertEqual(synth.call_args.args[2], candidate["add_source_ids"])
+            cooled = self._completed_source_job("/api/dream/run", {"topic_id": candidate["topic_id"], "force": True})
+            self.assertEqual(cooled["skipped_reason"], "cooldown")
+            synth.assert_called_once()
+            router.assert_not_called()
+
+    def _import_file(self, filename: str, data: bytes, **privacy: object) -> dict[str, Any]:
+        return self._completed_source_job("/api/import", {
+            "filename": filename,
+            "content_base64": base64.b64encode(data).decode("ascii"),
+            **privacy,
+        })
+
+    def _assert_import_scope(
+        self, result: dict[str, Any], scope: str, *, public_safe: bool,
+    ) -> None:
+        metadata = self.vault.root / result["metadata_path"]
+        registry = self.vault.source_registry_dir / f"{result['source_id']}.json"
+        stored = [json.loads(path.read_text(encoding="utf-8")) for path in (metadata, registry)]
+        for record in (result, *stored):
+            self.assertEqual(record["privacy_scope"], scope)
+            self.assertIs(record["public_safe"], public_safe)
+
+    def test_file_import_requires_explicit_public_permission_per_file(self) -> None:
+        cases = (
+            ("default", {}, "local_only"),
+            ("legacy", {"local_only": False}, "local_only"),
+            ("private", {"local_only": True}, "local_only"),
+            ("deny", {"public_safe": False}, "local_only"),
+            ("allow", {"public_safe": True}, "public"),
+            ("allow-legacy-false", {"local_only": False, "public_safe": True}, "public"),
+            ("next-default", {}, "local_only"),
+        )
+        for extension, data in (
+            ("md", b"# Uploaded Note\n\nA synthetic research observation.\n"),
+            ("pdf", _minimal_pdf_bytes("A synthetic research observation.")),
+        ):
+            for name, flags, scope in cases:
+                with self.subTest(extension=extension, name=name):
+                    result = self._import_file(f"{name}-{extension}.{extension}", data, **flags)
+                    self.assertEqual(result["kind"], "paper" if extension == "pdf" else "article")
+                    self.assertIn("synthetic research observation", (self.vault.root / result["evidence_path"]).read_text(encoding="utf-8"))
+                    self._assert_import_scope(result, scope, public_safe=scope == "public")
+
+    def test_file_import_rejects_invalid_privacy_flags_before_starting_a_job(self) -> None:
+        cases = [
+            {field: value}
+            for field in ("local_only", "public_safe")
+            for value in ("true", 1, 0, None, {}, [])
+        ] + [{"local_only": True, "public_safe": True}]
+
+        def snapshot() -> dict[Path, bytes]:
+            return {path.relative_to(self.vault.root): path.read_bytes() for path in self.vault.root.rglob("*") if path.is_file()}
+
+        before = snapshot()
+        with patch.object(self.server.jobs, "start") as start:
+            start.return_value = {}
+            for flags in cases:
+                with self.subTest(flags=flags):
+                    status, _, raw = self._request(
+                        "POST", "/api/import",
+                        body={"filename": "invalid.md", "content_base64": "dGVzdA==", **flags},
+                        headers={"X-TransFolio-Token": self.server.auth_token},
+                    )
+                    self.assertEqual(status, 400)
+                    self.assertEqual(json.loads(raw)["error_code"], "INVALID_INPUT")
+            start.assert_not_called()
+        self.assertEqual(snapshot(), before)
+
+    def test_file_import_cannot_relax_private_reimports_or_vault_policy(self) -> None:
+        path = self.vault.root / "review.md"
+        original = b"---\ntitle: Review\n---\n\nPrivate annotated copy.\n"
+        path.write_bytes(original)
+        existing = import_local_file(
+            self.vault, path, kind="article", local_only=True, original_url="https://example.org/research",
+        )
+        metadata = json.loads((self.vault.root / existing["metadata_path"]).read_text(encoding="utf-8"))
+        self.assertEqual(metadata["original_url"], "https://example.org/research")
+        reused = self._import_file(path.name, original, public_safe=True)
+        self.assertEqual(reused["source_id"], existing["source_id"])
+        self.assertEqual(reused["version"], existing["version"])
+        self.assertTrue(reused["reused"])
+        self._assert_import_scope(reused, "local_only", public_safe=False)
+        revised = self._import_file(path.name, original + b"New private notes.\n", public_safe=True)
+        self.assertNotEqual(revised["version"], existing["version"])
+        self._assert_import_scope(revised, "local_only", public_safe=False)
+
+        pdf_data = _minimal_pdf_bytes("Private PDF evidence.")
+        private_pdf = self._import_file("private-reimport.pdf", pdf_data)
+        opted_in_pdf = self._import_file("private-reimport.pdf", pdf_data, public_safe=True)
+        self.assertEqual(opted_in_pdf["source_id"], private_pdf["source_id"])
+        self._assert_import_scope(opted_in_pdf, "local_only", public_safe=False)
+
+        formerly_public = self._import_file("previously-public.md", original, public_safe=True)
+        tightened = self._import_file("previously-public.md", original)
+        self.assertTrue(tightened["reused"])
+        self.assertEqual(tightened["version"], formerly_public["version"])
+        self._assert_import_scope(tightened, "local_only", public_safe=False)
+
+        cfg = read_vault_config(self.vault)
+        cfg["privacy"] = {"vault_local_only": True}
+        save_vault_config(self.vault, cfg)
+        for extension, data in (("md", original), ("pdf", _minimal_pdf_bytes("Vault-only evidence."))):
+            with self.subTest(extension=extension):
+                result = self._import_file(f"vault-protected-{extension}.{extension}", data, public_safe=True)
+                self._assert_import_scope(result, "local_only", public_safe=False)
+
+    def test_non_ascii_file_imports_keep_separate_source_ids(self) -> None:
+        for first, second in (("第一份笔记", "第二篇文章"), ("AI 2 笔记", "AI 2 文章")):
+            with self.subTest(first=first, second=second):
+                private = self._import_file(f"{first}.md", b"Private first document.")
+                public = self._import_file(f"{second}.md", b"Public second document.", public_safe=True)
+                self.assertRegex(private["source_id"], r"^import-[a-z0-9-]+-[0-9a-f]{12}$")
+                self.assertNotEqual(private["source_id"], public["source_id"])
+                self._assert_import_scope(private, "local_only", public_safe=False)
+                self._assert_import_scope(public, "public", public_safe=True)
+
+                revised = self._import_file(f"{first}.md", b"New private version.", public_safe=True)
+                self.assertEqual(revised["source_id"], private["source_id"])
+                self.assertNotEqual(revised["version"], private["version"])
+                self._assert_import_scope(revised, "local_only", public_safe=False)
+
+    def test_web_import_distinguishes_named_legacy_sources_and_preserves_bom_frontmatter(self) -> None:
+        original = b"---\ntitle: Stored private note\n---\n\nA private document.\n"
+        private = import_local_file(
+            self.vault, self.vault.root / "第一份旧笔记.md", kind="article",
+            source_id="import-source", _snapshot=original,
+        )
+        unrelated = b"---\ntitle: Uploaded article\n---\n\nIndependent public evidence.\n"
+        public = self._import_file("第二篇新文章.md", b"\xef\xbb\xbf" + unrelated, public_safe=True)
+        self.assertNotEqual(public["source_id"], private["source_id"])
+        self._assert_import_scope(public, "public", public_safe=True)
+        self.assertEqual((self.vault.root / public["evidence_path"]).read_bytes(), unrelated)
+
+        same = self._import_file("第一份旧笔记.md", b"\xef\xbb\xbf" + original, public_safe=True)
+        self.assertEqual(same["source_id"], private["source_id"])
+        self.assertEqual(same["version"], private["version"])
+        self._assert_import_scope(same, "local_only", public_safe=False)
+
+    def test_url_capture_keeps_its_independent_privacy_rules(self) -> None:
+        url = "https://example.org/public"
+        for local_only, scope in ((False, "public"), (True, "local_only")):
+            with self.subTest(local_only=local_only):
+                adapter = Mock()
+                adapter.name = "offline-control"
+                adapter.capture.return_value = CapturePayload(
+                    source_id=f"url-control-{scope}", kind="article", title="URL control",
+                    original_url=url, canonical_url=url, evidence_md="# Public research evidence\n",
+                    public_safe=local_only,
+                )
+                with patch("knowledge_wiki.web_server.capture_url", partial(capture_url, adapters=(adapter,))):
+                    result = self._completed_source_job(
+                        "/api/capture", {"url": url, "local_only": True, "public_safe": True} if local_only else {"url": url},
+                    )
+                self._assert_import_scope(result, scope, public_safe=local_only)
+
+    def test_two_step_revert(self) -> None:
+        auth = {"X-TransFolio-Token": self.server.auth_token}
         commit = self.published["published_commit"]
         status, _, raw = self._request("POST", "/api/revert", body={"commit": commit}, headers=auth)
         self.assertEqual(status, 200)

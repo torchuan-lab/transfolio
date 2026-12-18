@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import re
-from typing import Any
+from typing import Any, Callable
 from unicodedata import normalize
 
 from .errors import ErrorCode, WikiError
@@ -170,7 +170,9 @@ def _query_terms(phrase: str) -> tuple[list[str], set[str]]:
     return list(dict.fromkeys(terms or [phrase])), fallback
 
 
-def search_wiki(vault: Vault, query: str, *, limit: int = 10) -> list[dict[str, Any]]:
+def search_wiki(
+    vault: Vault, query: str, *, limit: int = 10, match_filter: Callable[[list[str]], bool] | None = None,
+) -> list[dict[str, Any]]:
     """Rank case-insensitive substring matches across published metadata and body text."""
     phrase = _fold(query).strip()
     if not phrase or type(limit) is not int or limit < 1:
@@ -196,6 +198,8 @@ def search_wiki(vault: Vault, query: str, *, limit: int = 10) -> list[dict[str, 
         tags = [_fold(tag) for tag in entry["tags"]]
         body_fold = _fold(body)
         text_fields = [*fields, *tags, body_fold]
+        if match_filter and not match_filter(text_fields):
+            continue
         weights = [
             3 * sum(term in field for field in fields) + 3 * any(term in tag for tag in tags) + (term in body_fold)
             for term in terms

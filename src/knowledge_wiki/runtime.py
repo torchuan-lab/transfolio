@@ -8,7 +8,11 @@ import re
 import shutil
 import subprocess
 import time
+from bisect import bisect_left, bisect_right
 from contextlib import nullcontext
+from dataclasses import dataclass
+from heapq import nsmallest
+from itertools import accumulate
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
@@ -27,7 +31,13 @@ from .model_client import (
     infer_provider,
     is_loopback_url,
 )
-from .privacy import assert_endpoint_allowed, effective_source_privacy_by_id
+from .privacy import (
+    assert_endpoint_allowed,
+    effective_reading_privacy,
+    effective_source_privacy_by_id,
+    effective_topic_privacy,
+    read_reading_metadata,
+)
 from .proposals import (
     _read_json,
     prepare_ingest,
@@ -377,8 +387,25 @@ def resolve_runtime_client(
     timeout_seconds: float = 180.0,
 ) -> tuple[TaskRoute, Any]:
     """Resolve the best eligible runtime client (pi, cloud API, or local oMLX), obeying PrivacyGate."""
+    prefs = _read_runtime_prefs(vault)
+    effective_backend = str(backend or prefs.get("backend") or "auto").strip().lower()
+    if effective_backend not in RUNTIME_BACKENDS:
+        raise WikiError(
+            ErrorCode.INVALID_INPUT,
+            f"Unsupported runtime backend {effective_backend!r}; choose one of: {', '.join(RUNTIME_BACKENDS)}.",
+        )
+
+    def enforce_local_backend(endpoint: str | None) -> None:
+        if effective_backend == "local" and not is_loopback_url(endpoint):
+            raise WikiError(
+                ErrorCode.PRIVACY_BLOCKED,
+                "Runtime backend 'local' requires an HTTP(S) loopback model endpoint.",
+                stage=task,
+            )
+
     if client_override is not None:
         if isinstance(client_override, PiModelClient):
+            enforce_local_backend(None)
             if privacy_scope == "local_only":
                 raise WikiError(
                     ErrorCode.PRIVACY_BLOCKED,
@@ -399,6 +426,7 @@ def resolve_runtime_client(
                 disable_thinking=client_override.disable_thinking,
             )
             return route, client_override
+        enforce_local_backend(client_override.endpoint)
         assert_endpoint_allowed(
             client_override.endpoint,
             privacy_scope=privacy_scope,
@@ -421,13 +449,6 @@ def resolve_runtime_client(
         )
         return route, client_override
 
-    prefs = _read_runtime_prefs(vault)
-    effective_backend = str(backend or prefs.get("backend") or "auto").strip().lower()
-    if effective_backend not in RUNTIME_BACKENDS:
-        raise WikiError(
-            ErrorCode.INVALID_INPUT,
-            f"Unsupported runtime backend {effective_backend!r}; choose one of: {', '.join(RUNTIME_BACKENDS)}.",
-        )
     effective_pi_model = pi_model or (prefs.get("pi_model") if isinstance(prefs.get("pi_model"), str) else None)
     effective_pi_thinking = pi_thinking or (prefs.get("pi_thinking") if isinstance(prefs.get("pi_thinking"), str) else None)
 
@@ -507,6 +528,8 @@ def resolve_runtime_client(
 
     for candidate_slot in candidate_slots:
         route = resolve_task_route(vault, task, slot=candidate_slot)
+        if route.endpoint:
+            enforce_local_backend(route.endpoint)
         if _slot_ready(route, privacy_scope=privacy_scope):
             client = ModelClient(
                 route.endpoint or "",
@@ -663,13 +686,15 @@ def _execute_verified_synthesis_loop(
     system_prompt: str,
     user_prompt: str,
     force_needs_review: bool = False,
+    backend: str | None = None,
     client: ModelClient | None = None,
     max_repairs: int = 3,
     auto_publish: bool = True,
     progress_fn: Callable[[str], None] | None = None,
+    execution_guard: Callable[[], None] | None = None,
 ) -> dict[str, Any]:
     route, active_client = resolve_runtime_client(
-        vault, task, privacy_scope=privacy_scope, client_override=client
+        vault, task, privacy_scope=privacy_scope, backend=backend, client_override=client
     )
     run_dir = vault.checked_path(vault.runs_dir / run_id)
     candidate_path = run_dir / "candidate.md"
@@ -689,6 +714,8 @@ def _execute_verified_synthesis_loop(
             attempts = attempt + 1
             if progress_fn:
                 progress_fn(f"[runtime] {task} topic={topic_id} attempt={attempts}/{max_repairs + 1} model={active_client.model}")
+            if execution_guard:
+                execution_guard()
             response = active_client.chat(
                 messages,
                 json_schema=_SYNTHESIS_SCHEMA,
@@ -705,10 +732,15 @@ def _execute_verified_synthesis_loop(
             if has_conflict:
                 candidate_md = _ensure_needs_review_status(candidate_md)
 
-            atomic_write_text(candidate_path, candidate_md)
-            atomic_write_text(summary_path, summary_md)
+            with vault.write_lock() if execution_guard else nullcontext():
+                if execution_guard:
+                    execution_guard()
+                atomic_write_text(candidate_path, candidate_md)
+                atomic_write_text(summary_path, summary_md)
 
             try:
+                if execution_guard:
+                    execution_guard()
                 if auto_publish:
                     receipt = seal_and_publish(
                         vault, run_id, candidate_path, summary_path, model_id=active_client.model
@@ -830,6 +862,7 @@ def run_topic_synthesis(
     auto_publish: bool = True,
     promote_topic_local_only: bool = False,
     progress_fn: Callable[[str], None] | None = None,
+    execution_guard: Callable[[], None] | None = None,
 ) -> dict[str, Any]:
     """Compile, deterministically verify, and publish a topic page via TransFolio's internal Runtime."""
     if page_type not in PAGE_TYPES:
@@ -880,10 +913,12 @@ def run_topic_synthesis(
         privacy_scope=privacy,
         system_prompt=_synthesis_system_prompt(target_language, link_style, glossary),
         user_prompt=user_prompt,
+        backend=backend,
         client=active_client,
         max_repairs=max_repairs,
         auto_publish=auto_publish,
         progress_fn=progress_fn,
+        execution_guard=execution_guard,
     )
 
 
@@ -901,6 +936,7 @@ def run_dream_synthesis(
     auto_publish: bool = True,
     promote_topic_local_only: bool = False,
     progress_fn: Callable[[str], None] | None = None,
+    execution_guard: Callable[[], None] | None = None,
 ) -> dict[str, Any]:
     """Run an autonomous Dreaming revision on a published topic via TransFolio's internal Runtime."""
     prep = prepare_dream(
@@ -963,10 +999,12 @@ def run_dream_synthesis(
         system_prompt=_synthesis_system_prompt(target_language, link_style, glossary),
         user_prompt=user_prompt,
         force_needs_review=force_needs_review,
+        backend=backend,
         client=active_client,
         max_repairs=max_repairs,
         auto_publish=auto_publish,
         progress_fn=progress_fn,
+        execution_guard=execution_guard,
     )
 
 
@@ -979,15 +1017,25 @@ def load_source_brief(vault: Vault, source_id: str) -> dict[str, Any] | None:
     if reg.get("status") != "ready" or not reg.get("current_version"):
         return None
     ver = str(reg["current_version"])
-    meta_path = vault.sources_dir / source_id / ver / "metadata.json"
+    meta_path = vault.checked_path(vault.sources_dir / source_id / ver / "metadata.json")
     meta = _read_json(meta_path) if meta_path.is_file() else {}
+    return {
+        **_source_brief_fields(vault, source_id, ver, reg, meta),
+        "privacy_scope": effective_source_privacy_by_id(vault, source_id, version=ver),
+    }
+
+
+def _source_brief_fields(
+    vault: Vault, source_id: str, ver: str, reg: dict[str, Any], meta: dict[str, Any],
+) -> dict[str, Any]:
     lib_dir = vault.library_dir / source_id / ver
-    triage = _read_json(lib_dir / "triage.json") if (lib_dir / "triage.json").is_file() else {}
+    triage_path = vault.checked_path(lib_dir / "triage.json")
+    triage = _read_json(triage_path) if triage_path.is_file() else {}
     one_liner = str(triage.get("one_liner") or "").strip()
     tags: list[str] = []
     if isinstance(meta.get("tags"), list):
         tags.extend(str(t) for t in meta["tags"] if isinstance(t, str))
-    digest_path = lib_dir / "digest.md"
+    digest_path = vault.checked_path(lib_dir / "digest.md")
     if digest_path.is_file():
         try:
             fm, _ = parse_frontmatter(digest_path.read_text(encoding="utf-8", errors="replace"))
@@ -1000,7 +1048,6 @@ def load_source_brief(vault: Vault, source_id: str) -> dict[str, Any] | None:
     if not one_liner:
         raw_desc = str(meta.get("description") or meta.get("abstract") or "").strip()
         one_liner = " ".join(raw_desc.split())[:220]
-    privacy = effective_source_privacy_by_id(vault, source_id, version=ver)
     return {
         "source_id": source_id,
         "version": ver,
@@ -1010,10 +1057,9 @@ def load_source_brief(vault: Vault, source_id: str) -> dict[str, Any] | None:
         "published_at": str(meta.get("published_at") or ""),
         "tags": sorted({t.strip() for t in tags if t.strip()}),
         "one_liner": one_liner,
-        "privacy_scope": privacy,
         "has_digest": digest_path.is_file(),
-        "has_polished": (lib_dir / "polished.md").is_file(),
-        "has_skim": (lib_dir / "skim.md").is_file(),
+        "has_polished": vault.checked_path(lib_dir / "polished.md").is_file(),
+        "has_skim": vault.checked_path(lib_dir / "skim.md").is_file(),
     }
 
 
@@ -1053,6 +1099,173 @@ _QA_MODE_PROMPTS = {
 }
 
 
+@dataclass(frozen=True)
+class _QASource:
+    source_id: str
+    version: str
+    title: str
+    kind: str
+    evidence: str
+    topic_ids: list[str]
+    line_offset: int
+    privacy_scope: str
+    match_offset: int | None = None
+
+
+@dataclass(frozen=True)
+class _QAFragment:
+    fragment_id: str
+    source_id: str
+    version: str
+    line_start: int
+    line_end: int
+    text: str
+
+
+def _qa_read_evidence(vault: Vault, source_id: str, version: str) -> tuple[str, int, dict[str, Any]] | None:
+    try:
+        path = source_evidence_path(vault, source_id, version)
+        if not path.is_file() or not vault.checked_path(path.with_name("metadata.json")).is_file():
+            return None
+        metadata = read_reading_metadata(vault, path)
+        text = path.read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeError, WikiError):
+        return None
+    body_start = 0
+    opener = re.match(r"(?:[ \t]*\n)*---[ \t]*\n", text)
+    if opener:
+        closer = re.compile(r"^---[ \t]*(?:\n|$)", re.MULTILINE).search(text, opener.end())
+        if closer:
+            body_start = closer.end()
+    body = text[body_start:]
+    if not body.strip():
+        return None
+    return body, text.count("\n", 0, body_start), metadata
+
+
+# Generic question words alone cannot establish that a source is relevant.
+_QA_IGNORED_WORDS = frozenset(
+    "a an and are as at be between by can could did do does for from had has have how"
+    " if in is it many me much of on or our please should tell than that the their them"
+    " there these they this those to was were what when where which who why will with would you your".split(),
+)
+# CJK characters can delimit English names in unspaced prose.
+_QA_LATIN_WORD_START = r"(?<![a-zA-Z0-9_])"
+_QA_LATIN_WORD_END = r"(?![a-zA-Z0-9_])"
+_QA_LATIN_WORD = re.compile(rf"{_QA_LATIN_WORD_START}[a-z0-9]{{2,}}{_QA_LATIN_WORD_END}")
+
+
+def _qa_supplemental_sources(
+    vault: Vault, question: str, bound_ids: set[str],
+) -> Iterable[tuple[int, bool, _QASource]]:
+    prefix = _QA_LATIN_WORD_START if question[0].isascii() and question[0].isalnum() else ""
+    suffix = _QA_LATIN_WORD_END if question[-1].isascii() and question[-1].isalnum() else ""
+    phrase = re.compile(prefix + r"\s+".join(map(re.escape, question.split())) + suffix, re.IGNORECASE)
+    words = set(_QA_LATIN_WORD.findall(question.casefold())) - _QA_IGNORED_WORDS
+    cjk_terms = set(re.findall(r"[\u4e00-\u9fff]{2,}", question))
+    if not words and not cjk_terms:
+        return
+    for reg_file in vault.source_registry_dir.glob("*.json"):
+        if reg_file.stem in bound_ids:
+            continue
+        sid = reg_file.stem
+        try:
+            registry = _read_json(vault.checked_path(reg_file))
+            version = registry.get("current_version")
+            if registry.get("status") != "ready" or not isinstance(version, str) or not version:
+                continue
+            evidence = _qa_read_evidence(vault, sid, version)
+            if evidence is None:
+                continue
+            text, line_offset, metadata = evidence
+            brief = _source_brief_fields(vault, sid, version, registry, metadata)
+        except (OSError, UnicodeError, WikiError):
+            continue
+        title = brief["title"].casefold()
+        summary = f"{title} {' '.join(brief['tags'])} {brief['one_liner']}".casefold()
+        title_words = set(_QA_LATIN_WORD.findall(title))
+        summary_words = set(_QA_LATIN_WORD.findall(summary))
+        score = len(words & title_words) + len(words & summary_words)
+        score += sum((term in title) + (term in summary) for term in cjk_terms)
+        if phrase.search(summary):
+            score += 1
+        match = phrase.search(text)
+        if not score and match is None:
+            continue
+        has_notes = brief["has_digest"] or brief["has_skim"] or brief["has_polished"]
+        yield (
+            score + int(match is not None),
+            has_notes,
+            _QASource(sid, version, brief["title"], brief["kind"], text, [], line_offset,
+                      effective_reading_privacy(vault, registry, metadata, version),
+                      (match.start() + match.end()) // 2 if match else None),
+        )
+
+
+def _qa_fragments(source: _QASource, max_chars: int) -> list[_QAFragment]:
+    lines = source.evidence.removesuffix("\n").split("\n")
+    prefix_lengths = [len(f"L{source.line_offset + number}: ") for number in range(1, len(lines) + 1)]
+    offsets = list(accumulate(
+        (len(line) + prefix_len + 1 for line, prefix_len in zip(lines, prefix_lengths, strict=True)), initial=0,
+    ))
+    end = offsets[-1] - 1
+    windows = [(0, end)]
+    if end > max_chars:
+        head_end = max_chars * 55 // 100
+        middle_size = max_chars // 4
+        tail_start = end - (max_chars - head_end - middle_size)
+        center = end // 2
+        anchor = source.match_offset
+        if anchor is None:
+            anchor = len(source.evidence) - len(source.evidence.lstrip())
+        line = source.evidence.count("\n", 0, anchor)
+        column = anchor - source.evidence.rfind("\n", 0, anchor) - 1
+        numbered_anchor = offsets[line] + prefix_lengths[line] + column
+        if head_end - middle_size // 2 <= numbered_anchor < tail_start + middle_size // 2:
+            center = numbered_anchor
+        middle_start = max(head_end, min(center - middle_size // 2, tail_start - middle_size))
+        windows = [(0, head_end), (middle_start, middle_start + middle_size), (tail_start, end)]
+
+    continuous: list[tuple[int, int]] = []
+    for start, stop in windows:
+        if continuous and continuous[-1][1] == start:
+            continuous[-1] = (continuous[-1][0], stop)
+        else:
+            continuous.append((start, stop))
+
+    fragments: list[_QAFragment] = []
+    for start, stop in continuous:
+        first = bisect_right(offsets, start) - 1
+        last = bisect_left(offsets, stop) - 1
+        excerpt = lines[first:last + 1]
+        excerpt[-1] = excerpt[-1][:max(0, stop - offsets[last] - prefix_lengths[last])]
+        excerpt[0] = excerpt[0][max(0, start - offsets[first] - prefix_lengths[first]):]
+        content = "\n".join(excerpt)
+        if content.strip():
+            fragments.append(_QAFragment(
+                f"{source.source_id}/{source.version}/{len(fragments) + 1}",
+                source.source_id, source.version, source.line_offset + first + 1, source.line_offset + last + 1, content,
+            ))
+    return fragments
+
+
+def _qa_render_source(source: _QASource, fragments: list[_QAFragment]) -> str:
+    excerpts = [
+        f"#### Fragment {fragment.fragment_id} (L{fragment.line_start}–L{fragment.line_end})\n"
+        + "\n".join(f"L{line_no}: {line}" for line_no, line in enumerate(
+            fragment.text.split("\n"), start=fragment.line_start,
+        ))
+        for fragment in fragments
+    ]
+    scope = ("Bound to matched topic(s): " + ", ".join(source.topic_ids)
+             if source.topic_ids else "Supplemental evidence: not yet bound to a matched topic")
+    return (
+        f"### Source: `{source.source_id}` (version: `{source.version}`, kind: `{source.kind}`)\n"
+        f"Title: {source.title}\n{scope}\n\n"
+        + "\n\n... [omitted evidence] ...\n\n".join(excerpts)
+    )
+
+
 def run_grounded_qa(
     vault: Vault,
     question: str,
@@ -1065,7 +1278,14 @@ def run_grounded_qa(
     progress_fn: Callable[[str], None] | None = None,
 ) -> dict[str, Any]:
     """Strictly read-only Q&A and Unslop creator extraction grounded in Vault topics & sources."""
-    from .query import search_wiki, show_topic
+    from .query import (
+        _CJK_RUN,
+        _fold,
+        _query_terms,
+        _relation,
+        search_wiki,
+        show_topic,
+    )
 
     clean_q = " ".join(str(question or "").split()).strip()
     if not clean_q:
@@ -1076,75 +1296,84 @@ def run_grounded_qa(
             f"Unsupported QA mode {mode!r}; choose one of: {', '.join(QA_MODES)}.",
         )
 
-    hits = search_wiki(vault, clean_q, limit=5)
+    terms, _ = _query_terms(_fold(clean_q))
+    patterns = []
+    for term in terms:
+        if term in _QA_IGNORED_WORDS or not any(char.isalnum() for char in term):
+            continue
+        pattern = re.escape(term)
+        if term.isascii():
+            pattern = _QA_LATIN_WORD_START + pattern + _QA_LATIN_WORD_END
+        elif not _CJK_RUN.fullmatch(term):
+            pattern = rf"(?<!\w){pattern}(?!\w)"
+        patterns.append(re.compile(pattern))
+    hits = search_wiki(
+        vault, clean_q, limit=5,
+        match_filter=lambda fields: any(pattern.search(field) for pattern in patterns for field in fields),
+    )
     grounded_topics: list[dict[str, Any]] = []
     topic_blocks: list[str] = []
-    bound_source_map: dict[str, dict[str, Any]] = {}
+    bound_sources: dict[tuple[str, str], dict[str, Any]] = {}
+    bound_topics: dict[tuple[str, str], list[str]] = {}
     has_local_only = False
 
     for hit in hits:
         tid = hit["topic_id"]
         try:
             topic_data = show_topic(vault, tid)
+            relation = _relation(vault, topic_data["git_head"], tid)
         except WikiError:
             continue
-        if topic_data.get("privacy_scope") == "local_only":
+        frontmatter = topic_data["frontmatter"]
+        if effective_topic_privacy(vault, relation, frontmatter=frontmatter) == "local_only":
             has_local_only = True
+        title = frontmatter.get("title") or tid
         grounded_topics.append(
             {
                 "topic_id": tid,
-                "title": topic_data.get("title") or tid,
+                "title": title,
                 "trust_tier": topic_data.get("trust_tier"),
                 "is_stale": bool(topic_data.get("is_stale")),
             }
         )
         topic_blocks.append(
-            f"### Published Wiki Topic: `{tid}` ({topic_data.get('title')})\n"
+            f"### Published Wiki Topic: `{tid}` ({title})\n"
             f"Trust tier: {topic_data.get('trust_tier')}\n\n"
             f"{str(topic_data.get('body') or '')[:4500]}"
         )
         for src in topic_data.get("sources") or []:
-            sid = src.get("source_id")
-            ver = src.get("version")
-            if sid and ver:
-                bound_source_map[sid] = {"source_id": sid, "version": ver, "title": src.get("title") or sid, "kind": src.get("kind") or "article"}
-                if effective_source_privacy_by_id(vault, sid, version=ver) == "local_only":
-                    has_local_only = True
+            sid, ver = src.get("source_id"), src.get("version")
+            if not sid or not ver:
+                continue
+            key = (sid, ver)
+            bound_sources.setdefault(key, src)
+            bound_topics.setdefault(key, []).append(tid)
 
-    grounded_sources: list[dict[str, Any]] = []
-    if include_sources or not grounded_topics:
-        q_tokens = {tok for tok in re.findall(r"[a-z0-9]{2,}|[\u4e00-\u9fff]{2,}", clean_q.lower())}
-        scored: list[tuple[int, dict[str, Any]]] = []
-        if vault.source_registry_dir.is_dir():
-            for reg_file in sorted(vault.source_registry_dir.glob("*.json")):
-                brief = load_source_brief(vault, reg_file.stem)
-                if not brief:
-                    continue
-                hay = f"{brief['title']} {' '.join(brief['tags'])} {brief['one_liner']}".lower()
-                score = sum(2 if tok in brief["title"].lower() else 1 for tok in q_tokens if tok in hay)
-                if brief["has_digest"]:
-                    score += 1
-                if score > 0 or not grounded_topics:
-                    scored.append((score, brief))
-        scored.sort(key=lambda pair: (-pair[0], -int(pair[1]["has_digest"]), pair[1]["source_id"]))
-        for _, brief in scored[:5]:
-            sid = brief["source_id"]
-            if sid not in bound_source_map:
-                bound_source_map[sid] = {
-                    "source_id": sid,
-                    "version": brief["version"],
-                    "title": brief["title"],
-                    "kind": brief["kind"],
-                }
-            if brief["privacy_scope"] == "local_only":
-                has_local_only = True
-            grounded_sources.append(
-                {"source_id": sid, "version": brief["version"], "title": brief["title"], "kind": brief["kind"]}
-            )
+    sources: list[_QASource] = []
+    for (sid, ver), src in bound_sources.items():
+        evidence = _qa_read_evidence(vault, sid, ver)
+        if evidence is not None:
+            body, line_offset, metadata = evidence
+            try:
+                registry = _read_json(vault.checked_path(vault.source_registry_dir / f"{sid}.json"))
+            except WikiError:
+                registry = {"privacy_scope": "local_only"}
+            sources.append(_QASource(
+                sid, ver, src.get("title") or sid, src.get("kind") or "article",
+                body, bound_topics[sid, ver], line_offset, effective_reading_privacy(vault, registry, metadata, ver),
+            ))
+        if len(sources) == 6:
+            break
+    if include_sources and len(sources) < 6:
+        matches = _qa_supplemental_sources(vault, clean_q, {sid for sid, _ in bound_sources})
+        for _, _, source in nsmallest(
+            min(5, 6 - len(sources)), matches, key=lambda item: (-item[0], -item[1], item[2].source_id),
+        ):
+            sources.append(source)
 
-    if not grounded_topics and not bound_source_map:
+    if not sources:
         return {
-            "answer_markdown": "当前 Vault 尚未采集相关来源或发布相关主题，请先投喂资料后再提问。",
+            "answer_markdown": "所选范围内没有足够的相关证据。请先采集相关资料或扩展检索范围。",
             "citations": [],
             "mode": mode,
             "grounded_topics": [],
@@ -1152,13 +1381,23 @@ def run_grounded_qa(
             "runtime": {"status": "empty_vault"},
         }
 
+    has_local_only |= any(source.privacy_scope == "local_only" for source in sources)
     privacy = "local_only" if has_local_only else "public"
     route, active_client = resolve_runtime_client(
         vault, "qa", privacy_scope=privacy, backend=backend, pi_model=pi_model, client_override=client
     )
     max_chars = max(8000, min(42000, int(route.max_context_tokens * 2.0)))
-    source_list = list(bound_source_map.values())[:6]
-    sources_ctx = _build_sources_context(vault, source_list, max_total_chars=max_chars)
+    per_source = max(2400, max_chars // len(sources))
+    manifest = {
+        (source.source_id, source.version): _qa_fragments(source, per_source) for source in sources
+    }
+    sent_sources = {
+        (source.source_id, source.version): source
+        for source in sources if manifest[source.source_id, source.version]
+    }
+    sources_ctx = "\n\n---\n\n".join(
+        _qa_render_source(source, manifest[key]) for key, source in sent_sources.items()
+    )
     target_language = read_preferred_language(vault)[0]
 
     system_prompt = (
@@ -1166,19 +1405,19 @@ def run_grounded_qa(
         f"Respond in `{target_language}` while keeping every verbatim `quote` in `citations` strictly in the original evidence language.\n"
         f"Mode instruction: {_QA_MODE_PROMPTS[mode]}\n"
         "Rules:\n"
-        "1. Rely ONLY on the provided published wiki topics and bound source excerpts. Never invent facts, numbers, or quotes.\n"
-        "2. Tag claims inline with `[S1]`, `[S2]`, etc., and include each cited item in the `citations` array with exact `source_id`, `version`, and a verbatim `quote` (>= 8 non-whitespace chars copied directly from the `L<n>: ` bound evidence lines).\n"
+        "1. Rely ONLY on the provided published wiki topics and source excerpts. Label any supplemental evidence as outside the matched topics.\n"
+        "2. Tag claims inline with `[S1]`, `[S2]`, etc., and include each cited item in the `citations` array with exact `source_id`, `version`, and a verbatim `quote` (>= 8 non-whitespace chars copied from the `L<n>: ` lines of one fragment).\n"
         "3. Apply Unslop: zero generic intros, hype, or fluff. Distinguish verified facts from inference.\n"
         "4. Return ONLY valid JSON matching the schema (`answer_markdown`, `citations`)."
     )
     user_prompt = (
         f"Question / Request:\n{clean_q}\n\n"
         + (f"## Published Wiki Context\n\n{chr(10).join(topic_blocks)}\n\n" if topic_blocks else "")
-        + f"## Bound Source Excerpts\n\n{sources_ctx}"
+        + f"## Source Evidence Excerpts\n\n{sources_ctx}"
     )
 
     if progress_fn:
-        progress_fn(f"[qa] mode={mode} model={active_client.model} topics={len(grounded_topics)} sources={len(source_list)}")
+        progress_fn(f"[qa] mode={mode} model={active_client.model} topics={len(grounded_topics)} sources={len(sent_sources)}")
 
     lock_ctx = acquire_compute_lock() if route.requires_compute_lock and client is None else nullcontext()
     with lock_ctx:
@@ -1192,8 +1431,6 @@ def run_grounded_qa(
             max_repairs=2,
         )
 
-    # Deterministically verify each returned quote against bound evidence.md (strictly read-only).
-    evidence_cache: dict[tuple[str, str], str] = {}
     verified_citations: list[dict[str, Any]] = []
     for item in raw.get("citations") or []:
         if not isinstance(item, dict):
@@ -1205,22 +1442,26 @@ def run_grounded_qa(
         if not sid or not ver or not quote:
             continue
         key = (sid, ver)
-        if key not in evidence_cache:
-            try:
-                ev_path = source_evidence_path(vault, sid, ver)
-                evidence_cache[key] = ev_path.read_text(encoding="utf-8", errors="replace").replace("\r\n", "\n") if ev_path.is_file() else ""
-            except WikiError:
-                evidence_cache[key] = ""
-        text = evidence_cache[key]
-        loc = locate_quote_in_text(text, quote) if text and len("".join(quote.split())) >= 8 else None
+        loc = None
+        if len("".join(quote.split())) >= 8:
+            for fragment in manifest.get(key, ()):
+                if match := locate_quote_in_text(fragment.text, quote):
+                    loc = (fragment.line_start + match[0] - 1, fragment.line_start + match[1] - 1)
+                    break
+        source = sent_sources.get(key)
+        topic_id = str(item.get("topic_id") or "").strip()
+        if source and source.topic_ids and topic_id not in source.topic_ids:
+            topic_id = source.topic_ids[0]
+        elif not source or not source.topic_ids:
+            topic_id = ""
         verified_citations.append(
             {
                 "id": cid,
                 "source_id": sid,
                 "version": ver,
-                "title": bound_source_map.get(sid, {}).get("title", sid),
+                "title": source.title if source else sid,
                 "quote": quote,
-                "topic_id": str(item.get("topic_id") or "").strip() or None,
+                "topic_id": topic_id or None,
                 "verified": loc is not None,
                 "line_start": loc[0] if loc else None,
                 "line_end": loc[1] if loc else None,
@@ -1232,7 +1473,10 @@ def run_grounded_qa(
         "citations": verified_citations,
         "mode": mode,
         "grounded_topics": grounded_topics,
-        "grounded_sources": grounded_sources or list(bound_source_map.values()),
+        "grounded_sources": [
+            {"source_id": source.source_id, "version": source.version, "title": source.title, "kind": source.kind}
+            for source in sent_sources.values()
+        ],
         "privacy_scope": privacy,
         "runtime": {
             "slot": route.slot,
