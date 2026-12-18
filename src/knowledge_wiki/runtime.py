@@ -691,6 +691,7 @@ def _execute_verified_synthesis_loop(
     max_repairs: int = 3,
     auto_publish: bool = True,
     progress_fn: Callable[[str], None] | None = None,
+    execution_guard: Callable[[], None] | None = None,
 ) -> dict[str, Any]:
     route, active_client = resolve_runtime_client(
         vault, task, privacy_scope=privacy_scope, backend=backend, client_override=client
@@ -713,6 +714,8 @@ def _execute_verified_synthesis_loop(
             attempts = attempt + 1
             if progress_fn:
                 progress_fn(f"[runtime] {task} topic={topic_id} attempt={attempts}/{max_repairs + 1} model={active_client.model}")
+            if execution_guard:
+                execution_guard()
             response = active_client.chat(
                 messages,
                 json_schema=_SYNTHESIS_SCHEMA,
@@ -729,10 +732,15 @@ def _execute_verified_synthesis_loop(
             if has_conflict:
                 candidate_md = _ensure_needs_review_status(candidate_md)
 
-            atomic_write_text(candidate_path, candidate_md)
-            atomic_write_text(summary_path, summary_md)
+            with vault.write_lock() if execution_guard else nullcontext():
+                if execution_guard:
+                    execution_guard()
+                atomic_write_text(candidate_path, candidate_md)
+                atomic_write_text(summary_path, summary_md)
 
             try:
+                if execution_guard:
+                    execution_guard()
                 if auto_publish:
                     receipt = seal_and_publish(
                         vault, run_id, candidate_path, summary_path, model_id=active_client.model
@@ -854,6 +862,7 @@ def run_topic_synthesis(
     auto_publish: bool = True,
     promote_topic_local_only: bool = False,
     progress_fn: Callable[[str], None] | None = None,
+    execution_guard: Callable[[], None] | None = None,
 ) -> dict[str, Any]:
     """Compile, deterministically verify, and publish a topic page via TransFolio's internal Runtime."""
     if page_type not in PAGE_TYPES:
@@ -909,6 +918,7 @@ def run_topic_synthesis(
         max_repairs=max_repairs,
         auto_publish=auto_publish,
         progress_fn=progress_fn,
+        execution_guard=execution_guard,
     )
 
 
@@ -926,6 +936,7 @@ def run_dream_synthesis(
     auto_publish: bool = True,
     promote_topic_local_only: bool = False,
     progress_fn: Callable[[str], None] | None = None,
+    execution_guard: Callable[[], None] | None = None,
 ) -> dict[str, Any]:
     """Run an autonomous Dreaming revision on a published topic via TransFolio's internal Runtime."""
     prep = prepare_dream(
@@ -993,6 +1004,7 @@ def run_dream_synthesis(
         max_repairs=max_repairs,
         auto_publish=auto_publish,
         progress_fn=progress_fn,
+        execution_guard=execution_guard,
     )
 
 

@@ -871,7 +871,7 @@ def _sync_stages(
     check, aliases, reused, sub_id, additional_results, dry_run, build_briefing,
     max_items, max_asr_minutes, asr_name, with_digest, max_digests, digest_backend,
     digest_fn, retry_failed, fetcher, capture_fn, can_start, stopped, clock,
-    run_dream=False, dream_max_topics=None, dream_backend=None, dream_fn=None,
+    run_dream=False, dream_max_topics=None, dream_backend=None, dream_ai_router=False, dream_fn=None,
 ):
     from .auto_digest import read_auto_digest_config
     from .local_ops import run_skim
@@ -1071,12 +1071,35 @@ def _sync_stages(
         "skipped": [{key: row[key] for key in ("source_id", "reason", "error_code") if key in row} for row in skipped],
         "budgets": budgets, **additional_results,
     }
+
+    def dreaming():
+        from .auto_dream import run_auto_dream
+
+        try:
+            if dream_fn is not None and not dry_run:
+                return dream_fn(vault)
+            return run_auto_dream(
+                vault,
+                max_topics=dream_max_topics,
+                backend=dream_backend,
+                use_ai_router=dream_ai_router,
+                dry_run=dry_run,
+                now=clock(),
+            )
+        except (WikiError, OSError, ValueError) as exc:
+            return {
+                "executed": [],
+                "failed": [{"error_code": exc.error_code if isinstance(exc, WikiError) else "DREAM_FAILED", "message": str(exc)}],
+            }
+
     if dry_run:
         eligible = [job["item"] for job in active.values() if job["stage"] == "digest" and job["item"]["mode"] == "digest"]
+        dream_preview = {"dream": dreaming()} if run_dream and can_start() else {}
         return {**base, "captured": [], "failed": [], "planned_captures": [
             {key: value for key, value in item.items() if not key.startswith("_")} for item in planned
         ], "planned_digests": eligible if config.get("enabled") is True else [],
-                "planned_briefing": build_briefing, "pending_tasks": dict(Counter(job["stage"] for job in active.values()))}
+                "planned_briefing": build_briefing, "pending_tasks": dict(Counter(job["stage"] for job in active.values())),
+                **dream_preview, **({"skipped_on_battery": True} if "battery" in stopped else {})}
 
     checkpoint()
     admitted = set()
@@ -1324,26 +1347,7 @@ def _sync_stages(
     )
     dream_summary = None
     if run_dream and "low_disk" not in stopped and can_start():
-        from .auto_dream import run_auto_dream
-
-        try:
-            dream_summary = (
-                dream_fn(vault)
-                if dream_fn is not None
-                else run_auto_dream(
-                    vault,
-                    max_topics=dream_max_topics,
-                    backend=dream_backend,
-                    dry_run=dry_run,
-                    build_briefing_after=False,
-                    now=clock(),
-                )
-            )
-        except (WikiError, OSError, ValueError) as exc:
-            dream_summary = {
-                "executed": [],
-                "failed": [{"error_code": exc.error_code if isinstance(exc, WikiError) else "DREAM_FAILED", "message": str(exc)}],
-            }
+        dream_summary = dreaming()
         if (
             build_briefing
             and isinstance(dream_summary, dict)
@@ -1515,10 +1519,13 @@ def sync_subscriptions(
     run_dream: bool = False,
     dream_max_topics: int | None = None,
     dream_backend: str | None = None,
+    dream_ai_router: bool = False,
     dream_fn=None,
     power_check_fn=None,
     clock_fn=None,
 ) -> dict[str, Any]:
+    if dream_ai_router and (not staged or not run_dream or clippings_only):
+        raise WikiError(ErrorCode.INVALID_INPUT, "--dream-ai-router requires staged --dream sync without --clippings-only.")
     if clippings_only and (sub_id is not None or with_digest):
         raise WikiError(
             ErrorCode.INVALID_INPUT,
@@ -1549,7 +1556,9 @@ def sync_subscriptions(
             "digest_budget": {},
             "budgets": {},
         }
-    if ac_only and not dry_run and not (power_check_fn or is_on_ac_power)():
+    check_power = ac_only and (not dry_run or dream_ai_router)
+    on_ac_power = power_check_fn or is_on_ac_power
+    if check_power and not on_ac_power():
         return {
             "ok_sync": True,
             "skipped_outside_window": False,
@@ -1572,10 +1581,10 @@ def sync_subscriptions(
     def can_start():
         if parsed_window and not is_within_time_window(window_clock(), parsed_window):
             stopped.add("window_end")
-        if not dry_run and not stopped:
-            if ac_only and not (power_check_fn or is_on_ac_power)():
+        if not stopped:
+            if check_power and not on_ac_power():
                 stopped.add("battery")
-            elif not _disk_ready(vault):
+            elif not dry_run and not _disk_ready(vault):
                 stopped.add("low_disk")
         return not stopped
     lock_context = (
@@ -1769,7 +1778,7 @@ def sync_subscriptions(
                 digest_fn=digest_fn, retry_failed=retry_failed, fetcher=fetcher, capture_fn=capture_fn,
                 can_start=can_start, stopped=stopped, clock=window_clock,
                 run_dream=run_dream, dream_max_topics=dream_max_topics,
-                dream_backend=dream_backend, dream_fn=dream_fn,
+                dream_backend=dream_backend, dream_ai_router=dream_ai_router, dream_fn=dream_fn,
             )
         digest_config = {}
         if with_digest:

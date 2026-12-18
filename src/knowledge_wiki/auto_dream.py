@@ -5,7 +5,9 @@ from __future__ import annotations
 import json
 import re
 from collections import Counter, defaultdict
+from contextlib import ExitStack
 from datetime import datetime, timedelta, timezone
+from functools import partial
 from pathlib import Path
 from typing import Any, Callable
 
@@ -14,8 +16,9 @@ from .errors import ErrorCode, WikiError
 from .evidence import PAGE_TYPES, validate_topic_id
 from .lint import lint_vault
 from .model_client import ModelClient
+from .privacy import effective_topic_privacy
 from .proposals import _read_json
-from .query import list_topics
+from .query import _relation, list_topics
 from .runtime import (
     RUNTIME_BACKENDS,
     load_source_brief,
@@ -110,28 +113,51 @@ def dream_queue_path(vault: Vault) -> Path:
 
 def _read_state(vault: Vault) -> dict[str, Any]:
     path = dream_state_path(vault)
-    if not path.is_file():
-        return {"daily_counts": {}, "recent_runs": [], "topic_cooldowns": {}}
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-        if isinstance(data, dict):
-            return {
-                "daily_counts": data.get("daily_counts") if isinstance(data.get("daily_counts"), dict) else {},
-                "recent_runs": data.get("recent_runs") if isinstance(data.get("recent_runs"), list) else [],
-                "topic_cooldowns": data.get("topic_cooldowns") if isinstance(data.get("topic_cooldowns"), dict) else {},
-            }
-    except (OSError, ValueError):
-        pass
-    return {"daily_counts": {}, "recent_runs": [], "topic_cooldowns": {}}
+        data = _read_json(path)
+    except WikiError as exc:
+        if not isinstance(exc.__cause__, FileNotFoundError):
+            raise
+        data = {}
+    daily = data.get("daily_counts", {})
+    recent = data.get("recent_runs", [])
+    cooldowns = data.get("topic_cooldowns", {})
+    if not isinstance(daily, dict) or any(type(count) is not int or count < 0 for count in daily.values()):
+        field = "daily_counts"
+    elif not isinstance(recent, list) or any(not isinstance(run, dict) for run in recent):
+        field = "recent_runs"
+    elif not isinstance(cooldowns, dict) or any(
+        len(key.split(":", 2)) != 3 or _parse_ts(ts) is None for key, ts in cooldowns.items()
+    ):
+        field = "topic_cooldowns"
+    else:
+        return {"daily_counts": daily, "recent_runs": recent, "topic_cooldowns": cooldowns}
+    raise WikiError(ErrorCode.INVALID_INPUT, f"Invalid Dreaming state field: {field}.", {"state_path": str(path), "field": field})
+
+
+def _dream_config(raw: dict[str, Any], **updates: Any) -> dict[str, Any]:
+    cfg = raw.get("dream", {})
+    if not isinstance(cfg, dict):
+        raise WikiError(ErrorCode.INVALID_INPUT, "dream must be an object.")
+    current = {**DEFAULT_DREAM_CONFIG, **cfg, **{key: value for key, value in updates.items() if value is not None}}
+    for key, default in DEFAULT_DREAM_CONFIG.items():
+        value = current[key]
+        if isinstance(default, bool):
+            if not isinstance(value, bool):
+                raise WikiError(ErrorCode.INVALID_INPUT, f"{key} must be a boolean.")
+        elif type(value) is not int or value < 0:
+            raise WikiError(ErrorCode.INVALID_INPUT, f"{key} must be a non-negative integer.")
+    if current["min_cluster_size"] < 2:
+        raise WikiError(ErrorCode.INVALID_INPUT, "min_cluster_size must be at least 2.")
+    return current
 
 
 def read_dream_config(vault: Vault) -> dict[str, Any]:
     try:
         raw = read_vault_config(vault)
-    except (WikiError, OSError, ValueError):
-        raw = {}
-    cfg = raw.get("dream") if isinstance(raw, dict) and isinstance(raw.get("dream"), dict) else {}
-    return {**DEFAULT_DREAM_CONFIG, **cfg}
+    except ValueError as exc:
+        raise WikiError(ErrorCode.VAULT_NOT_INITIALIZED, "Cannot parse vault config.", {"config_path": str(vault.config_path)}) from exc
+    return _dream_config(raw)
 
 
 def configure_dream(
@@ -150,29 +176,17 @@ def configure_dream(
 ) -> dict[str, Any]:
     with vault.write_lock():
         raw = read_vault_config(vault)
-        current = read_dream_config(vault)
-        updates = {
-            "enabled": enabled,
-            "max_topics_per_run": max_topics_per_run,
-            "max_topics_per_day": max_topics_per_day,
-            "lookback_days": lookback_days,
-            "use_ai_router": use_ai_router,
-            "include_new_topics": include_new_topics,
-            "min_cluster_size": min_cluster_size,
-            "cooldown_hours": cooldown_hours,
-        }
-        for key, value in updates.items():
-            if value is None:
-                continue
-            if key in {"enabled", "use_ai_router", "include_new_topics"}:
-                if not isinstance(value, bool):
-                    raise WikiError(ErrorCode.INVALID_INPUT, f"{key} must be a boolean.")
-            else:
-                if isinstance(value, bool) or not isinstance(value, int) or value < 0:
-                    raise WikiError(ErrorCode.INVALID_INPUT, f"{key} must be a non-negative integer.")
-            current[key] = value
-        if current["min_cluster_size"] < 2:
-            raise WikiError(ErrorCode.INVALID_INPUT, "min_cluster_size must be at least 2.")
+        current = _dream_config(
+            raw,
+            enabled=enabled,
+            max_topics_per_run=max_topics_per_run,
+            max_topics_per_day=max_topics_per_day,
+            lookback_days=lookback_days,
+            use_ai_router=use_ai_router,
+            include_new_topics=include_new_topics,
+            min_cluster_size=min_cluster_size,
+            cooldown_hours=cooldown_hours,
+        )
         raw["dream"] = current
         rt = dict(raw.get("runtime")) if isinstance(raw.get("runtime"), dict) else {}
         if backend is not None:
@@ -197,7 +211,7 @@ def _parse_ts(raw: str | None) -> datetime | None:
     try:
         dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
         return dt.astimezone(timezone.utc) if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
-    except ValueError:
+    except (ValueError, OverflowError):
         return None
 
 
@@ -228,20 +242,24 @@ def _slugify_topic(raw: str) -> str:
     return cleaned[:48].strip("-") or "emerging-topic"
 
 
-def _topic_bound_sources(vault: Vault, topic_id: str) -> tuple[set[str], str]:
-    rel_path = vault.topic_relations_dir / f"{topic_id}.json"
-    if not rel_path.is_file():
-        return set(), "public"
+def _topic_bound_sources(vault: Vault, head: str, topic_id: str) -> tuple[set[str], str]:
+    published = _relation(vault, head, topic_id)
+    rel_path = vault.checked_path(vault.topic_relations_dir / f"{topic_id}.json")
     try:
-        rel = _read_json(rel_path)
-    except WikiError:
-        return set(), "public"
+        working = _read_json(rel_path)
+    except WikiError as exc:
+        if not isinstance(exc.__cause__, FileNotFoundError):
+            raise
+        working = {}
     sids = {
-        str(entry["source_id"])
-        for entry in rel.get("sources", [])
+        entry["source_id"]
+        for rel in (published, working) for entry in rel.get("sources", [])
         if isinstance(entry, dict) and isinstance(entry.get("source_id"), str)
     }
-    return sids, str(rel.get("privacy_scope") or "public")
+    local_only = not published or any(
+        effective_topic_privacy(vault, rel) == "local_only" for rel in (published, working)
+    )
+    return sids, "local_only" if local_only else "public"
 
 
 def _recent_ready_sources(vault: Vault, *, lookback_days: int, now: datetime) -> list[dict[str, Any]]:
@@ -281,11 +299,14 @@ def _ai_route_candidates(
     backend: str | None = None,
     pi_model: str | None = None,
     client: ModelClient | None = None,
+    before_route: Callable[[], None] | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]]:
     if not sources:
         return [], [], {"status": "skipped", "reason": "no_recent_sources"}
 
-    has_local_only = any(s.get("privacy_scope") == "local_only" for s in sources)
+    has_local_only = any(s.get("privacy_scope") == "local_only" for s in sources) or any(
+        topic_meta[t["topic_id"]][1] == "local_only" for t in topics[:40]
+    )
     privacy = "local_only" if has_local_only else "public"
     try:
         route, active_client = resolve_runtime_client(
@@ -344,6 +365,11 @@ def _ai_route_candidates(
         },
     ]
 
+    if before_route is not None:
+        before_route()
+    else:
+        read_dream_config(vault)
+        _read_state(vault)
     try:
         parsed = active_client.chat(
             messages,
@@ -357,8 +383,8 @@ def _ai_route_candidates(
     except WikiError as exc:
         return [], [], {"status": "failed", "reason": exc.message, "error_code": exc.error_code}
 
-    valid_topic_ids = {t["topic_id"] for t in topics}
-    source_by_id = {s["source_id"]: s for s in sources}
+    valid_topic_ids = {t["topic_id"] for t in compact_topics}
+    source_by_id = {s["source_id"]: s for s in compact_sources}
     matched_topics: list[dict[str, Any]] = []
     for row in parsed.get("topic_matches") or []:
         tid = str(row.get("topic_id") or "").strip()
@@ -392,7 +418,7 @@ def _ai_route_candidates(
             validate_topic_id(raw_tid)
         except WikiError:
             continue
-        sids = [sid for sid in (row.get("source_ids") or []) if sid in source_by_id]
+        sids = {sid for sid in (row.get("source_ids") or []) if sid in source_by_id}
         if len(sids) < 2:
             continue
         if any(source_by_id[s]["privacy_scope"] == "local_only" for s in sids) and any(
@@ -407,7 +433,7 @@ def _ai_route_candidates(
                 "topic_id": raw_tid,
                 "title": str(row.get("title") or raw_tid.replace("-", " ").title()),
                 "page_type": ptype,
-                "source_ids": sorted(dict.fromkeys(sids)),
+                "source_ids": sorted(sids),
                 "reason": str(row.get("reason") or "AI semantic cluster"),
             }
         )
@@ -424,7 +450,7 @@ def scan_dream_candidates(
     vault: Vault,
     *,
     days: int | None = None,
-    use_ai_router: bool | None = None,
+    use_ai_router: bool = False,
     include_new_topics: bool | None = None,
     min_cluster_size: int | None = None,
     backend: str | None = None,
@@ -432,20 +458,28 @@ def scan_dream_candidates(
     force: bool = False,
     client: ModelClient | None = None,
     now: datetime | None = None,
+    before_route: Callable[[], None] | None = None,
 ) -> dict[str, Any]:
     """Scan Vault for Dreaming triggers (Stage 1 deterministic rules + optional Stage 2 AI router)."""
     cfg = read_dream_config(vault)
     lookback = cfg["lookback_days"] if days is None else days
-    ai_enabled = cfg["use_ai_router"] if use_ai_router is None else use_ai_router
     new_topics_enabled = cfg["include_new_topics"] if include_new_topics is None else include_new_topics
     cluster_min = cfg["min_cluster_size"] if min_cluster_size is None else min_cluster_size
     cooldown_hours = 0 if force else int(cfg.get("cooldown_hours", 12))
     current_time = now or datetime.now(timezone.utc)
     state = _read_state(vault)
+    cooldowns = [
+        key.split(":", 2) for key in state["topic_cooldowns"]
+        if _cooldown_active(state, key, now=current_time, cooldown_hours=cooldown_hours)
+    ]
+    cooled_topics = {topic_id for _, topic_id, _ in cooldowns}
 
+    head = vault.git_head()
     topics = list_topics(vault)
+    if vault.git_head() != head:
+        raise WikiError(ErrorCode.STALE_BASELINE, "Published topics changed during Dreaming scan. Retry the scan.")
     topic_by_id = {t["topic_id"]: t for t in topics}
-    topic_meta = {t["topic_id"]: _topic_bound_sources(vault, t["topic_id"]) for t in topics}
+    topic_meta = {tid: _topic_bound_sources(vault, head, tid) for tid in topic_by_id}
     all_bound_sources = {sid for bound, _ in topic_meta.values() for sid in bound}
     recent_sources = _recent_ready_sources(vault, lookback_days=lookback, now=current_time)
 
@@ -564,15 +598,34 @@ def scan_dream_candidates(
 
     # Stage 2: Optional AI Semantic Router.
     ai_router_info: dict[str, Any] = {"status": "disabled"}
-    if ai_enabled:
+    router_topics = [t for t in topics[:40] if t["topic_id"] not in cooled_topics]
+    route_now = use_ai_router
+    if route_now and before_route is not None:
+        # A cooled emerging cluster can still be unlinked while its proposal awaits review.
+        grouped_sources = all_bound_sources | {
+            sid for op, _, ids in cooldowns if op == "synthesize" for sid in ids.split(",")
+        }
+        unlinked_scopes = Counter(
+            s["privacy_scope"] for s in recent_sources[:30] if s["source_id"] not in grouped_sources
+        )
+        can_match = any(
+            s["source_id"] not in bound and (privacy == "local_only" or s["privacy_scope"] == "public")
+            for bound, privacy in (topic_meta[t["topic_id"]] for t in router_topics)
+            for s in recent_sources[:30]
+        )
+        route_now = can_match or (new_topics_enabled and any(n >= 2 for n in unlinked_scopes.values()))
+        if not route_now:
+            ai_router_info = {"status": "skipped", "reason": "no_eligible_inputs"}
+    if route_now:
         ai_matches, ai_new, ai_router_info = _ai_route_candidates(
             vault,
-            topics,
+            router_topics,
             recent_sources,
             topic_meta=topic_meta,
             backend=backend,
             pi_model=pi_model,
             client=client,
+            before_route=before_route,
         )
         for row in ai_matches:
             tid = row["topic_id"]
@@ -588,6 +641,8 @@ def scan_dream_candidates(
         if new_topics_enabled:
             for row in ai_new:
                 tid = row["topic_id"]
+                if tid in topic_by_id:
+                    continue
                 if tid in new_topic_queue:
                     existing = new_topic_queue[tid]
                     if "AI_SEMANTIC_CLUSTER" not in existing["triggers"]:
@@ -615,7 +670,7 @@ def scan_dream_candidates(
         item["reasons"] = list(dict.fromkeys(item["reasons"]))[:6]
         fp = f"{item['operation']}:{item['topic_id']}:{','.join(item['add_source_ids'])}"
         item["cooldown_key"] = fp
-        if _cooldown_active(state, fp, now=current_time, cooldown_hours=cooldown_hours):
+        if item["topic_id"] in cooled_topics:
             skipped_cooldown.append({"topic_id": item["topic_id"], "operation": item["operation"], "reason": "cooldown"})
             continue
         candidates.append(item)
@@ -638,6 +693,7 @@ def run_auto_dream(
     vault: Vault,
     *,
     max_topics: int | None = None,
+    topic_id: str | None = None,
     days: int | None = None,
     use_ai_router: bool | None = None,
     include_new_topics: bool | None = None,
@@ -653,151 +709,223 @@ def run_auto_dream(
     now: datetime | None = None,
 ) -> dict[str, Any]:
     """Scan Dreaming triggers and autonomously execute up to budget via TransFolio's Runtime."""
-    cfg = read_dream_config(vault)
-    current_time = now or datetime.now(timezone.utc)
-    today_key = current_time.astimezone().date().isoformat()
-    state = _read_state(vault)
-    daily_used = int(state["daily_counts"].get(today_key, 0))
-    daily_limit = int(cfg["max_topics_per_day"])
-    run_cap = int(cfg["max_topics_per_run"]) if max_topics is None else max_topics
-    remaining_today = max(0, daily_limit - daily_used) if not force else run_cap
-    effective_limit = min(max(0, run_cap), remaining_today)
+    from .feed_sync import acquire_sync_lock
 
-    scan = scan_dream_candidates(
-        vault,
-        days=days,
-        use_ai_router=use_ai_router,
-        include_new_topics=include_new_topics,
-        backend=backend,
-        pi_model=pi_model,
-        force=force,
-        client=router_client,
-        now=current_time,
-    )
-    if not dry_run:
-        atomic_write_json(dream_queue_path(vault), scan)
+    def admission() -> tuple[dict[str, Any], dict[str, Any], datetime]:
+        cfg = read_dream_config(vault)
+        current_time = now or datetime.now(timezone.utc)
+        today = current_time.astimezone().date().isoformat()
+        used = _read_state(vault)["daily_counts"].get(today, 0)
+        daily = int(cfg["max_topics_per_day"])
+        run_cap = int(cfg["max_topics_per_run"])
+        if max_topics is not None:
+            run_cap = min(run_cap, max_topics)
+        if topic_id is not None:
+            run_cap = min(run_cap, 1)
+        remaining = run_cap if force else max(0, daily - used)
+        return cfg, {
+            "max_topics_per_run": run_cap,
+            "daily_used": used,
+            "daily_limit": daily,
+            "effective_limit": min(max(0, run_cap), max(0, remaining)),
+        }, current_time
 
-    selected = scan["candidates"][:effective_limit]
-    deferred = scan["candidates"][effective_limit:]
+    def blocked(cfg: dict[str, Any], budget: dict[str, Any], attempted: int = 0) -> str | None:
+        if not cfg["enabled"]:
+            return "dream_disabled"
+        if budget["effective_limit"] <= 0 or attempted >= budget["max_topics_per_run"]:
+            return "budget_exhausted"
+        return None
 
-    if dry_run or not selected:
-        return {
+    def check_execution(item: dict[str, Any] | None = None, attempted: int = 0) -> None:
+        cfg, budget, current_time = admission()
+        reason = blocked(cfg, budget, attempted)
+        if reason is None and item is not None and not force:
+            state = _read_state(vault)
+            hours = int(cfg["cooldown_hours"])
+            reason = next((
+                "cooldown" for key in state["topic_cooldowns"]
+                if key.split(":", 2)[1:2] == [item["topic_id"]]
+                and _cooldown_active(state, key, now=current_time, cooldown_hours=hours)
+            ), None)
+        if reason:
+            raise WikiError(ErrorCode.RESOURCE_GUARD_BLOCKED, reason, stage="dream_admission")
+
+    with ExitStack() as lease:
+        cfg, budget, current_time = admission()
+        skipped_reason = None if dry_run else blocked(cfg, budget)
+        if not dry_run and skipped_reason is None:
+            lock = vault.checked_path(vault.state_dir / "dream.lock")
+            if lease.enter_context(acquire_sync_lock(lock)):
+                cfg, budget, current_time = admission()
+                skipped_reason = blocked(cfg, budget)
+            else:
+                skipped_reason = "dream_in_progress"
+
+        result: dict[str, Any] = {
             "dry_run": dry_run,
             "ran_at": utc_now_iso(),
             "scanned": {
-                "candidates_count": scan["candidates_count"],
-                "trigger_counts": scan["trigger_counts"],
-                "ai_router": scan["ai_router"],
+                "candidates_count": 0,
+                "trigger_counts": {},
+                "ai_router": {"status": "disabled"},
             },
-            "budget": {
-                "max_topics_per_run": run_cap,
-                "daily_used": daily_used,
-                "daily_limit": daily_limit,
-                "effective_limit": effective_limit,
-            },
-            "planned": selected,
+            "budget": budget,
             "executed": [],
             "failed": [],
-            "deferred": [{"topic_id": r["topic_id"], "operation": r["operation"]} for r in deferred],
+            "deferred": [],
             "briefing_refreshed": False,
         }
 
-    executed: list[dict[str, Any]] = []
-    failed: list[dict[str, Any]] = []
-    for item in selected:
-        tid = item["topic_id"]
-        op = item["operation"]
-        reason_text = "; ".join(item["reasons"])
+        def skipped(reason: str) -> dict[str, Any]:
+            if progress_fn:
+                progress_fn(f"Dreaming skipped ({reason}).")
+            return {**result, "planned": [], "skipped_reason": reason}
+
+        if skipped_reason:
+            return skipped(skipped_reason)
+
+        ai_enabled = use_ai_router
+        if ai_enabled is None:
+            ai_enabled = not dry_run and bool(cfg["use_ai_router"])
         try:
-            if op == "synthesize":
-                res = run_topic_synthesis(
-                    vault,
-                    tid,
-                    item["add_source_ids"],
-                    title=item["title"],
-                    page_type=item.get("page_type", "synthesis"),
-                    focus=reason_text,
-                    backend=backend,
-                    pi_model=pi_model,
-                    client=client,
-                    auto_publish=auto_publish,
-                    progress_fn=progress_fn,
+            scan = scan_dream_candidates(
+                vault,
+                days=days,
+                use_ai_router=ai_enabled,
+                include_new_topics=include_new_topics,
+                backend=backend,
+                pi_model=pi_model,
+                force=force,
+                client=router_client,
+                now=current_time,
+                before_route=None if dry_run else check_execution,
+            )
+            result["scanned"] = {
+                key: scan[key] for key in ("candidates_count", "trigger_counts", "ai_router")
+            }
+            candidates = scan["candidates"]
+            if topic_id is not None:
+                candidates = [item for item in candidates if item["topic_id"] == topic_id]
+            if not dry_run:
+                cfg, budget, _ = admission()
+                result["budget"] = budget
+                if reason := blocked(cfg, budget):
+                    return skipped(reason)
+            selected = candidates[:budget["effective_limit"]]
+            result["deferred"] = [
+                {"topic_id": item["topic_id"], "operation": item["operation"]}
+                for item in candidates[budget["effective_limit"]:]
+            ]
+            if dry_run:
+                return {**result, "planned": selected}
+            if not selected:
+                if any(topic_id is None or item["topic_id"] == topic_id for item in scan["skipped_cooldown"]):
+                    return skipped("cooldown")
+                reason = "candidate_unavailable" if topic_id is not None else "no_candidates"
+                return skipped(reason)
+            with vault.write_lock():
+                check_execution()
+                atomic_write_json(dream_queue_path(vault), scan)
+        except WikiError as exc:
+            if exc.stage != "dream_admission":
+                raise
+            return skipped(exc.message)
+
+        executed: list[dict[str, Any]] = []
+        failed: list[dict[str, Any]] = []
+        for attempted, item in enumerate(selected):
+            tid = item["topic_id"]
+            op = item["operation"]
+            reason_text = "; ".join(item["reasons"])
+
+            guard = partial(check_execution, item, attempted)
+            try:
+                guard()
+                if op == "synthesize":
+                    res = run_topic_synthesis(
+                        vault,
+                        tid,
+                        item["add_source_ids"],
+                        title=item["title"],
+                        page_type=item.get("page_type", "synthesis"),
+                        focus=reason_text,
+                        backend=backend,
+                        pi_model=pi_model,
+                        client=client,
+                        auto_publish=auto_publish,
+                        progress_fn=progress_fn,
+                        execution_guard=guard,
+                    )
+                else:
+                    res = run_dream_synthesis(
+                        vault,
+                        tid,
+                        add_source_ids=item["add_source_ids"],
+                        reason=reason_text,
+                        backend=backend,
+                        pi_model=pi_model,
+                        client=client,
+                        auto_publish=auto_publish,
+                        progress_fn=progress_fn,
+                        execution_guard=guard,
+                    )
+                executed.append(
+                    {
+                        "topic_id": tid,
+                        "operation": op,
+                        "triggers": item["triggers"],
+                        "status": res.get("status"),
+                        "auto_published": bool(res.get("auto_published")),
+                        "published_commit": res.get("published_commit"),
+                        "revert_command": res.get("revert_command"),
+                        "review_md_path": res.get("review_md_path"),
+                        "has_conflict": bool((res.get("runtime") or {}).get("has_conflict")),
+                        "conflict_reason": (res.get("runtime") or {}).get("conflict_reason", ""),
+                    }
+                )
+            except (WikiError, OSError, ValueError) as exc:
+                failed.append(
+                    {
+                        "topic_id": tid,
+                        "operation": op,
+                        "triggers": item["triggers"],
+                        "error_code": exc.error_code if isinstance(exc, WikiError) else "DREAM_FAILED",
+                        "message": exc.message if isinstance(exc, WikiError) else str(exc),
+                    }
                 )
             else:
-                res = run_dream_synthesis(
-                    vault,
-                    tid,
-                    add_source_ids=item["add_source_ids"],
-                    reason=reason_text,
-                    backend=backend,
-                    pi_model=pi_model,
-                    client=client,
-                    auto_publish=auto_publish,
-                    progress_fn=progress_fn,
-                )
-            executed.append(
+                with vault.write_lock():
+                    state = _read_state(vault)
+                    completed_at = now or datetime.now(timezone.utc)
+                    today_key = completed_at.astimezone().date().isoformat()
+                    state["topic_cooldowns"][item["cooldown_key"]] = utc_now_iso()
+                    if res.get("status") != "no_changes":
+                        used = state["daily_counts"].get(today_key, 0) + 1
+                        state["daily_counts"][today_key] = used
+                        budget["daily_used"] = used
+                    atomic_write_json(dream_state_path(vault), state)
+
+        with vault.write_lock():
+            state = _read_state(vault)
+            state["recent_runs"] = state["recent_runs"][-29:] + [
                 {
-                    "topic_id": tid,
-                    "operation": op,
-                    "triggers": item["triggers"],
-                    "status": res.get("status"),
-                    "auto_published": bool(res.get("auto_published")),
-                    "published_commit": res.get("published_commit"),
-                    "revert_command": res.get("revert_command"),
-                    "review_md_path": res.get("review_md_path"),
-                    "has_conflict": bool((res.get("runtime") or {}).get("has_conflict")),
-                    "conflict_reason": (res.get("runtime") or {}).get("conflict_reason", ""),
+                    "ran_at": utc_now_iso(),
+                    "executed_count": len(executed),
+                    "failed_count": len(failed),
+                    "topics": [r["topic_id"] for r in executed],
                 }
-            )
-            state["topic_cooldowns"][item["cooldown_key"]] = utc_now_iso()
-            if res.get("status") != "no_changes":
-                daily_used += 1
-                state["daily_counts"][today_key] = daily_used
-        except (WikiError, OSError, ValueError) as exc:
-            failed.append(
-                {
-                    "topic_id": tid,
-                    "operation": op,
-                    "triggers": item["triggers"],
-                    "error_code": exc.error_code if isinstance(exc, WikiError) else "DREAM_FAILED",
-                    "message": exc.message if isinstance(exc, WikiError) else str(exc),
-                }
-            )
+            ]
+            atomic_write_json(dream_state_path(vault), state)
 
-    state["recent_runs"] = (
-        state["recent_runs"][-29:]
-        + [
-            {
-                "ran_at": utc_now_iso(),
-                "executed_count": len(executed),
-                "failed_count": len(failed),
-                "topics": [r["topic_id"] for r in executed],
-            }
-        ]
-    )
-    atomic_write_json(dream_state_path(vault), state)
+        briefing_result = None
+        if build_briefing_after and any(r.get("auto_published") for r in executed):
+            briefing_result = build_briefing(vault, period="daily", include_captured=True, deterministic=True, force=True)
 
-    briefing_result = None
-    if build_briefing_after and any(r.get("auto_published") for r in executed):
-        briefing_result = build_briefing(vault, period="daily", include_captured=True, deterministic=True, force=True)
-
-    return {
-        "dry_run": False,
-        "ran_at": utc_now_iso(),
-        "scanned": {
-            "candidates_count": scan["candidates_count"],
-            "trigger_counts": scan["trigger_counts"],
-            "ai_router": scan["ai_router"],
-        },
-        "budget": {
-            "max_topics_per_run": run_cap,
-            "daily_used": daily_used,
-            "daily_limit": daily_limit,
-            "effective_limit": effective_limit,
-        },
-        "executed": executed,
-        "failed": failed,
-        "deferred": [{"topic_id": r["topic_id"], "operation": r["operation"]} for r in deferred],
-        "briefing_refreshed": briefing_result is not None,
-        **({"briefing_path": briefing_result.get("index_path")} if briefing_result else {}),
-    }
+        return {
+            **result,
+            "executed": executed,
+            "failed": failed,
+            "briefing_refreshed": briefing_result is not None,
+            **({"briefing_path": briefing_result.get("index_path")} if briefing_result else {}),
+        }

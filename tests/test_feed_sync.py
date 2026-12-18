@@ -492,6 +492,64 @@ class TestFeedSync(unittest.TestCase):
             self.assertEqual(second["pending_tasks"], {})
             self.assertFalse(sync_subscriptions(self.vault, **options)["artifacts"])
 
+    def test_feed_dream_preview_requires_explicit_router_and_leaves_vault_unchanged(self):
+        note = self.root / "topic.md"
+        note.write_text("Crystal lattice measurements.\n", encoding="utf-8")
+        import_local_file(self.vault, note, kind="article", public_safe=True)
+        before = self._snapshot(self.vault.root)
+        options = dict(staged=True, dry_run=True, fetcher=self.fetcher, digest_fn=Mock())
+        with patch("knowledge_wiki.auto_dream._ai_route_candidates", return_value=([], [], {"status": "ok"})) as router:
+            self.assertNotIn("dream", sync_subscriptions(self.vault, **options))
+            plan = sync_subscriptions(self.vault, **options, run_dream=True)
+            self.assertEqual(plan["dream"]["scanned"]["ai_router"]["status"], "disabled")
+            router.assert_not_called()
+            code, error = self._run_cli("feed", "sync", "--dry-run", "--dream-ai-router")
+            self.assertNotEqual(code, 0)
+            self.assertEqual(error["error_code"], ErrorCode.INVALID_INPUT)
+            code, result = self._run_cli("feed", "sync", "--dry-run", "--dream", "--dream-ai-router", "--dream-backend", "local")
+            self.assertEqual(code, 0, result)
+            self.assertEqual(result["data"]["dream"]["scanned"]["ai_router"]["status"], "ok")
+            router.assert_called_once()
+            self.assertEqual(router.call_args.kwargs["backend"], "local")
+        options["digest_fn"].assert_not_called()
+        self.assertEqual(self._snapshot(self.vault.root), before)
+
+    def test_feed_dream_semantic_preview_checks_ac_power_before_start_and_after_discovery(self):
+        sid = self.add_sub()
+        note = self.root / "topic.md"
+        note.write_text("Crystal lattice measurements.\n", encoding="utf-8")
+        import_local_file(self.vault, note, kind="article", public_safe=True)
+        before = self._snapshot(self.vault.root)
+        power = Mock(return_value=False)
+
+        def fetch(url, timeout):
+            power.return_value = False
+            return self.fetcher(url, timeout)
+
+        options = dict(
+            sub_id=sid, staged=True, dry_run=True, run_dream=True, ac_only=True, power_check_fn=power, fetcher=fetch,
+        )
+        with patch("knowledge_wiki.auto_dream._ai_route_candidates", return_value=([], [], {"status": "ok"})) as router:
+            rules = sync_subscriptions(self.vault, **options)
+            self.assertEqual(rules["dream"]["scanned"]["ai_router"]["status"], "disabled")
+            power.assert_not_called()
+
+            on_battery = sync_subscriptions(self.vault, **options, dream_ai_router=True)
+            self.assertTrue(on_battery["skipped_on_battery"])
+            power.assert_called_once()
+
+            power.return_value = True
+            unplugged = sync_subscriptions(self.vault, **options, dream_ai_router=True)
+            self.assertTrue(unplugged["skipped_on_battery"])
+            self.assertNotIn("dream", unplugged)
+            router.assert_not_called()
+
+            power.return_value = True
+            powered = sync_subscriptions(self.vault, **{**options, "fetcher": self.fetcher}, dream_ai_router=True)
+            self.assertEqual(powered["dream"]["scanned"]["ai_router"]["status"], "ok")
+            router.assert_called_once()
+        self.assertEqual(self._snapshot(self.vault.root), before)
+
     def test_staged_deep_digest_requires_three_locks_and_runs_after_briefing(self):
         sid = self.add_sub(mode="skim")
         config = read_vault_config(self.vault)

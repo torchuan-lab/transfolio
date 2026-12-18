@@ -487,7 +487,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_sync.add_argument("--prevent-sleep", action="store_true")
     p_sync.add_argument("--with-digest", action="store_true")
     p_sync.add_argument("--build-briefing", action="store_true", help="Build deterministic daily and due weekly briefings after sync.")
-    p_sync.add_argument("--dream", action="store_true", help="Run automatic Dreaming triggers and synthesis after sync.")
+    p_sync.add_argument("--dream", action="store_true", help="After sync, use rule candidates for Dreaming synthesis. The selected backend receives topic content and evidence and may charge for inference. With --dry-run, preview the rule candidates only.")
+    p_sync.add_argument("--dream-ai-router", action="store_true", help="With --dream, use the selected Dreaming backend to compare topic and recent source metadata. Adds a separate inference request that may incur charges, including in dry-run.")
     p_sync.add_argument("--dream-max-topics", type=int, default=None, help="Maximum topics to Dream per sync run.")
     p_sync.add_argument(
         "--dream-backend",
@@ -960,9 +961,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_dscan.add_argument("--vault", default=argparse.SUPPRESS)
     p_dscan.add_argument("--days", type=int, default=None, help="Lookback window in days (0 = all ready sources).")
     dscan_ai = p_dscan.add_mutually_exclusive_group()
-    dscan_ai.add_argument("--ai-router", dest="use_ai_router", action="store_true")
+    dscan_ai.add_argument("--ai-router", dest="use_ai_router", action="store_true", help="Send topic and recent source metadata to the selected backend for a semantic preview. Inference may incur charges.")
     dscan_ai.add_argument("--no-ai-router", dest="use_ai_router", action="store_false")
-    p_dscan.set_defaults(use_ai_router=None)
+    p_dscan.set_defaults(use_ai_router=False)
     p_dscan.add_argument("--no-new-topics", action="store_true", help="Skip emerging new-topic cluster detection.")
     p_dscan.add_argument("--backend", choices=["auto", "pi", "api", "local"], default=None)
     p_dscan.add_argument("--pi-model", default=None, help="Optional pi model pattern (e.g. anthropic/claude-sonnet-4-5).")
@@ -977,13 +978,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_drun.add_argument("--max-topics", type=int, default=None, help="Maximum topics to process in this run.")
     p_drun.add_argument("--days", type=int, default=None, help="Lookback window in days (0 = all ready sources).")
     drun_ai = p_drun.add_mutually_exclusive_group()
-    drun_ai.add_argument("--ai-router", dest="use_ai_router", action="store_true")
+    drun_ai.add_argument("--ai-router", dest="use_ai_router", action="store_true", help="Send topic and recent source metadata to the selected backend for semantic routing, including in dry-run. Inference may incur charges.")
     drun_ai.add_argument("--no-ai-router", dest="use_ai_router", action="store_false")
     p_drun.set_defaults(use_ai_router=None)
     p_drun.add_argument("--no-new-topics", action="store_true", help="Only update existing topics; skip new topic creation.")
     p_drun.add_argument("--backend", choices=["auto", "pi", "api", "local"], default=None)
     p_drun.add_argument("--pi-model", default=None, help="Optional pi model pattern.")
-    p_drun.add_argument("--dry-run", action="store_true", help="Preview planned Dreaming queue without modifying the Vault.")
+    p_drun.add_argument("--dry-run", action="store_true", help="Preview rule candidates without model calls or Vault changes. Add --ai-router for semantic preview.")
     p_drun.add_argument("--force", action="store_true", help="Ignore daily cap and topic cooldown.")
     p_drun.add_argument("--no-publish", action="store_true", help="Seal pending proposals instead of auto-publishing.")
     p_drun.add_argument("--build-briefing", action="store_true", help="Refresh today's daily briefing if any topic updated.")
@@ -1791,6 +1792,7 @@ def main(argv: list[str] | None = None) -> int:
                     run_dream=args.dream,
                     dream_max_topics=args.dream_max_topics,
                     dream_backend=args.dream_backend,
+                    dream_ai_router=args.dream_ai_router,
                 )
             elif action == "digest-config":
                 mutating = (

@@ -685,6 +685,71 @@ class CompanionWebServerTests(unittest.TestCase):
         self.assertIsNotNone(done, raw_sse)
         return json.loads(done.group(1))["result"]
 
+    def test_dream_web_previews_require_boolean_opt_in_and_do_not_write(self) -> None:
+        def snapshot():
+            return self.vault.git_head(), {
+                path.relative_to(self.vault.root): path.read_bytes()
+                for path in self.vault.root.rglob("*") if path.is_file() and ".git" not in path.parts
+            }
+
+        before = snapshot()
+        with (
+            patch("knowledge_wiki.auto_dream._ai_route_candidates", return_value=([], [], {"status": "ok"})) as router,
+            patch("knowledge_wiki.auto_dream.run_dream_synthesis") as synth,
+        ):
+            status, _, raw = self._request("GET", "/api/dream/scan?ai_router=1&force=1")
+            self.assertEqual(status, 200)
+            self.assertEqual(json.loads(raw)["data"]["ai_router"]["status"], "disabled")
+            for options in ({}, {"ai_router": "false"}):
+                data = self._completed_source_job("/api/dream/scan", options)
+                self.assertEqual(data["ai_router"]["status"], "disabled")
+            preview = self._completed_source_job("/api/dream/run", {"dry_run": True})
+            self.assertEqual(preview["scanned"]["ai_router"]["status"], "disabled")
+            router.assert_not_called()
+            semantic = self._completed_source_job("/api/dream/scan", {"ai_router": True, "backend": "local"})
+            self.assertEqual(semantic["ai_router"]["status"], "ok")
+            router.assert_called_once()
+            self.assertEqual(router.call_args.kwargs["backend"], "local")
+            synth.assert_not_called()
+        self.assertEqual(snapshot(), before)
+
+    def test_dream_web_execution_respects_vault_caps_and_rechecks_selected_rule_candidate(self) -> None:
+        for index in range(3):
+            note = self.vault.root / f"crystal-{index}.md"
+            note.write_text(f"Crystal measurements in lattice {index}.\n", encoding="utf-8")
+            import_local_file(self.vault, note, kind="article", title="Crystal Lattice Measurements", public_safe=True)
+        config = read_vault_config(self.vault)
+        config["dream"] = {"enabled": True, "max_topics_per_run": 0}
+        save_vault_config(self.vault, config)
+        with (
+            patch("knowledge_wiki.auto_dream._ai_route_candidates") as router,
+            patch("knowledge_wiki.auto_dream.run_topic_synthesis", return_value={"status": "pending"}) as synth,
+        ):
+            blocked = self._completed_source_job("/api/dream/run", {"max_topics": 3, "ai_router": True, "force": True})
+            self.assertEqual(blocked["skipped_reason"], "budget_exhausted")
+            router.assert_not_called()
+            synth.assert_not_called()
+
+            config["dream"]["max_topics_per_run"] = 3
+            save_vault_config(self.vault, config)
+            status, _, raw = self._request("GET", "/api/dream/scan")
+            self.assertEqual(status, 200)
+            candidate = json.loads(raw)["data"]["candidates"][0]
+            self.assertEqual(candidate["operation"], "synthesize")
+            unavailable = self._completed_source_job("/api/dream/run", {"topic_id": "missing-topic"})
+            self.assertEqual(unavailable["skipped_reason"], "candidate_unavailable")
+            synth.assert_not_called()
+            executed = self._completed_source_job("/api/dream/run", {
+                "topic_id": candidate["topic_id"], "source_ids": ["untrusted-input"],
+            })
+            self.assertEqual([row["topic_id"] for row in executed["executed"]], [candidate["topic_id"]])
+            synth.assert_called_once()
+            self.assertEqual(synth.call_args.args[2], candidate["add_source_ids"])
+            cooled = self._completed_source_job("/api/dream/run", {"topic_id": candidate["topic_id"], "force": True})
+            self.assertEqual(cooled["skipped_reason"], "cooldown")
+            synth.assert_called_once()
+            router.assert_not_called()
+
     def _import_file(self, filename: str, data: bytes, **privacy: object) -> dict[str, Any]:
         return self._completed_source_job("/api/import", {
             "filename": filename,

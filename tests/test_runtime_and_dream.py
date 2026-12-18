@@ -7,14 +7,18 @@ import io
 import json
 import os
 import subprocess
+import sys
 import tempfile
 import unittest
+from datetime import datetime
 from pathlib import Path
 from unittest.mock import patch
 
 from knowledge_wiki.auto_digest import PiDigestRunner, resolve_digest_runner
 from knowledge_wiki.auto_dream import (
+    _ai_route_candidates,
     configure_dream,
+    dream_state_path,
     run_auto_dream,
     scan_dream_candidates,
 )
@@ -27,10 +31,16 @@ from knowledge_wiki.publish import seal_and_publish
 from knowledge_wiki.runtime import (
     PiModelClient,
     parse_pi_json_stream,
+    resolve_runtime_client,
     run_dream_synthesis,
     run_topic_synthesis,
 )
-from knowledge_wiki.vault import init_vault, load_vault
+from knowledge_wiki.vault import (
+    atomic_write_json,
+    init_vault,
+    load_vault,
+    utc_now_iso,
+)
 
 
 class _FakeRuntimeClient:
@@ -322,6 +332,228 @@ class TestRuntimeAndAutoDream(unittest.TestCase):
         # Cooldown prevents immediate redundant re-dreaming of the same topic+sources.
         scan2 = scan_dream_candidates(self.vault, use_ai_router=False)
         self.assertNotIn("ai-safety", {c["topic_id"] for c in scan2["candidates"]})
+
+    def _dream_cluster(self) -> dict:
+        for index in range(3):
+            self._add_source(f"crystal-{index}", "Crystal Lattice Measurements", "Crystal lattice observations.\n")
+        return scan_dream_candidates(self.vault, use_ai_router=False)["candidates"][0]
+
+    def _dream_snapshot(self) -> tuple[str, dict]:
+        return self.vault.git_head(), {
+            p.relative_to(self.vault.root): p.read_bytes()
+            for p in self.vault.root.rglob("*")
+            if p.is_file() and ".git" not in p.parts
+        }
+
+    def test_default_cli_dream_previews_are_read_only_and_use_no_model(self) -> None:
+        self._dream_cluster()
+        configure_dream(self.vault, enabled=False, max_topics_per_day=0)
+        before = self._dream_snapshot()
+        with patch("knowledge_wiki.auto_dream._ai_route_candidates", return_value=([], [], {"status": "ok"})) as router:
+            for args in (("scan",), ("run", "--dry-run")):
+                code, result = self._cli("dream", *args)
+                self.assertEqual(code, 0, result)
+                data = result["data"].get("scanned", result["data"])
+                self.assertGreater(data["candidates_count"], 0)
+            router.assert_not_called()
+            for args in (("scan",), ("run", "--dry-run")):
+                code, result = self._cli("dream", *args, "--ai-router")
+                self.assertEqual(code, 0, result)
+                data = result["data"].get("scanned", result["data"])
+                self.assertEqual(data["ai_router"]["status"], "ok")
+            self.assertEqual(router.call_count, 2)
+        self.assertEqual(self._dream_snapshot(), before)
+
+    def test_auto_dream_rejects_disabled_exhausted_and_cooled_before_models(self) -> None:
+        candidate = self._dream_cluster()
+        with (
+            patch("knowledge_wiki.auto_dream._ai_route_candidates", return_value=([], [], {"status": "ok"})) as router,
+            patch("knowledge_wiki.auto_dream.run_topic_synthesis", return_value={"status": "pending"}) as synth,
+        ):
+            configure_dream(self.vault, enabled=False)
+            before = self._dream_snapshot()
+            self.assertEqual(run_auto_dream(self.vault, use_ai_router=True, force=True)["executed"], [])
+            self.assertEqual(self._dream_snapshot(), before)
+
+            configure_dream(self.vault, enabled=True, max_topics_per_day=5)
+            local_day = datetime.now().astimezone().date().isoformat()
+            atomic_write_json(dream_state_path(self.vault), {"daily_counts": {local_day: 5}})
+            before = self._dream_snapshot()
+            self.assertEqual(run_auto_dream(self.vault, use_ai_router=True)["executed"], [])
+            self.assertEqual(self._dream_snapshot(), before)
+
+            atomic_write_json(dream_state_path(self.vault), {"topic_cooldowns": {candidate["cooldown_key"]: utc_now_iso()}})
+            result = run_auto_dream(self.vault, use_ai_router=True)
+            self.assertEqual(result["executed"], [])
+            router.assert_not_called()
+            synth.assert_not_called()
+            self.assertFalse((self.vault.state_dir / "dream-queue.json").exists())
+
+            configure_dream(self.vault, max_topics_per_day=0)
+            forced = run_auto_dream(self.vault, use_ai_router=False, force=True)
+            self.assertEqual(len(forced["executed"]), 1)
+            self.assertEqual(forced["budget"]["daily_used"], 1)
+
+    def test_auto_dream_rejects_corrupt_admission_data_without_model_or_writes(self) -> None:
+        self._dream_cluster()
+        state_path = dream_state_path(self.vault)
+        config_path = self.vault.config_path
+        config = json.loads(config_path.read_text(encoding="utf-8"))
+        today = datetime.now().astimezone().date().isoformat()
+        cases = (
+            (state_path, "{"),
+            (state_path, json.dumps({"daily_counts": 5})),
+            (state_path, json.dumps({"daily_counts": {today: -1}})),
+            (state_path, json.dumps({"daily_counts": {today: "NaN"}})),
+            (state_path, json.dumps({"daily_counts": {today: True}})),
+            (state_path, json.dumps({"topic_cooldowns": []})),
+            (state_path, json.dumps({"topic_cooldowns": {"dream:crystal:": "invalid"}})),
+            (config_path, "{"),
+            (config_path, json.dumps({**config, "dream": None})),
+            (config_path, json.dumps({**config, "dream": {"enabled": "false"}})),
+            (config_path, json.dumps({**config, "dream": {"max_topics_per_day": -1}})),
+        )
+        with (
+            patch("knowledge_wiki.auto_dream._ai_route_candidates", return_value=([], [], {"status": "ok"})) as router,
+            patch("knowledge_wiki.auto_dream.run_topic_synthesis", return_value={"status": "pending"}) as synth,
+        ):
+            for index, (path, contents) in enumerate(cases):
+                with self.subTest(path=path.name, case=index):
+                    try:
+                        path.write_text(contents, encoding="utf-8")
+                        before = self._dream_snapshot()
+                        for options in ({}, {"force": True}, {"dry_run": True}):
+                            with self.assertRaises(WikiError) as blocked:
+                                run_auto_dream(self.vault, use_ai_router=True, **options)
+                            self.assertIn(blocked.exception.error_code, {ErrorCode.INVALID_INPUT, ErrorCode.VAULT_NOT_INITIALIZED})
+                        with self.assertRaises(WikiError):
+                            scan_dream_candidates(self.vault, use_ai_router=True)
+                        self.assertEqual(self._dream_snapshot(), before)
+                    finally:
+                        if path == state_path:
+                            state_path.unlink()
+                        else:
+                            atomic_write_json(config_path, config)
+            router.assert_not_called()
+            synth.assert_not_called()
+
+    def test_semantic_router_uses_only_source_ids_sent_to_model(self) -> None:
+        sources = [{
+            "source_id": f"src-{i}", "title": f"Test source {i}", "kind": "article",
+            "tags": [], "one_liner": "Synthetic excerpt", "privacy_scope": "public",
+        } for i in range(31)]
+        client = _FakeRuntimeClient([{
+            "topic_matches": [{"topic_id": "crystal", "source_ids": ["src-3", "src-30"], "reason": "related"}],
+            "new_topic_candidates": [{"topic_id": "novel", "source_ids": ["src-3", "src-30"]}],
+        }])
+        matches, clusters, _ = _ai_route_candidates(
+            self.vault, [{"topic_id": "crystal"}], sources,
+            topic_meta={"crystal": (set(), "public")}, client=client,
+        )
+        metadata = json.loads(client.calls[0][1]["content"])["recent_sources"]
+        self.assertEqual(len(metadata), 30)
+        self.assertNotIn("src-30", {row["source_id"] for row in metadata})
+        self.assertEqual(matches[0]["source_ids"], ["src-3"])
+        self.assertEqual(clusters, [])
+
+    def test_semantic_preview_blocks_external_backend_with_historical_private_topic(self) -> None:
+        secret = "SYNTHETIC_PRIVATE_TOPIC_46"
+        source = self._add_source("private-history", "Historical evidence", "Excerpt from a public note.\n")
+        candidate = (
+            "---\ntype: synthesis\ntitle: Private project\nsummary: " + secret + "\n"
+            "tags: [private]\nstatus: active\ntimestamp: 2026-12-17\n---\n"
+            "# Private project\n\nPrivate claim [S1].\n\n## Sources\n\n"
+            f'- [S1] `private-history` (`{source["version"]}`): "Excerpt from a public note."\n'
+        )
+        local = _FakeRuntimeClient([{"candidate_markdown": candidate, "summary_markdown": "Private topic."}])
+        local.endpoint = "http://127.0.0.1:8001/v1"
+        run_topic_synthesis(
+            self.vault, "private-project", ["private-history"], title="Private project",
+            client=local, promote_topic_local_only=True,
+        )
+        relation_path = self.vault.topic_relations_dir / "private-project.json"
+        relation = json.loads(relation_path.read_text(encoding="utf-8"))
+        self.assertEqual(relation.pop("privacy_scope"), "local_only")
+        atomic_write_json(relation_path, relation)
+        self._add_source("public-update", "New public update", "A public source from today.\n")
+        external = _FakeRuntimeClient([])
+        before = self._dream_snapshot()
+        from knowledge_wiki.auto_dream import _recent_ready_sources
+
+        def public_only(vault, **kwargs):
+            return [s for s in _recent_ready_sources(vault, **kwargs) if s["source_id"] == "public-update"]
+
+        with patch("knowledge_wiki.auto_dream._recent_ready_sources", side_effect=public_only):
+            blocked = scan_dream_candidates(self.vault, use_ai_router=True, client=external)
+        self.assertEqual(blocked["ai_router"]["error_code"], ErrorCode.PRIVACY_BLOCKED)
+        self.assertEqual(external.calls, [])
+        self.assertEqual(self._dream_snapshot(), before)
+
+    def test_auto_dream_rechecks_admission_after_resolving_semantic_backend(self) -> None:
+        self._dream_cluster()
+        router = _FakeRuntimeClient([])
+
+        def disable_after_resolving(*args, **kwargs):
+            resolved = resolve_runtime_client(*args, **kwargs)
+            configure_dream(self.vault, enabled=False)
+            return resolved
+
+        with patch("knowledge_wiki.auto_dream.resolve_runtime_client", side_effect=disable_after_resolving):
+            result = run_auto_dream(self.vault, use_ai_router=True, router_client=router)
+        self.assertEqual(result["skipped_reason"], "dream_disabled")
+        self.assertEqual(router.calls, [])
+        self.assertFalse((self.vault.state_dir / "dream-queue.json").exists())
+
+    def test_auto_dream_cross_process_lease_releases_after_failed_synthesis(self) -> None:
+        self._dream_cluster()
+        child_code = """\
+import json, sys
+from pathlib import Path
+from unittest.mock import patch
+from knowledge_wiki.auto_dream import run_auto_dream
+from knowledge_wiki.vault import load_vault
+with patch('knowledge_wiki.auto_dream._ai_route_candidates', side_effect=AssertionError('router called')):
+    print(json.dumps(run_auto_dream(load_vault(Path(sys.argv[1])), use_ai_router=True, force=True)))
+"""
+
+        def fail_after_competitor(*args, **kwargs):
+            child = subprocess.run(
+                [sys.executable, "-c", child_code, str(self.vault_path)],
+                capture_output=True, text=True, timeout=10,
+            )
+            self.assertEqual(child.returncode, 0, child.stderr)
+            self.assertEqual(json.loads(child.stdout)["skipped_reason"], "dream_in_progress")
+            raise WikiError(ErrorCode.MODEL_FAILED, "Simulated synthesis failure.")
+
+        with patch("knowledge_wiki.auto_dream.run_topic_synthesis", side_effect=fail_after_competitor) as synth:
+            result = run_auto_dream(self.vault, use_ai_router=False)
+            self.assertEqual(result["failed"][0]["error_code"], ErrorCode.MODEL_FAILED)
+            self.assertEqual(result["budget"]["daily_used"], 0)
+            synth.assert_called_once()
+        with patch("knowledge_wiki.auto_dream.run_topic_synthesis", return_value={"status": "pending"}):
+            result = run_auto_dream(self.vault, use_ai_router=False)
+            self.assertEqual(len(result["executed"]), 1)
+        state = json.loads(dream_state_path(self.vault).read_text(encoding="utf-8"))
+        self.assertEqual(list(state["daily_counts"].values()), [1])
+        self.assertEqual(len(state["topic_cooldowns"]), 1)
+
+    def test_auto_dream_rechecks_configuration_after_model_before_writing(self) -> None:
+        self._dream_cluster()
+        head = self.vault.git_head()
+        client = _FakeRuntimeClient([])
+
+        def disable(*args, **kwargs):
+            configure_dream(self.vault, enabled=False)
+            return {"candidate_markdown": "Guard must prevent writing this.", "summary_markdown": ""}
+
+        with patch.object(client, "chat", side_effect=disable) as chat:
+            result = run_auto_dream(self.vault, use_ai_router=False, client=client)
+            chat.assert_called_once()
+        self.assertEqual(result["failed"][0]["error_code"], ErrorCode.RESOURCE_GUARD_BLOCKED)
+        self.assertEqual(result["budget"]["daily_used"], 0)
+        self.assertFalse(list(self.vault.runs_dir.glob("*/candidate.md")))
+        self.assertFalse(list(self.vault.reviews_dir.glob("*")))
+        self.assertEqual(self.vault.git_head(), head)
 
     def test_cli_model_provider_and_dream_config(self) -> None:
         cfg = configure_model_slot(
