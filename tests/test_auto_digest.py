@@ -20,8 +20,14 @@ from knowledge_wiki.auto_digest import (
     resolve_digest_runner,
     run_auto_digest,
 )
+from knowledge_wiki.capture import import_local_file
 from knowledge_wiki.errors import ErrorCode, WikiError
-from knowledge_wiki.vault import init_vault, load_vault
+from knowledge_wiki.vault import (
+    init_vault,
+    load_vault,
+    sha256_file,
+    write_preferred_language,
+)
 
 
 class Runner:
@@ -158,6 +164,234 @@ class TestAutoDigest(unittest.TestCase):
         self.assertEqual(repaired["attempts"], 2)
         self.assertIn("MISSING_SEGMENT", runner.calls[1])
 
+    def test_external_digest_filters_every_attempt_and_validates_original(self):
+        marker = "private-digest-fixture-abc"
+        source_file = Path(self.tmp.name) / f"{marker}.srt"
+        source_file.write_text("1\n00:00:00,000 --> 00:00:04,000\nWe tested each sample twice.\n")
+        source = import_local_file(
+            self.vault, source_file, kind="transcript", source_id="public-test",
+            title="Sample testing", language="en", public_safe=True,
+        )
+        write_preferred_language(self.vault, "en")
+        public_url = "https://example.org/sample-testing"
+        evidence = self.vault.root / source["evidence_path"]
+        evidence_bytes, evidence_hash = evidence.read_bytes(), sha256_file(evidence)
+        metadata_path = self.vault.root / source["metadata_path"]
+        metadata = json.loads(metadata_path.read_text())
+        metadata.update(original_url=public_url, attachments=[{"path": marker}], warnings=[marker])
+        metadata["details"].update(
+            description="Public show notes", chapters=[{"title": "Testing", "notes": marker}],
+            account=marker,
+        )
+        metadata_path.write_text(json.dumps(metadata))
+        transcript_path = evidence.with_name("transcript.json")
+        transcript = json.loads(transcript_path.read_text())
+        transcript.update(model=marker, warnings=[marker])
+        transcript["segments"][0]["trace"] = marker
+        transcript_path.write_text(json.dumps(transcript))
+        registry = self.vault.source_registry_dir / "public-test.json"
+        record = json.loads(registry.read_text())
+        record.update(
+            current_version=marker, title=marker, last_error={"message": marker},
+            versions=[*record["versions"], {"version": marker}],
+        )
+        registry.write_text(json.dumps(record))
+        (self.vault.state_dir / "glossary.json").write_text(json.dumps({"notes": marker}))
+        head = self.vault.git_head()
+        wiki = (self.vault.wiki_dir / "_index.md").read_bytes()
+        observations = []
+        evidence_link = f"../../../{source['evidence_path']}"
+
+        def draft(staging, attempt):
+            observations.append({
+                staging.relpath(path): path.read_text() for path in staging.root.rglob("*")
+                if path.is_file()
+            })
+            target = staging.root / source["suggested_digest_path"]
+            target.parent.mkdir(parents=True, exist_ok=True)
+            broken = f"[Unexpected](missing/{marker})" if attempt == 1 else ""
+            target.write_text(
+                "---\ntype: transcript-digest\ntitle: Sample testing\ndescription: Testing method\n"
+                f"resource: {public_url}\ntimestamp: 2026-01-01T00:00:00Z\n"
+                "generated: digest-skill/v3.0\nverified: pending\nstatus: ready\ndepth: deep\ntags: []\n"
+                f"sources:\n  - id: public-test\n    version: {source['version']}\n    path: {evidence_link}\n"
+                f"---\n\n[Evidence]({evidence_link})\n\n{broken}\n\n"
+                "### 00:00:00 - 00:00:04 | Test method\n\n[SEG-0001] We tested every sample twice.\n"
+            )
+            return {"returncode": 0, "stderr": marker}
+
+        runner = Runner(draft)
+        result = run_auto_digest(
+            self.vault, "public-test", version=source["version"], runner=runner, context=marker,
+        )
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["attempts"], 2)
+        self.assertIn("BROKEN_LINK", runner.calls[1])
+        for prompt, files in zip(runner.calls, observations, strict=True):
+            staged_evidence = files[source["evidence_path"]]
+            self.assertNotIn(marker, prompt + json.dumps(files))
+            self.assertNotIn(source_file.as_uri(), staged_evidence)
+            self.assertFalse(any(path.endswith("/glossary.json") for path in files))
+            self.assertEqual(staged_evidence.splitlines().index("## Transcript"),
+                             evidence_bytes.decode().splitlines().index("## Transcript"))
+            for context in (public_url, "Public show notes", "Testing"):
+                self.assertIn(context, prompt)
+        self.assertEqual(result["validation"]["evidence_sha256"], evidence_hash)
+        saved_report = self.vault.root / result["validation"]["validation_path"]
+        self.assertEqual(json.loads(saved_report.read_text())["evidence_sha256"], evidence_hash)
+        self.assertEqual(evidence.read_bytes(), evidence_bytes)
+        self.assertEqual(self.vault.git_head(), head)
+        self.assertEqual((self.vault.wiki_dir / "_index.md").read_bytes(), wiki)
+
+    def test_unshareable_evidence_is_rejected_before_external_staging(self):
+        evidence = self.vault.sources_dir / self.source / "v1" / "evidence.md"
+        for reference in ("file:/fixture-marker", "file:///private/fixture-marker", r"file:\fixture-marker",
+                          "file:./fixture-marker", "file:fixture-marker.txt", "/Users/fixture-marker"):
+            with self.subTest(reference=reference):
+                evidence.write_text(f"Verbatim source link: {reference}")
+                runner = Runner(lambda *_: self.fail("runner received unshareable evidence"))
+                with patch(
+                    "knowledge_wiki.auto_digest.tempfile.TemporaryDirectory",
+                    side_effect=AssertionError("unshareable input reached staging"),
+                ) as stage, self.assertRaises(WikiError) as caught:
+                    run_auto_digest(self.vault, self.source, runner=runner)
+                stage.assert_not_called()
+                self.assertEqual(caught.exception.error_code, ErrorCode.PRIVACY_BLOCKED)
+                self.assertEqual(caught.exception.repair_hints["reason"], "local_evidence_reference")
+                self.assertNotIn("fixture-marker", str(caught.exception))
+
+    def test_unknown_runner_cannot_stage_local_only_source(self):
+        source_dir = self.vault.sources_dir / self.source / "v1"
+        (source_dir / "metadata.json").write_text(json.dumps({"privacy_scope": "local_only"}))
+        with patch("knowledge_wiki.auto_digest._run_in_digest_workspace") as stage, self.assertRaises(WikiError) as caught:
+            run_auto_digest(self.vault, self.source, runner=Runner(lambda *_: self.fail("private runner invoked")))
+        stage.assert_not_called()
+        self.assertEqual(caught.exception.error_code, ErrorCode.PRIVACY_BLOCKED)
+
+    def test_legacy_private_version_cannot_inherit_current_public_scope(self):
+        registry = self.vault.source_registry_dir / f"{self.source}.json"
+        registry.write_text(json.dumps({
+            "current_version": "v2", "privacy_scope": "public", "canonical_url": "https://example.org/current",
+        }))
+        source_dir = self.vault.sources_dir / self.source / "v1"
+        (source_dir / "metadata.json").write_text(json.dumps({
+            "public_safe": False, "canonical_url": "file:///private/old-version",
+        }))
+        runner = Runner(lambda *_: {})
+        with patch(
+            "knowledge_wiki.auto_digest._digest_workspace", side_effect=AssertionError("private version reached staging"),
+        ) as stage, self.assertRaises(WikiError) as caught:
+            run_auto_digest(self.vault, self.source, version="v1", runner=runner)
+        stage.assert_not_called()
+        self.assertEqual(caught.exception.error_code, ErrorCode.PRIVACY_BLOCKED)
+
+    def test_registered_old_version_requires_its_own_authorization(self):
+        registry = self.vault.source_registry_dir / f"{self.source}.json"
+        registry.write_text(json.dumps({
+            "current_version": "v2", "privacy_scope": "public", "canonical_url": "https://example.org/current",
+            "versions": [{"version": "v1"}, {"version": "v2"}],
+        }))
+        metadata = self.vault.sources_dir / self.source / "v1" / "metadata.json"
+        for record in (None, {"canonical_url": "file:///private/old-version"},
+                       {"privacy_scope": "unknown", "canonical_url": "https://example.org/old"}):
+            with self.subTest(record=record):
+                if record is not None:
+                    metadata.write_text(json.dumps(record))
+                runner = Runner(lambda *_: {})
+                with patch(
+                    "knowledge_wiki.auto_digest._digest_workspace",
+                    side_effect=AssertionError("unauthorized version reached staging"),
+                ) as stage, self.assertRaises(WikiError) as caught:
+                    run_auto_digest(self.vault, self.source, version="v1", runner=runner)
+                stage.assert_not_called()
+                self.assertEqual(runner.calls, [])
+                self.assertEqual(caught.exception.error_code, ErrorCode.PRIVACY_BLOCKED)
+
+    def test_external_retry_rechecks_authorization(self):
+        for change in ("vault", "version"):
+            with self.subTest(change=change):
+                config_path = self.vault.config_path
+                config = config_path.read_bytes()
+                metadata = self.vault.sources_dir / self.source / "v1" / "metadata.json"
+
+                def revoke_access(_staging, attempt, change=change, config_path=config_path, config=config,
+                                  metadata=metadata):
+                    if attempt == 1 and change == "vault":
+                        config_path.write_text(json.dumps({**json.loads(config), "privacy": {"vault_local_only": True}}))
+                    elif attempt == 1:
+                        metadata.write_text(json.dumps({"privacy_scope": "local_only"}))
+
+                try:
+                    runner = Runner(revoke_access)
+                    with self.assertRaises(WikiError) as caught:
+                        run_auto_digest(self.vault, self.source, runner=runner)
+                    self.assertEqual(caught.exception.error_code, ErrorCode.PRIVACY_BLOCKED)
+                    self.assertEqual(len(runner.calls), 1)
+                finally:
+                    config_path.write_bytes(config)
+                    metadata.unlink(missing_ok=True)
+
+    def test_public_pdf_filename_and_diagnostic_notation(self):
+        from knowledge_wiki.adapters.pdf import render_pdf_evidence_md
+
+        notation = "Diagnostic locations use file:line or file:line:column format."
+        filename = "part-`private-pdf-filename`.pdf"
+        evidence = render_pdf_evidence_md(
+            source_id=self.source, kind="paper", title="Public paper", canonical_url="https://example.org/paper",
+            pdf_info={"extractor": "stdlib", "page_count": 1, "sha256": "example", "pages": [(1, notation)]},
+            filename=filename,
+        )
+        relative = "sources/source-demo/v1/evidence.md"
+        (self.vault.root / relative).write_text(evidence)
+        observed = []
+        runner = Runner(lambda staging, _attempt: observed.append((staging.root / relative).read_text()))
+        run_auto_digest(self.vault, self.source, runner=runner)
+        self.assertTrue(observed)
+        for staged in observed:
+            self.assertNotIn("private-pdf-filename", staged)
+            self.assertEqual(staged.splitlines().index(notation), evidence.splitlines().index(notation))
+
+    def test_public_evidence_with_leading_whitespace_hides_private_header(self):
+        marker = "private-whitespace-header"
+        evidence = f"\n \n---\nprivate_notes: {marker}\n---\n\nPublic evidence.\n"
+        relative = "sources/source-demo/v1/evidence.md"
+        (self.vault.root / relative).write_text(evidence)
+        observed = []
+        runner = Runner(lambda staging, _attempt: observed.append((staging.root / relative).read_text()))
+        run_auto_digest(self.vault, self.source, runner=runner)
+        self.assertTrue(observed)
+        for staged in observed:
+            self.assertNotIn(marker, staged)
+            self.assertEqual(staged.splitlines().index("Public evidence."), evidence.splitlines().index("Public evidence."))
+
+    def test_legacy_bom_nested_in_import_wrapper_is_blocked_before_staging(self):
+        evidence = self.vault.sources_dir / self.source / "v1" / "evidence.md"
+        marker = "private-nested-header"
+        evidence.write_text(
+            "---\nimported_from: imported.md\n---\n\n# Public evidence\n\n"
+            f"\ufeff---\nprivate_notes: {marker}\n---\n\nPublic evidence.\n",
+        )
+        runner = Runner(lambda *_: {})
+        with self.assertRaises(WikiError) as caught:
+            run_auto_digest(self.vault, self.source, runner=runner)
+        self.assertEqual(caught.exception.error_code, ErrorCode.PRIVACY_BLOCKED)
+        self.assertEqual(runner.calls, [])
+        self.assertNotIn(marker, str(caught.exception))
+
+    def test_external_invalid_utf8_draft_is_retried_with_safe_hint(self):
+        def malformed(staging, attempt):
+            if attempt == 1:
+                target = staging.library_dir / self.source / "v1" / "digest.md"
+                target.parent.mkdir(parents=True)
+                target.write_bytes(b"\xff\xfeprivate-bad-draft")
+
+        runner = Runner(malformed)
+        result = run_auto_digest(self.vault, self.source, runner=runner)
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["attempts"], 2)
+        self.assertIn("UTF-8", runner.calls[1])
+        self.assertNotIn("private-bad-draft", json.dumps(result) + runner.calls[1])
+
     def test_exhaustion_preserves_evidence_and_rejects_wiki_mutation(self):
         runner = Runner(lambda vault, attempt: {})
         with patch(
@@ -184,6 +418,20 @@ class TestAutoDigest(unittest.TestCase):
             run_auto_digest(self.vault, self.source, runner=runner)
         self.assertEqual(caught.exception.error_code, "VALIDATION_FAILED")
 
+    def test_external_draft_alias_diagnostics_exclude_the_target(self):
+        target = Path(self.tmp.name) / "private-digest-alias.txt"
+        target.write_text("Local fixture")
+
+        def link_draft(staging, _attempt):
+            draft = staging.library_dir / self.source / "v1" / "digest.md"
+            draft.parent.mkdir(parents=True)
+            draft.symlink_to(target)
+
+        with self.assertRaises(WikiError) as caught:
+            run_auto_digest(self.vault, self.source, runner=Runner(link_draft))
+        self.assertEqual(caught.exception.error_code, "VALIDATION_FAILED")
+        self.assertNotIn(target.name, str(caught.exception) + json.dumps(caught.exception.repair_hints))
+
     def test_source_limit_and_missing_cli(self):
         result = run_auto_digest(
             self.vault, self.source, max_source_chars=1, runner=Runner(lambda *_: {})
@@ -208,9 +456,10 @@ class TestAutoDigest(unittest.TestCase):
         self.assertEqual(len(runner.calls), 1)
         self.assertEqual(result["error_code"], ErrorCode.INVALID_INPUT)
         self.assertIn("Draft the digest directly", result["message"])
-        self.assertIn("sandbox network blocked", result["repair_hints"]["runner_stderr_tail"])
+        self.assertEqual(result["repair_hints"]["runner_returncode"], 1)
+        self.assertNotIn("sandbox network blocked", json.dumps(result))
 
-        # Outside an active agent session, non-zero runner stderr is still surfaced in diagnostics.
+        # The exit code survives an outer retry without forwarding runner output.
         runner2 = _FailingCodexRunner(
             lambda _vault, _attempt: {"returncode": 2, "stdout": "", "stderr": "codex auth missing"}
         )
@@ -224,4 +473,4 @@ class TestAutoDigest(unittest.TestCase):
         self.assertFalse(result2["ok"])
         self.assertEqual(result2["attempts"], 2)
         self.assertEqual(result2["repair_hints"]["runner_diagnostics"]["runner_returncode"], 2)
-        self.assertIn("codex auth missing", result2["repair_hints"]["runner_diagnostics"]["runner_stderr_tail"])
+        self.assertNotIn("codex auth missing", json.dumps(result2) + "\n".join(runner2.calls))

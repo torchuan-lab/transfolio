@@ -282,13 +282,13 @@ status: ready
             glossary.write_text(invalid)
             self.assertEqual(read_glossary(self.vault), {})
         glossary.write_text(json.dumps({"terms": {"Model Spelling": "ModelSpelling"}}))
-        recorded = self.run_generated(source, TRANSCRIPT, context="Focus on the hosts")
+        recorded = self.run_generated(source, TRANSCRIPT, context="Focus on the hosts", local=True)
         prompt = recorded[0]
         for snippet in ("Only in the notes", "Opening", "ModelSpelling", "Focus on the hosts",
                         "zh-CN", "source_language", "〔来自 Shownotes 补充〕", "Quote only from evidence.md"):
             self.assertIn(snippet, prompt)
 
-    def run_generated(self, source, body, *, repair=False, context=None):
+    def run_generated(self, source, body, *, repair=False, context=None, local=False):
         calls = []
         original = self.vault.root / source["evidence_path"]
         original_bytes = original.read_bytes()
@@ -296,6 +296,8 @@ status: ready
         self_outer = self
 
         class Runner:
+            is_local_only_safe = local
+
             def run(self, vault, prompt, *, timeout_seconds):
                 calls.append(prompt)
                 text = self_outer.manuscript(source, body)
