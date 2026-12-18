@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlsplit
 
 from .errors import ErrorCode, WikiError
-from .vault import Vault, read_vault_config
+from .vault import Vault, read_git_blob, read_vault_config
 
 
 def is_loopback_url(url: str | None) -> bool:
@@ -71,30 +72,30 @@ def effective_source_privacy(vault: Vault, source_meta: dict[str, Any] | None, c
 
 
 def effective_source_privacy_by_id(vault: Vault, source_id: str, *, version: str | None = None, config: dict[str, Any] | None = None) -> str:
+    if re.fullmatch(r"clip-[0-9a-f]{64}", source_id):
+        return "local_only"
     if not source_id or source_id in {".", ".."} or "/" in source_id or "\\" in source_id:
-        return "public"
+        return effective_source_privacy(vault, {}, config)
     try:
         reg_path = vault.checked_path(vault.source_registry_dir / f"{source_id}.json")
         reg = json.loads(reg_path.read_text(encoding="utf-8"))
         if not isinstance(reg, dict):
-            reg = {}
-    except (OSError, ValueError, WikiError):
+            return "local_only"
+    except FileNotFoundError:
         reg = {}
+    except (OSError, ValueError, WikiError):
+        return "local_only"
     ver = version or reg.get("current_version")
-    meta: dict[str, Any] = {}
-    if isinstance(ver, str) and ver and ver not in {".", ".."} and "/" not in ver and "\\" not in ver:
-        try:
-            meta_path = vault.checked_path(vault.sources_dir / source_id / ver / "metadata.json")
-            parsed = json.loads(meta_path.read_text(encoding="utf-8"))
-            if isinstance(parsed, dict):
-                meta = parsed
-        except (OSError, ValueError, WikiError):
-            meta = {}
-    if reg.get("privacy_scope") == "local_only" or meta.get("privacy_scope") == "local_only":
-        merged = {**reg, **meta, "privacy_scope": "local_only"}
-    else:
-        merged = {**reg, **meta}
-    return effective_source_privacy(vault, merged, config)
+    if ver is None:
+        return effective_source_privacy(vault, reg, config)
+    if not isinstance(ver, str) or not ver or ver in {".", ".."} or "/" in ver or "\\" in ver:
+        return "local_only"
+    evidence = vault.sources_dir / source_id / ver / "evidence.md"
+    try:
+        meta = read_reading_metadata(vault, evidence)
+    except WikiError:
+        return "local_only"
+    return effective_reading_privacy(vault, reg, meta, ver, config=config)
 
 
 def read_reading_metadata(vault: Vault, evidence: Path) -> dict[str, Any]:
@@ -110,9 +111,19 @@ def read_reading_metadata(vault: Vault, evidence: Path) -> dict[str, Any]:
 
 def effective_reading_privacy(
     vault: Vault, registry: dict[str, Any], metadata: dict[str, Any], version: str,
+    *, config: dict[str, Any] | None = None,
 ) -> str:
+    versions = registry.get("versions")
+    record = next((item for item in versions if isinstance(item, dict) and item.get("version") == version), {}) if isinstance(versions, list) else {}
+    if any(item.get("privacy_scope") == "local_only" for item in (registry, metadata, record)):
+        return "local_only"
+    if any(
+        isinstance(item.get(key), str) and item[key].startswith("notes/clippings/")
+        for item in (registry, metadata, record) for key in ("canonical_url", "original_url")
+    ):
+        return "local_only"
     if "versions" in registry:
-        permission = metadata or (registry if version == registry.get("current_version") else {})
+        permission = metadata or (registry if version == registry.get("current_version") else record)
         scope = permission.get("privacy_scope")
         if scope not in (*PRIVACY_SCOPES, None) or (
             "public_safe" in permission and not isinstance(permission["public_safe"], bool)
@@ -122,9 +133,9 @@ def effective_reading_privacy(
             public_digest_url(permission.get(key)) for key in ("canonical_url", "original_url")
         ):
             return "local_only"
-    config = read_privacy_config(vault)
     # Registry permissions cannot broaden the pinned version's own permissions.
-    local = any(effective_source_privacy(vault, record, config) == "local_only" for record in (registry, metadata))
+    config = _privacy(vault, config)
+    local = any(effective_source_privacy(vault, item, config) == "local_only" for item in (registry, metadata, record))
     return "local_only" if local else "public"
 
 
@@ -136,6 +147,82 @@ _LOCAL_REFERENCE = re.compile(
 
 def outbound_digest_text(value: Any) -> str | None:
     return value if isinstance(value, str) and not _LOCAL_REFERENCE.search(unquote(value)) else None
+
+
+_MODEL_LOCAL_REFERENCE = re.compile(
+    r"(?i)(?<![\w/])(?:/tmp/|/var/|/Volumes/|/mnt/|/media/|/etc/|/opt/|/root/|/srv/|\.knowledge-wiki/|notes/)"
+)
+
+_MODEL_HTTP_REFERENCE = re.compile(
+    r"""(?i)https?://(?:\[[0-9a-f:.]+\][^\s<>"'()\x60\[\]{}]*|[^\s<>"'()\x60\[\]{}]+)"""
+)
+
+
+def model_context_privacy(*content: Any, vault: Vault | None = None, head: str | None = None) -> str:
+    """Detect local references in the exact fields selected for a model request."""
+    for item in content:
+        if isinstance(item, str):
+            decoded = unquote(item)
+            if outbound_digest_text(item) is None or _MODEL_LOCAL_REFERENCE.search(decoded):
+                return "local_only"
+            if any(
+                public_digest_url(url.partition("#")[0].rstrip(".,;:!?")) is None
+                for url in _MODEL_HTTP_REFERENCE.findall(item)
+            ):
+                return "local_only"
+            if vault and "[" in item and topic_links_are_local_only(vault, "", head or vault.git_head(), item):
+                return "local_only"
+        elif isinstance(item, dict):
+            if model_context_privacy(*item.keys(), *item.values(), vault=vault, head=head) == "local_only":
+                return "local_only"
+        elif isinstance(item, (list, tuple)):
+            if model_context_privacy(*item, vault=vault, head=head) == "local_only":
+                return "local_only"
+    return "public"
+
+
+def assert_model_context_allowed(
+    endpoint: str | None, payload: Any, *, privacy_scope: str, stage: str,
+    vault: Vault | None = None, head: str | None = None,
+) -> None:
+    if not is_loopback_url(endpoint) and (
+        privacy_scope == "local_only" or model_context_privacy(payload, vault=vault, head=head) == "local_only"
+    ):
+        raise privacy_blocked_error(
+            reason="local_only_model_context", target=stage,
+            message="This request contains local-only context and requires a local loopback model.",
+            suggested_actions=[
+                "Configure a local loopback model with `folio model detect --apply`.",
+                "Read the published page with `folio show` or inspect the original with `folio evidence`.",
+            ],
+            stage=stage,
+        )
+
+
+_EVIDENCE_HEADER_OPEN = re.compile(r"(?:[ \t]*\n)*[ \t]*\ufeff?[ \t]*---[ \t]*(?:\n|$)")
+_EVIDENCE_HEADER_CLOSE = re.compile(r"^[ \t]*---[ \t]*(?:\n|$)", re.MULTILINE)
+
+
+def evidence_body_start(text: str) -> int:
+    """Find evidence prose, including legacy import wrappers, without shifting anchors."""
+    opener = _EVIDENCE_HEADER_OPEN.match(text)
+    if not opener:
+        return 0
+    closer = _EVIDENCE_HEADER_CLOSE.search(text, opener.end())
+    if not closer:
+        return len(text)
+    fields = text[opener.end():closer.start()]
+    if re.search(r"""(?m)^[ \t]*source_format[ \t]*:[ \t]*["']?pdf["']?[ \t]*$""", fields):
+        if page := re.search(r"(?m)^## Page [0-9]+[ \t]*$", text[closer.end():]):
+            return closer.end() + page.start()
+    if re.search(r"(?m)^[ \t]*imported_from[ \t]*:", fields):
+        wrapper = re.match(r"(?:[ \t]*\n)*# [^\n]*\n", text[closer.end():])
+        if wrapper:
+            nested = _EVIDENCE_HEADER_OPEN.match(text, closer.end() + wrapper.end())
+            if nested:
+                end = _EVIDENCE_HEADER_CLOSE.search(text, nested.end())
+                return end.end() if end else len(text)
+    return closer.end()
 
 
 def public_digest_url(value: Any) -> str | None:
@@ -159,16 +246,110 @@ def effective_topic_privacy(vault: Vault, topic_relation: dict[str, Any] | None,
     relation = topic_relation if isinstance(topic_relation, dict) else {}
     if relation.get("privacy_scope") == "local_only" or (isinstance(frontmatter, dict) and frontmatter.get("privacy_scope") == "local_only"):
         return "local_only"
-    return "local_only" if any(
-        isinstance(s, dict)
-        and effective_source_privacy_by_id(
-            vault,
-            str(s.get("source_id", "")),
-            version=s.get("version") if isinstance(s.get("version"), str) else None,
-            config=config,
-        ) == "local_only"
-        for s in relation.get("sources", [])
-    ) else "public"
+    for key in ("sources", "verified_citations"):
+        sources = relation.get(key, [])
+        if not isinstance(sources, list):
+            return "local_only"
+        for source in sources:
+            if not isinstance(source, dict):
+                return "local_only"
+            if source.get("privacy_scope") == "local_only" or effective_source_privacy_by_id(
+                vault, str(source.get("source_id", "")),
+                version=source.get("version") if isinstance(source.get("version"), str) else None,
+                config=privacy,
+            ) == "local_only":
+                return "local_only"
+    return "public"
+
+
+def _cites_local_source(vault: Vault, text: str) -> bool:
+    from .evidence import _CITATION_ENTRY, markdown_prose_lines
+
+    if "[S" not in text:
+        return False
+    lines = text.splitlines()
+    for line_number, prose in markdown_prose_lines(text):
+        if not prose.strip():
+            continue
+        citation = _CITATION_ENTRY.fullmatch(lines[line_number - 1])
+        if citation and effective_source_privacy_by_id(vault, citation[2], version=citation[3]) == "local_only":
+            return True
+    return False
+
+
+def topic_links_are_local_only(
+    vault: Vault, topic_id: str, head: str, body: str, *, frontmatter: dict[str, Any] | None = None,
+) -> bool:
+    """Classify wiki links and source citations, even on pages without a relation."""
+    from .evidence import linked_topic_id, local_markdown_links
+
+    metadata = frontmatter or {}
+    tags = metadata.get("tags")
+    fields = [body, *(metadata.get(key) for key in ("title", "summary", "description"))]
+    if isinstance(tags, list):
+        fields.extend(tags)
+    for text in fields:
+        if not isinstance(text, str):
+            continue
+        if _cites_local_source(vault, text):
+            return True
+        for _, _, path in local_markdown_links(text, topic_id):
+            linked = linked_topic_id(path)
+            if linked and linked != topic_id and published_topic_privacy(vault, linked, head=head) == "local_only":
+                return True
+    return False
+
+
+def published_topic_privacy(
+    vault: Vault, topic_id: str, *, head: str | None = None, inspect_body: bool = True, include_links: bool = False,
+) -> str:
+    from .evidence import parse_frontmatter, validate_topic_id
+
+    try:
+        validate_topic_id(topic_id)
+    except WikiError:
+        return effective_topic_privacy(vault, {})
+    commit = head or vault.git_head()
+    page = read_git_blob(vault, commit, f"wiki/{topic_id}.md")
+    if page is None:
+        return effective_topic_privacy(vault, {})
+    relation = read_git_blob(vault, commit, f".knowledge-wiki/topics/{topic_id}.json")
+    try:
+        frontmatter, body = parse_frontmatter(page.decode("utf-8"))
+        metadata = json.loads(relation) if relation is not None else {}
+    except (UnicodeError, ValueError, WikiError):
+        return "local_only"
+    if not isinstance(metadata, dict):
+        return "local_only"
+    scope = effective_topic_privacy(vault, metadata, frontmatter=frontmatter)
+    if scope == "local_only":
+        return scope
+    if include_links and inspect_body:
+        references_local = topic_links_are_local_only(vault, topic_id, commit, body, frontmatter=frontmatter)
+    else:
+        references_local = _cites_local_source(vault, body)
+    if references_local:
+        return "local_only"
+    return model_context_privacy(frontmatter, body) if inspect_body else scope
+
+
+def current_model_scope(
+    vault: Vault,
+    sources: Iterable[tuple[str, str | None]],
+    topics: Iterable[tuple[str, str | None]],
+) -> str:
+    config = read_privacy_config(vault)
+    latest = vault.git_head()
+    if config["vault_local_only"] or any(
+        effective_source_privacy_by_id(vault, source_id, version=version, config=config) == "local_only"
+        for source_id, version in sources
+    ) or any(
+        published_topic_privacy(vault, topic_id, head=head, inspect_body=False) == "local_only"
+        for topic_id, origin in topics
+        for head in dict.fromkeys((origin or latest, latest))
+    ):
+        return "local_only"
+    return "public"
 
 
 def privacy_blocked_error(*, reason: str, target: str, message: str, privacy_scope: str = "local_only", suggested_actions: list[str] | None = None, stage: str | None = None) -> WikiError:

@@ -19,7 +19,10 @@ from .hardware import (
     probe_hardware,
     recommend_tier,
 )
-from .privacy import assert_endpoint_allowed, is_loopback_url
+from .privacy import (
+    assert_endpoint_allowed,
+    is_loopback_url,
+)
 from .vault import Vault, read_vault_config, save_vault_config
 
 SLOT_ALIASES = {
@@ -430,6 +433,7 @@ class ModelClient:
         validator: Callable[[dict[str, Any]], list[str] | None] | None = None,
         max_repairs: int = 2,
         privacy_scope: str = "public",
+        check_payload: Callable[[Any], None] | None = None,
     ) -> Any:
         assert_endpoint_allowed(self.endpoint, privacy_scope=privacy_scope, target=self.slot, stage="model_chat")
         api_key = os.environ.get(self.api_key_env) if self.api_key_env else None
@@ -445,6 +449,11 @@ class ModelClient:
                 },
             )
         effective_cache_store = self.cache_store if cache_store is None else cache_store
+
+        def post_checked(payload: dict[str, Any], headers: dict[str, str]) -> dict[str, Any]:
+            if check_payload:
+                check_payload(payload)
+            return self._post_chat(payload, headers)
 
         base_messages = list(messages)
         if json_schema and (self._schema_disabled or self.provider in {"anthropic", "gemini"}):
@@ -470,7 +479,7 @@ class ModelClient:
             )
 
             try:
-                raw = self._post_chat(payload, headers)
+                raw = post_checked(payload, headers)
             except urllib.error.HTTPError as exc:
                 code = exc.code
                 exc.close()
@@ -489,7 +498,7 @@ class ModelClient:
                         effective_cache_store=effective_cache_store,
                     )
                     try:
-                        raw = self._post_chat(payload, headers)
+                        raw = post_checked(payload, headers)
                     except urllib.error.HTTPError as retry_exc:
                         retry_code = retry_exc.code
                         retry_exc.close()
