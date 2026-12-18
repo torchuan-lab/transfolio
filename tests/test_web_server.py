@@ -244,6 +244,7 @@ class GroundedQATests(unittest.TestCase):
             run_topic_synthesis(
                 vault, "public-comparison", ["public-note"], title=title,
                 client=_StubModelClient([{"candidate_markdown": candidate, "summary_markdown": "- Added study."}]),
+                auto_publish=True,
             )
             client = _StubModelClient([{"answer_markdown": "", "citations": []}])
             result = run_grounded_qa(vault, "NVIDIA", include_sources=False, client=client)
@@ -455,6 +456,7 @@ class GroundedQATests(unittest.TestCase):
             candidate = candidate.replace("Local Inference Benchmarks", title)
             run_topic_synthesis(
                 vault, "restricted-chronology", [source["source_id"]], title=title, promote_topic_local_only=True,
+                auto_publish=True,
                 client=_StubModelClient([{"candidate_markdown": candidate, "summary_markdown": "- Added case."}]),
             )
 
@@ -791,6 +793,18 @@ class CompanionWebServerTests(unittest.TestCase):
             synth.assert_not_called()
         self.assertEqual(snapshot(), before)
 
+    def test_dream_web_write_options_require_separate_boolean_authorizations(self) -> None:
+        with patch("knowledge_wiki.web_server.run_auto_dream", return_value={}) as run:
+            for body, expected in (
+                ({}, (False, False)),
+                ({"publish": True, "build_briefing": "false"}, (True, False)),
+                ({"publish": "true", "build_briefing": True}, (False, True)),
+            ):
+                with self.subTest(body=body):
+                    self._completed_source_job("/api/dream/run", body)
+                    args = run.call_args.kwargs
+                    self.assertEqual((args["auto_publish"], args["build_briefing_after"]), expected)
+
     def test_dream_web_execution_respects_vault_caps_and_rechecks_selected_rule_candidate(self) -> None:
         for index in range(3):
             note = self.vault.root / f"crystal-{index}.md"
@@ -823,6 +837,7 @@ class CompanionWebServerTests(unittest.TestCase):
             self.assertEqual([row["topic_id"] for row in executed["executed"]], [candidate["topic_id"]])
             synth.assert_called_once()
             self.assertEqual(synth.call_args.args[2], candidate["add_source_ids"])
+            self.assertIs(synth.call_args.kwargs["auto_publish"], False)
             cooled = self._completed_source_job("/api/dream/run", {"topic_id": candidate["topic_id"], "force": True})
             self.assertEqual(cooled["skipped_reason"], "cooldown")
             synth.assert_called_once()
@@ -978,28 +993,72 @@ class CompanionWebServerTests(unittest.TestCase):
                     )
                 self._assert_import_scope(result, scope, public_safe=local_only)
 
+    def test_web_synthesis_requires_boolean_local_write_approval(self) -> None:
+        original = (self.vault.wiki_dir / "local-inference.md").read_text(encoding="utf-8")
+        title = "Follow-up"
+        candidate = original.replace("Local Inference Benchmarks", title).replace("status: active", "status: needs_review")
+        response = {"candidate_markdown": candidate, "summary_markdown": "- Added a follow-up."}
+        client = _StubModelClient([response, response, response])
+        request = {"title": title, "source_ids": [self.src["source_id"]], "backend": "local"}
+        head = self.vault.git_head()
+        with patch("knowledge_wiki.web_server.run_topic_synthesis", partial(run_topic_synthesis, client=client)):
+            for topic, opt_in in (
+                ("no-write-approval", {}),
+                ("invalid-write-approval", {"publish": "true"}),
+            ):
+                with self.subTest(opt_in=opt_in):
+                    pending = self._completed_source_job("/api/synthesize", {**request, "topic_id": topic, **opt_in})
+                    self.assertEqual(pending["status"], "pending")
+                    self.assertFalse((self.vault.wiki_dir / f"{topic}.md").exists())
+                    self.assertEqual(self.vault.git_head(), head)
+
+            published = self._completed_source_job("/api/synthesize", {
+                **request, "topic_id": "approved-write", "publish": True,
+            })
+        self.assertEqual(published["status"], "published")
+        self.assertTrue(published["needs_review"])
+        self.assertEqual(published["published_commit"], self.vault.git_head())
+        self.assertEqual(published["revert_command"], f"folio revert {self.vault.git_head()}")
+        self.assertEqual(run_git(self.vault.root, ["rev-parse", "HEAD^"]).stdout.strip(), head)
+        self.assertEqual(len(client.calls), 3)
+
     def test_two_step_revert(self) -> None:
         auth = {"X-TransFolio-Token": self.server.auth_token}
         commit = self.published["published_commit"]
-        status, _, raw = self._request("POST", "/api/revert", body={"commit": commit}, headers=auth)
-        self.assertEqual(status, 200)
-        prop = json.loads(raw)["data"]
-        self.assertEqual(prop["status"], "pending")
+        page = self.vault.wiki_dir / "local-inference.md"
+        before = page.read_bytes()
 
-        status, _, raw = self._request(
-            "POST",
-            "/api/revert",
-            body={
-                "confirm": True,
-                "proposal_id": prop["proposal_id"],
-                "revision": prop["revision"],
-                "seal_sha256": prop["seal_sha256"],
-            },
-            headers=auth,
-        )
-        self.assertEqual(status, 200)
-        self.assertEqual(json.loads(raw)["data"]["status"], "published")
-        self.assertFalse((self.vault.wiki_dir / "local-inference.md").exists())
+        def prepare():
+            status, _, raw = self._request("POST", "/api/revert", body={"commit": commit}, headers=auth)
+            self.assertEqual(status, 200, raw)
+            proposal = json.loads(raw)["data"]
+            self.assertEqual(proposal["status"], "pending")
+            self.assertEqual(proposal["parent_commit"], run_git(self.vault.root, ["rev-parse", "HEAD^"]).stdout.strip())
+            self.assertEqual(self.vault.git_head(), commit)
+            self.assertEqual(page.read_bytes(), before)
+            return {key: proposal[key] for key in ("proposal_id", "revision", "seal_sha256")}
+
+        cancelled = prepare()
+        status, _, raw = self._request("POST", "/api/revert", body={**cancelled, "cancel": True}, headers=auth)
+        self.assertEqual(status, 200, raw)
+        self.assertEqual(json.loads(raw)["data"]["status"], "rejected")
+        status, _, _ = self._request("POST", "/api/revert", body={**cancelled, "confirm": True}, headers=auth)
+        self.assertEqual(status, 400)
+        self.assertEqual(self.vault.git_head(), commit)
+        self.assertEqual(page.read_bytes(), before)
+
+        confirm = {**prepare(), "confirm": True}
+        status, _, raw = self._request("POST", "/api/revert", body=confirm, headers=auth)
+        self.assertEqual(status, 200, raw)
+        result = json.loads(raw)["data"]
+        self.assertEqual(result["status"], "published")
+        self.assertFalse(page.exists())
+        self.assertEqual(run_git(self.vault.root, ["rev-parse", "HEAD^"]).stdout.strip(), commit)
+
+        status, _, raw = self._request("POST", "/api/revert", body=confirm, headers=auth)
+        self.assertEqual(status, 200, raw)
+        self.assertEqual(json.loads(raw)["data"]["published_commit"], result["published_commit"])
+        self.assertEqual(self.vault.git_head(), result["published_commit"])
 
 
 if __name__ == "__main__":

@@ -258,6 +258,24 @@ def transaction_result(vault: Vault, tx_path: Path, tx: dict[str, Any]) -> dict[
     }
 
 
+def _recover_auto_published(vault: Vault, tx: dict[str, Any], proposal: dict[str, Any]) -> None:
+    operation = tx.get("operation", "ingest")
+    if (
+        operation not in {"ingest", "dream"}
+        or operation != proposal.get("operation", "ingest")
+        or tx["topic_id"] != proposal["topic_id"]
+    ):
+        return
+    # The commit can outlive an interrupted proposal metadata update.
+    old_log = read_git_blob(vault, tx["old_head"], "wiki/_log.md") or b"# Knowledge Wiki Log\n\n"
+    new_log = read_git_blob(vault, tx["commit_id"], "wiki/_log.md")
+    if not new_log or not new_log.startswith(old_log):
+        return
+    suffix = f" publish | {tx['topic_id']} (r{tx['revision']}) [auto]\n\n".encode("utf-8")
+    if re.fullmatch(rb"\n{0,2}## \[\d{4}-\d{2}-\d{2}\]" + re.escape(suffix), new_log[len(old_log):]):
+        proposal["auto_published"] = True
+
+
 def recover_vault_locked(vault: Vault) -> dict[str, Any]:
     """Reconcile unfinished publications while the caller holds the Vault lock."""
     head = vault.git_head()
@@ -275,6 +293,7 @@ def recover_vault_locked(vault: Vault) -> dict[str, Any]:
             raise _conflict(tx, _paths(vault, tx))
         if _committed_head(vault, tx, head):
             _reconcile(vault, tx, head, committed=True)
+            _recover_auto_published(vault, tx, proposal)
             _finish(tx_path, tx, proposal_path, proposal)
             finalized.append(transaction_result(vault, tx_path, tx))
         elif tx["status"] == "prepared" and not is_published:

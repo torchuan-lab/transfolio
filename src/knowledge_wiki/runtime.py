@@ -689,7 +689,7 @@ def _execute_verified_synthesis_loop(
     backend: str | None = None,
     client: ModelClient | None = None,
     max_repairs: int = 3,
-    auto_publish: bool = True,
+    auto_publish: bool = False,
     progress_fn: Callable[[str], None] | None = None,
     execution_guard: Callable[[], None] | None = None,
 ) -> dict[str, Any]:
@@ -743,7 +743,8 @@ def _execute_verified_synthesis_loop(
                     execution_guard()
                 if auto_publish:
                     receipt = seal_and_publish(
-                        vault, run_id, candidate_path, summary_path, model_id=active_client.model
+                        vault, run_id, candidate_path, summary_path, model_id=active_client.model,
+                        execution_guard=execution_guard,
                     )
                 else:
                     receipt = seal_proposal(
@@ -859,7 +860,7 @@ def run_topic_synthesis(
     pi_model: str | None = None,
     client: Any | None = None,
     max_repairs: int = 3,
-    auto_publish: bool = True,
+    auto_publish: bool = False,
     promote_topic_local_only: bool = False,
     progress_fn: Callable[[str], None] | None = None,
     execution_guard: Callable[[], None] | None = None,
@@ -933,7 +934,7 @@ def run_dream_synthesis(
     pi_model: str | None = None,
     client: Any | None = None,
     max_repairs: int = 3,
-    auto_publish: bool = True,
+    auto_publish: bool = False,
     promote_topic_local_only: bool = False,
     progress_fn: Callable[[str], None] | None = None,
     execution_guard: Callable[[], None] | None = None,

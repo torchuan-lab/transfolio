@@ -73,6 +73,7 @@ class TestRuntimeAndAutoDream(unittest.TestCase):
             self.vault_path,
             attachments_dir=self.root / "attachments",
             preferred_language="zh-CN",
+            autonomy_mode="autonomous",
         )
         self.vault = load_vault(self.vault_path)
 
@@ -220,7 +221,7 @@ class TestRuntimeAndAutoDream(unittest.TestCase):
             ]
         )
         synth = run_topic_synthesis(
-            self.vault, "jepa-world-models", ["src-jepa-1"], title="JEPA World Models", client=client
+            self.vault, "jepa-world-models", ["src-jepa-1"], title="JEPA World Models", client=client, auto_publish=True,
         )
         self.assertTrue(synth["auto_published"])
         self.assertEqual(synth["runtime"]["attempts"], 2)
@@ -246,9 +247,10 @@ class TestRuntimeAndAutoDream(unittest.TestCase):
             ]
         )
         dream_res = run_dream_synthesis(
-            self.vault, "jepa-world-models", add_source_ids=["src-jepa-2"], client=dream_client
+            self.vault, "jepa-world-models", add_source_ids=["src-jepa-2"], client=dream_client, auto_publish=True,
         )
         self.assertTrue(dream_res["auto_published"])
+        self.assertTrue(dream_res["needs_review"])
         self.assertTrue(dream_res["runtime"]["has_conflict"])
         published_text = (self.vault.wiki_dir / "jepa-world-models.md").read_text(encoding="utf-8")
         self.assertIn("status: needs_review", published_text)
@@ -321,6 +323,7 @@ class TestRuntimeAndAutoDream(unittest.TestCase):
             max_topics=2,
             use_ai_router=False,
             build_briefing_after=True,
+            auto_publish=True,
             client=synth_client,
         )
         self.assertEqual(len(run_res["executed"]), 2, run_res)
@@ -469,7 +472,7 @@ class TestRuntimeAndAutoDream(unittest.TestCase):
         local.endpoint = "http://127.0.0.1:8001/v1"
         run_topic_synthesis(
             self.vault, "private-project", ["private-history"], title="Private project",
-            client=local, promote_topic_local_only=True,
+            client=local, promote_topic_local_only=True, auto_publish=True,
         )
         relation_path = self.vault.topic_relations_dir / "private-project.json"
         relation = json.loads(relation_path.read_text(encoding="utf-8"))

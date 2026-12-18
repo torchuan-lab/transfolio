@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import json
+from unittest.mock import patch
 
 from test_m3_dream import TOPIC, M3Fixture
 
 from knowledge_wiki.errors import ErrorCode
 from knowledge_wiki.proposals import create_revert_proposal
 from knowledge_wiki.publish import rebuild_index_md
-from knowledge_wiki.vault import atomic_write_json, run_git
+from knowledge_wiki.vault import atomic_write_bytes, atomic_write_json, run_git
 
 
 class TestM3Revert(M3Fixture):
@@ -55,6 +56,35 @@ class TestM3Revert(M3Fixture):
         )
         self.assert_ancestor(original["published_commit"])
         self.assert_ancestor(head)
+
+    def test_interrupted_revert_recovers_and_retries_the_same_revision(self) -> None:
+        self.publish(self.seal())
+        updated = self.publish_update("A changed claim [S1] [S2].")
+        head = updated["published_commit"]
+        files = (self.page, self.relation, self.index, self.vault.wiki_dir / "_log.md")
+        before = {path: path.read_bytes() for path in files}
+        proposal = create_revert_proposal(self.vault, head)
+
+        def interrupt_after_writing(path, contents, **kwargs):
+            atomic_write_bytes(path, contents, **kwargs)
+            if path == self.page:
+                raise KeyboardInterrupt
+
+        with patch("knowledge_wiki.publish.atomic_write_bytes", side_effect=interrupt_after_writing):
+            with self.assertRaises(KeyboardInterrupt):
+                self.publish(proposal)
+        self.assertEqual(self.vault.git_head(), head)
+
+        recovered = self.cli("recover")
+        self.assertEqual(len(recovered["rolled_back"]), 1)
+        self.assertEqual(recovered["rolled_back"][0]["proposal_id"], proposal["proposal_id"])
+        self.assertEqual({path: path.read_bytes() for path in files}, before)
+        self.assertEqual(self.cli("review", proposal["proposal_id"])["status"], "pending")
+
+        result = self.publish(proposal)
+        self.assertEqual(self.publish(proposal)["published_commit"], result["published_commit"])
+        self.assertEqual(self.vault.git_head(), result["published_commit"])
+        self.assertEqual(run_git(self.root, ["rev-parse", "HEAD^"]).stdout.strip(), head)
 
     def test_revert_first_publication_deletes_topic_and_leaves_other_topics_and_history(self) -> None:
         first = self.publish(self.seal())

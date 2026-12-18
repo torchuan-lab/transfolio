@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import html
 import json
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -55,7 +56,15 @@ def index_budget_exceeded(size: dict[str, int]) -> bool:
     return size["lines"] > INDEX_MAX_LINES or size["bytes"] > INDEX_MAX_BYTES
 
 
-def _index_warning(receipt: dict[str, Any], contents: bytes) -> dict[str, Any]:
+def _publication_receipt(receipt: dict[str, Any], contents: bytes, candidate: str) -> dict[str, Any]:
+    if receipt.get("auto_published"):
+        frontmatter, _ = parse_frontmatter(candidate)
+        commit = receipt.get("published_commit") or receipt.get("git_head")
+        receipt = {
+            **receipt,
+            "needs_review": frontmatter["status"] == "needs_review",
+            "revert_command": f"folio revert {commit}" if commit else None,
+        }
     size = index_size(contents)
     if not index_budget_exceeded(size):
         return receipt
@@ -154,6 +163,7 @@ def publish_proposal(
     seal_sha256: str,
     *,
     auto_published: bool = False,
+    execution_guard: Callable[[], None] | None = None,
 ) -> dict[str, Any]:
     """Verify approval, materialize formal files, and record one scoped Git commit."""
     with vault.write_lock():
@@ -168,11 +178,9 @@ def publish_proposal(
             contents = read_git_blob(vault, proposal["published_commit"], "wiki/_index.md") or b""
             for result in recovery["finalized"]:
                 if (result["proposal_id"], result["revision"]) == (proposal_id, revision):
-                    return _index_warning({**result, **proposal}, contents)
-            return _index_warning({**published_transaction(vault, proposal), **proposal}, contents)
+                    return _publication_receipt({**result, **proposal}, contents, candidate)
+            return _publication_receipt({**published_transaction(vault, proposal), **proposal}, contents, candidate)
 
-        check_git_author(vault.root)
-        check_formal_tree_clean(vault)
         is_revert = proposal.get("operation") == "revert"
         if is_revert and auto_published:
             raise WikiError(
@@ -180,11 +188,23 @@ def publish_proposal(
                 "Revert proposals require explicit publish approval and cannot be auto-published.",
             )
         if auto_published:
+            autonomy_mode, _ = read_autonomy_mode(vault)
+            if autonomy_mode != "autonomous":
+                return {
+                    **proposal,
+                    "auto_published": False,
+                    "auto_publish_skipped_reason": f"Vault autonomy_mode is '{autonomy_mode}'.",
+                }
             proposal["auto_published"] = True
+
+        check_git_author(vault.root)
+        check_formal_tree_clean(vault)
         sources = proposal["target_sources"]
         freshness_sources = [] if is_revert else sources
 
         def verify_baseline() -> None:
+            if execution_guard:
+                execution_guard()
             require_fresh(vault, proposal, freshness_sources)
 
         verify_baseline()
@@ -203,7 +223,8 @@ def publish_proposal(
                 "verified_citations": citations, "proposal_id": proposal_id, "revision": revision,
                 "seal_sha256": seal_sha256,
             }
-            if effective_topic_privacy(vault, {**relation, "privacy_scope": proposal.get("privacy_scope")}, frontmatter=parse_frontmatter(candidate)[0]) == "local_only":
+            frontmatter, _ = parse_frontmatter(candidate)
+            if effective_topic_privacy(vault, {**relation, "privacy_scope": proposal.get("privacy_scope")}, frontmatter=frontmatter) == "local_only":
                 relation["privacy_scope"] = "local_only"
             page_bytes = candidate.encode("utf-8")
             relation_bytes = (json.dumps(relation, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode("utf-8")
@@ -225,37 +246,31 @@ def publish_proposal(
             vault, proposal_path, proposal, artifacts, verify_baseline=verify_baseline,
             git=run_git, write_json=atomic_write_json, write_bytes=atomic_write_bytes,
         )
-        if auto_published:
-            commit_sha = receipt.get("published_commit") or receipt.get("git_head") or ""
-            receipt = {
-                **receipt,
-                "auto_published": True,
-                "revert_command": f"folio revert {commit_sha}" if commit_sha else None,
-            }
-        return _index_warning(receipt, index_contents)
+        return _publication_receipt(receipt, index_contents, candidate)
 
 
-def _maybe_auto_publish_sealed(vault: Vault, sealed: dict[str, Any]) -> dict[str, Any]:
+def _maybe_auto_publish_sealed(
+    vault: Vault,
+    sealed: dict[str, Any],
+    *,
+    execution_guard: Callable[[], None] | None = None,
+) -> dict[str, Any]:
     if sealed.get("status") == "no_changes":
         return sealed
-    autonomy_mode, _ = read_autonomy_mode(vault)
-    if autonomy_mode != "autonomous":
-        return {
-            **sealed,
-            "auto_published": False,
-            "auto_publish_skipped_reason": f"Vault autonomy_mode is '{autonomy_mode}'.",
-        }
     published = publish_proposal(
         vault,
         sealed["proposal_id"],
         sealed["revision"],
         sealed["seal_sha256"],
         auto_published=True,
+        execution_guard=execution_guard,
     )
+    if published["status"] == "pending":
+        return {**sealed, **published}
     return {
         **published,
         "review_md_path": sealed.get("review_md_path"),
-        "review_card": sealed.get("review_card"),
+        "review_card": {**sealed["review_card"], "status": "published", "actions": []},
         "existing_pending_proposals": sealed.get("existing_pending_proposals", []),
     }
 
@@ -267,10 +282,11 @@ def seal_and_publish(
     summary_path: Path,
     *,
     model_id: str | None = None,
+    execution_guard: Callable[[], None] | None = None,
 ) -> dict[str, Any]:
-    """Verify, seal, and immediately publish a candidate when Vault autonomy_mode is autonomous."""
+    """Seal a candidate under an explicit request for local publication."""
     sealed = seal_proposal(vault, run_id, candidate_path, summary_path, model_id=model_id)
-    return _maybe_auto_publish_sealed(vault, sealed)
+    return _maybe_auto_publish_sealed(vault, sealed, execution_guard=execution_guard)
 
 
 def amend_and_publish(
