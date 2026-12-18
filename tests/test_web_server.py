@@ -6,10 +6,13 @@ import base64
 import http.client
 import json
 import re
+import shutil
+import subprocess
 import tempfile
 import threading
 import unittest
 from functools import partial
+from hashlib import sha256
 from pathlib import Path
 from typing import Any
 from unittest.mock import Mock, patch
@@ -17,6 +20,7 @@ from unittest.mock import Mock, patch
 from knowledge_wiki.adapters import CapturePayload
 from knowledge_wiki.capture import capture_url, import_local_file
 from knowledge_wiki.errors import ErrorCode, WikiError
+from knowledge_wiki.human_format import render_human_response
 from knowledge_wiki.runtime import (
     PiModelClient,
     run_dream_synthesis,
@@ -349,15 +353,22 @@ class GroundedQATests(unittest.TestCase):
             visible = "Visible passage with the required evidence."
             hidden = "Hidden passage with separate evidence."
             lines = ["Repeated padding line with no unique information." for _ in range(3200)]
+            lines[:3] = ["---", "title: Calibration study", "---"]
             lines[10], lines[880] = visible, hidden
             doc.write_text("\n".join(lines) + "\n", encoding="utf-8")
             src = import_local_file(vault, doc, kind="article", title="Calibration study", public_safe=True)
             evidence = root / src["evidence_path"]
-            doc.write_text("Independent passage unavailable to the model.\n", encoding="utf-8")
-            other = import_local_file(vault, doc, kind="article", title="Unrelated study",
-                                      source_id="unrelated-study", public_safe=True)
+            doc.write_text("Independent passage unavailable to the model.\nCalibration control.\n", encoding="utf-8")
+            other = import_local_file(vault, doc, kind="article", title="Control study",
+                                      source_id="control-study", public_safe=True)
+            doc.write_text("Short source evidence.\n", encoding="utf-8")
+            import_local_file(vault, doc, kind="article", title="Unrelated study",
+                              source_id="unrelated-study", public_safe=True)
+            for i in range(4):
+                import_local_file(vault, doc, kind="article", title=f"Calibration supplement {i}",
+                                  source_id=f"calibration-supplement-{i}", public_safe=True)
             client = _StubModelClient([{
-                "answer_markdown": "",
+                "answer_markdown": "A visible observation [S1] and three other claims [S2] [S3] [S4].",
                 "citations": [
                     {"id": "S1", "source_id": src["source_id"], "version": src["version"], "quote": visible},
                     {"id": "S2", "source_id": src["source_id"], "version": src["version"], "quote": hidden},
@@ -374,14 +385,95 @@ class GroundedQATests(unittest.TestCase):
                     self.fail(f"Evidence was read again after sending the prompt: {path.name}")
                 return original_read(path, *args, **kwargs)
 
+            def snapshot():
+                return vault.git_head(), {
+                    relative: sha256(path.read_bytes()).hexdigest()
+                    for path in root.rglob("*") if path.is_file()
+                    if ".git" not in (relative := path.relative_to(root)).parts
+                }
+
+            before = snapshot()
             with patch.object(Path, "read_text", guarded_read):
                 result = run_grounded_qa(vault, "calibration", client=client)
+            self.assertEqual(snapshot(), before)
             visible_line = evidence.read_text(encoding="utf-8").split("\n").index(visible) + 1
             prompt = client.calls[0]["messages"][1]["content"]
+            self.assertEqual(visible_line, 11)
+            self.assertEqual(len(result["grounded_sources"]), 5)
             self.assertIn(f"L{visible_line}: {visible}", prompt)
             self.assertNotIn(hidden, prompt)
+            self.assertNotIn("Independent passage unavailable", prompt)
             self.assertEqual([item["verified"] for item in result["citations"]], [True, False, False, False])
             self.assertEqual(result["citations"][0]["line_start"], visible_line)
+
+    def test_grounded_qa_rejects_duplicate_unreferenced_wrong_version_and_split_quotes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            init_vault(root)
+            vault = load_vault(root)
+            doc = root / "calibration.md"
+            visible, following = "A visible measurement supports the claim.", "A continuous statement follows."
+            lines = [f"Padding at unique position {i:04d} with no related observation." for i in range(3200)]
+            lines[:3] = ["---", "title: Calibration study", "---"]
+            lines[10:12] = [visible, following]
+            doc.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            old = import_local_file(vault, doc, kind="article", title="Calibration study", public_safe=True)
+            sid = old["source_id"]
+            doc.write_text("\n".join(lines) + "\nExtra observation in the latest version.\n", encoding="utf-8")
+            current = import_local_file(vault, doc, kind="article", source_id=sid,
+                                        title="Calibration study", public_safe=True)
+            ver = current["version"]
+            self.assertNotEqual(old["version"], ver)
+            client = _StubModelClient([])
+            complete_quote = f"{visible} {following}"
+            evidence_link = f"sources/{sid}/{ver}/evidence.md"
+
+            def respond(messages, **kwargs):
+                prompt = messages[1]["content"]
+                self.assertNotIn(old["version"], prompt)
+                head, middle, _ = prompt.split("\n\n... [omitted evidence] ...\n\n")
+                end = re.findall(r"^L\d+: (\S.*)$", head, re.MULTILINE)[-1]
+                start = re.findall(r"^L\d+: (\S.*)$", middle, re.MULTILINE)[0]
+                quote_rows = [
+                    ("S1", ver, complete_quote),
+                    ("S2", ver, complete_quote),
+                    ("S2", ver, "Unmatched citation text."),
+                    ("S3", old["version"], complete_quote),
+                    ("S4", ver, "visible"),
+                    ("S6", ver, complete_quote),
+                    ("S7", ver, f"{end} {start}"),
+                    ("S8", ver, complete_quote),
+                    ("S9", ver, complete_quote),
+                    (" S10 ", ver, complete_quote),
+                    ("BAD", ver, complete_quote),
+                    (None, ver, complete_quote),
+                ]
+                return {
+                    "answer_markdown": (
+                        "Measurement [S1] with disputed references [S2] [S3] [S4] [S5] [S7] [S10] [BAD]. "
+                        f"[S8]({evidence_link}) [[{evidence_link}|S9]]"
+                    ),
+                    "citations": [
+                        {"source_id": sid, "version": version, "quote": quote, **({"id": cid} if cid else {})}
+                        for cid, version, quote in quote_rows
+                    ],
+                }
+
+            with patch.object(client, "chat", side_effect=respond):
+                result = run_grounded_qa(vault, "calibration", client=client)
+            matched, *unmatched = result["citations"]
+            self.assertEqual((matched["id"], matched["version"], matched["line_start"], matched["line_end"]),
+                             ("S1", ver, 11, 12))
+            self.assertTrue(matched["verified"])
+            self.assertEqual([c["id"] for c in unmatched],
+                             ["S2", "S2", "S3", "S4", "S6", "S7", "S8", "S9", " S10 ", "BAD", ""])
+            self.assertTrue(all(not c["verified"] and c["line_start"] is None and c["line_end"] is None for c in unmatched))
+
+            human = render_human_response("ask", result, vault_path=root)
+            self.assertIn("Verbatim Matches (1)", human)
+            self.assertIn("Unverified (11)", human)
+            self.assertIn(f"evidence {sid} --version {ver} --start-line 11 --max-lines 2 --human", human)
+            self.assertEqual(human.count("--start-line"), 1)
 
     def test_grounded_qa_sends_a_deep_body_match_with_physical_line_numbers(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -399,7 +491,7 @@ class GroundedQATests(unittest.TestCase):
             evidence = root / src["evidence_path"]
             evidence.write_bytes(b"\xef\xbb\xbf" + evidence.read_bytes())
             client = _StubModelClient([{
-                "answer_markdown": "",
+                "answer_markdown": "Deep observation [S1] and metadata claim [S2].",
                 "citations": [
                     {"id": "S1", "source_id": src["source_id"], "version": src["version"], "quote": marker},
                     {"id": "S2", "source_id": src["source_id"], "version": src["version"], "quote": metadata_only},
@@ -527,6 +619,108 @@ class GroundedQATests(unittest.TestCase):
                         )
                     self.assertEqual(len(remote.calls), 1)
                     self.assertEqual(remote.calls[0]["privacy_scope"], "public")
+
+
+class CompanionUIRaceTests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("node"), "Node is needed for the optional UI replay.")
+    def test_delayed_responses_keep_the_current_preview_and_evidence(self) -> None:
+        script = r"""
+const assert = require("node:assert/strict");
+const { readFileSync } = require("node:fs");
+const { runInNewContext } = require("node:vm");
+const app = readFileSync(process.argv[2], "utf8").replace(/^import .*;$/m, "").replace(/main\(\);\s*$/, "");
+const nodes = {};
+const element = (id) => nodes[id] ??= { querySelector: () => null };
+const document = { querySelector: () => null, getElementById: element };
+const requests = [];
+const defer = (path, body) => new Promise((resolve, reject) => requests.push({path, body, resolve, reject}));
+const take = (path) => {
+  assert.ok(requests.length, path);
+  const next = requests.shift();
+  assert.match(next.path, path);
+  return next;
+};
+const tick = () => new Promise(setImmediate);
+const ui = runInNewContext(app + `
+  apiGet = apiPost = defer;
+  showToast = refreshBootstrap = loadWikiView = renderCurrentView = () => {};
+  ({ openModal, closeModal, startSafeRevertFlow, openProposalReviewModal,
+     openEvidenceDrawer, closeEvidenceDrawer, loadDrawerWindow, state });
+`, { document, defer, URLSearchParams, renderMarkdown: String, escapeHtml: String });
+
+(async () => {
+  const alpha = ui.startSafeRevertFlow("alpha", "Alpha");
+  take(/api\/revert/).resolve({proposal_id: "alpha", revision: 1, seal_sha256: "a", parent_commit: "parent-a"});
+  await tick();
+  const late = take(/alpha\/1\/review/);
+  ui.closeModal();
+  const bravo = ui.startSafeRevertFlow("bravo", "Bravo");
+  take(/api\/revert/).resolve({proposal_id: "bravo", revision: 1, seal_sha256: "b", parent_commit: "parent-b"});
+  await tick();
+  take(/bravo\/1\/review/).resolve({review_markdown: "Bravo preview"});
+  await bravo;
+  late.resolve({review_markdown: "Alpha preview"});
+  await alpha;
+  assert.match(element("modal-body").innerHTML, /parent-b.*Bravo preview/s);
+
+  const confirm = element("btn-revert-confirm").onclick;
+  const approved = confirm();
+  await confirm();
+  const reversal = take(/api\/revert/);
+  assert.equal(reversal.body.proposal_id, "bravo");
+  assert.equal(reversal.body.seal_sha256, "b");
+  const review = ui.openProposalReviewModal("charlie", 1);
+  take(/charlie\/1\/review/).resolve({review_markdown: "Charlie preview"});
+  await review;
+  reversal.resolve({published_commit: "new-head"});
+  await approved;
+  assert.equal(element("modal-backdrop").hidden, false);
+  assert.match(element("modal-body").innerHTML, /Charlie preview/);
+
+  const decision = element("btn-prop-publish").onclick();
+  const publication = take(/api\/proposals\/decision/);
+  assert.equal(publication.body.proposal_id, "charlie");
+  const obsoleteReview = ui.openProposalReviewModal("delta", 1);
+  const staleError = take(/delta\/1\/review/);
+  ui.openModal({title: "Current modal", bodyHtml: "Current contents"});
+  staleError.reject(new Error("old review error"));
+  publication.resolve({});
+  await obsoleteReview;
+  await decision;
+  assert.equal(element("modal-backdrop").hidden, false);
+  assert.equal(element("modal-body").innerHTML, "Current contents");
+
+  const evidence = (id, version, line) => ({
+    source_id: id, version, start_line: line, end_line: line, total_lines: line, content: id + " evidence",
+  });
+  const oldDrawer = ui.openEvidenceDrawer({sourceId: "alpha", version: "v1", aroundLine: 11, citationId: "S1"});
+  const oldEvidence = take(/alpha\/evidence\?version=v1&around_line=11/);
+  ui.closeEvidenceDrawer();
+  const drawer = ui.openEvidenceDrawer({sourceId: "bravo", version: "v2", aroundLine: 22, citationId: "S2"});
+  take(/bravo\/evidence\?version=v2&around_line=22/).resolve(evidence("bravo", "v2", 22));
+  await drawer;
+  oldEvidence.resolve(evidence("alpha", "v1", 11));
+  await oldDrawer;
+  assert.equal(ui.state.drawer.version, "v2");
+  assert.match(element("drawer-body").innerHTML, /highlight.*bravo evidence/);
+
+  const previous = ui.loadDrawerWindow({start_line: 1});
+  const oldWindow = take(/bravo\/evidence\?version=v2&start_line=1/);
+  const latest = ui.loadDrawerWindow({start_line: 20});
+  take(/bravo\/evidence\?version=v2&start_line=20/).resolve(evidence("bravo", "v2", 20));
+  await latest;
+  oldWindow.reject(new Error("old evidence error"));
+  await previous;
+  assert.equal(ui.state.drawer.startLine, 20);
+  assert.match(element("drawer-body").innerHTML, /bravo evidence/);
+  assert.equal(requests.length, 0);
+})().catch((err) => { console.error(err); process.exitCode = 1; });
+"""
+        result = subprocess.run(
+            ["node", "-", str(ui_assets_dir() / "app.js")],
+            input=script, capture_output=True, text=True, timeout=10,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
 
 
 class CompanionWebServerTests(unittest.TestCase):

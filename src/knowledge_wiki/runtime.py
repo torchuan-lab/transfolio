@@ -10,6 +10,7 @@ import subprocess
 import tempfile
 import time
 from bisect import bisect_left, bisect_right
+from collections import Counter
 from contextlib import nullcontext
 from dataclasses import dataclass
 from heapq import nsmallest
@@ -1499,7 +1500,7 @@ def run_grounded_qa(
         f"Mode instruction: {_QA_MODE_PROMPTS[mode]}\n"
         "Rules:\n"
         "1. Rely ONLY on the provided published wiki topics and source excerpts. Label any supplemental evidence as outside the matched topics.\n"
-        "2. Tag claims inline with `[S1]`, `[S2]`, etc., and include each cited item in the `citations` array with exact `source_id`, `version`, and a verbatim `quote` (>= 8 non-whitespace chars copied from the `L<n>: ` lines of one fragment).\n"
+        "2. Tag claims inline with plain `[S1]`, `[S2]`, etc. Include exactly one row per cited ID, with the same `id`, exact `source_id`, `version`, and a verbatim `quote` (>= 8 non-whitespace chars copied from the `L<n>: ` lines of one fragment).\n"
         "3. Apply Unslop: zero generic intros, hype, or fluff. Distinguish verified facts from inference.\n"
         "4. Return ONLY valid JSON matching the schema (`answer_markdown`, `citations`)."
     )
@@ -1534,19 +1535,26 @@ def run_grounded_qa(
             max_repairs=2,
         )
 
-    verified_citations: list[dict[str, Any]] = []
-    for item in raw.get("citations") or []:
-        if not isinstance(item, dict):
-            continue
+    answer = str(raw.get("answer_markdown") or "").strip()
+    # Links and examples in code are not inline citations.
+    prose = re.sub(
+        r"\A---\n.*?\n---\n|<!--.*?-->|^(`{3,})[a-zA-Z0-9_-]*[^\S\n]*\n.*?(?:^\1[^\n]*|\Z)|`[^`\n]+`"
+        r"|\[\[[^\n]*?\]\]|\[[^\]\n]+\]\([^\n)]*\)",
+        " ", answer.replace("\r\n", "\n"), flags=re.DOTALL | re.MULTILINE,
+    )
+    mentioned_ids = set(re.findall(r"(?<![\\\[])\[(S[1-9][0-9]*)\](?![\](])", prose))
+    rows = [(str(item.get("id") or ""), item) for item in raw.get("citations") or [] if isinstance(item, dict)]
+    counts = Counter(cid.strip() for cid, _ in rows)
+    citations: list[dict[str, Any]] = []
+    for cid, item in rows:
         sid = str(item.get("source_id") or "").strip()
         ver = str(item.get("version") or "").strip()
         quote = str(item.get("quote") or "").strip()
-        cid = str(item.get("id") or f"S{len(verified_citations) + 1}").strip()
         if not sid or not ver or not quote:
             continue
         key = (sid, ver)
         loc = None
-        if len("".join(quote.split())) >= 8:
+        if cid in mentioned_ids and counts[cid] == 1 and len("".join(quote.split())) >= 8:
             for fragment in manifest.get(key, ()):
                 if match := locate_quote_in_text(fragment.text, quote):
                     loc = (fragment.line_start + match[0] - 1, fragment.line_start + match[1] - 1)
@@ -1557,7 +1565,7 @@ def run_grounded_qa(
             topic_id = source.topic_ids[0]
         elif not source or not source.topic_ids:
             topic_id = ""
-        verified_citations.append(
+        citations.append(
             {
                 "id": cid,
                 "source_id": sid,
@@ -1572,8 +1580,8 @@ def run_grounded_qa(
         )
 
     return {
-        "answer_markdown": str(raw.get("answer_markdown") or "").strip(),
-        "citations": verified_citations,
+        "answer_markdown": answer,
+        "citations": citations,
         "mode": mode,
         "grounded_topics": grounded_topics,
         "grounded_sources": [

@@ -254,6 +254,8 @@ async function refreshBootstrap() {
 // Slide-Over Right Verbatim Evidence Drawer
 // ---------------------------------------------------------------------------
 
+let drawerRequest = 0;
+
 async function openEvidenceDrawer({
   sourceId,
   version = null,
@@ -273,6 +275,10 @@ async function openEvidenceDrawer({
     : "VERBATIM EVIDENCE";
   document.getElementById("drawer-title").textContent = "正在载入逐字原文…";
   document.getElementById("drawer-meta").innerHTML = "";
+  document.getElementById("drawer-range").textContent = "";
+  document.getElementById("btn-drawer-prev").disabled = true;
+  document.getElementById("btn-drawer-next").disabled = true;
+  document.getElementById("btn-drawer-open-digest").hidden = true;
   document.getElementById("drawer-body").innerHTML =
     '<div class="loading-sheet"><div class="spinner"></div></div>';
 
@@ -300,6 +306,7 @@ async function openEvidenceDrawer({
 }
 
 async function loadDrawerWindow(params) {
+  const request = ++drawerRequest;
   const { sourceId, version, highlightStart, highlightEnd } = state.drawer;
   const qs = new URLSearchParams();
   if (version) qs.set("version", version);
@@ -309,6 +316,7 @@ async function loadDrawerWindow(params) {
 
   try {
     const data = await apiGet(`/api/sources/${encodeURIComponent(sourceId)}/evidence?${qs}`);
+    if (request !== drawerRequest) return;
     state.drawer.startLine = data.start_line;
     state.drawer.endLine = data.end_line;
     state.drawer.totalLines = data.total_lines;
@@ -347,12 +355,14 @@ async function loadDrawerWindow(params) {
       if (target) target.scrollIntoView({ block: "center", behavior: "smooth" });
     }
   } catch (err) {
+    if (request !== drawerRequest) return;
     document.getElementById("drawer-body").innerHTML =
       `<div class="empty-state">无法加载原文：${escapeHtml(err.message)}</div>`;
   }
 }
 
 function closeEvidenceDrawer() {
+  drawerRequest++;
   document.getElementById("evidence-drawer").hidden = true;
   document.getElementById("evidence-backdrop").hidden = true;
 }
@@ -1893,12 +1903,13 @@ const ASK_MODES = [
 function renderAskView() {
   const ws = document.getElementById("workspace");
   const { mode, backend, question, loading, result } = state.ask;
+  const citations = result?.citations || [];
+  const verified = citations.filter((c) => c.verified);
+  const unverified = citations.filter((c) => !c.verified);
 
   state.activeCitations.clear();
-  if (result?.citations) {
-    for (const c of result.citations) {
-      state.activeCitations.set(c.id, c);
-    }
+  for (const c of verified) {
+    state.activeCitations.set(c.id, c);
   }
 
   ws.innerHTML = `
@@ -1907,7 +1918,7 @@ function renderAskView() {
         <div>
           <div class="kicker">STRICTLY READ-ONLY GROUNDED Q&A & UNSLOP EXTRACTOR</div>
           <h1>研究问答与内容创作</h1>
-          <div class="masthead-sub">只基于你的 Vault 事实回答与提炼；每条 [S1] 均经过确定性原文核验，零幻觉</div>
+          <div class="masthead-sub">基于 Vault 资料回答与提炼。逐字匹配确认引文出现在本次提供的原文片段中。</div>
         </div>
       </header>
 
@@ -1943,23 +1954,22 @@ function renderAskView() {
             </div>
             <button type="button" class="btn-subtle btn-sm" id="btn-copy-answer">复制 Markdown</button>
           </div>
-          <div class="prose" id="ask-prose">${renderMarkdown(result.answer_markdown || "")}</div>
+          <div class="prose" id="ask-prose">${renderMarkdown(result.answer_markdown || "", { citationIds: state.activeCitations })}</div>
 
           ${
-            (result.citations || []).length
+            citations.length
               ? `
             <div class="section-head">
-              <h2>核验引文 (${result.citations.length})</h2>
-              <span class="mono-dim">绿色印章表示该引文已在本地 evidence.md 逐字匹配成功</span>
+              <h2>逐字匹配 (${verified.length})</h2>
             </div>
             <div class="citations-grid">
-              ${result.citations
+              ${verified
                 .map(
                   (c) => `
                 <button type="button" class="citation-card" data-cite="${escapeHtml(c.id)}">
                   <div class="citation-card-head">
-                    <span class="badge ${c.verified ? "badge-sage" : "badge-crimson"}">
-                      [${escapeHtml(c.id)}] ${c.verified ? `✓ L${c.line_start}` : "未精确匹配"}
+                    <span class="badge badge-sage">
+                      [${escapeHtml(c.id)}] L${escapeHtml(c.line_start)}
                     </span>
                     <span class="mono-dim">${escapeHtml(c.source_id)}</span>
                   </div>
@@ -1967,7 +1977,13 @@ function renderAskView() {
                 </button>`
                 )
                 .join("")}
-            </div>`
+            </div>
+            <div class="section-head">
+              <h2>未核验 (${unverified.length})</h2>
+            </div>
+            ${unverified.length ? `<ul class="prose">${unverified.map((c) =>
+              `<li>[${escapeHtml(c.id || "编号缺失")}] “${escapeHtml(c.quote)}”</li>`
+            ).join("")}</ul>` : ""}`
               : ""
           }
         </article>`
@@ -2011,7 +2027,7 @@ function renderAskView() {
         openEvidenceDrawer({
           sourceId: c.source_id,
           version: c.version,
-          aroundLine: c.line_start || 1,
+          aroundLine: c.line_start,
           highlightStart: c.line_start,
           highlightEnd: c.line_end,
           quote: c.quote,

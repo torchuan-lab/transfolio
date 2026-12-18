@@ -1001,7 +1001,7 @@ def render_human_response(
     if command in {"seal", "amend", "revert"} and data.get("status") == "pending":
         return _render_review(data, vault_path=vault_path)
     if command == "ask":
-        return _render_ask(data)
+        return _render_ask(data, vault_path=vault_path)
     if command == "search":
         return _render_search(data)
     if command == "proposals":
@@ -1130,23 +1130,33 @@ def _render_publication(command: str, data: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def _render_ask(data: dict[str, Any]) -> str:
+def _render_ask(data: dict[str, Any], *, vault_path: Path | str | None = None) -> str:
     rt = data.get("runtime") or {}
     model = f"{rt.get('provider', '-')}/{rt.get('model', '-')}" if rt.get("model") else "-"
     lines = [
         _heading(f"TransFolio Ask ({data.get('mode', 'qa')})"),
         _dim(f"  Model: {model} | Privacy: {data.get('privacy_scope', 'public')}"),
         "",
+        _section("Answer"),
         str(data.get("answer_markdown") or "").strip(),
     ]
     cites = data.get("citations") or []
     if cites:
-        lines.extend(["", _section(f"Verified Citations ({len(cites)})")])
-        for c in cites:
-            mark = _badge(bool(c.get("verified")), f"L{c.get('line_start')}", "UNMATCHED", warn=True)
-            lines.append(
-                f"  [{c.get('id')}] [{mark}] {c.get('source_id')} ({c.get('version')}): \"{c.get('quote', '')}\""
-            )
+        verified = [c for c in cites if c.get("verified")]
+        unverified = [c for c in cites if not c.get("verified")]
+        vault_args = ["--vault", str(vault_path)] if vault_path is not None else []
+        lines.extend(["", _section(f"Verbatim Matches ({len(verified)})")])
+        for c in verified:
+            lines.append(f"  [{c['id']}] \"{c['quote']}\"")
+            command = shlex.join([
+                "folio", *vault_args, "evidence", c["source_id"], "--version", c["version"],
+                "--start-line", str(c["line_start"]),
+                "--max-lines", str(c["line_end"] - c["line_start"] + 1), "--human",
+            ])
+            lines.append(f"    {command}")
+        lines.extend(["", _section(f"Unverified ({len(unverified)})")])
+        for c in unverified:
+            lines.append(f"  [{c.get('id') or 'Missing ID'}] \"{c.get('quote', '')}\"")
     return "\n".join(lines)
 
 

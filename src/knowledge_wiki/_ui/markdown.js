@@ -37,8 +37,17 @@ function renderInline(raw, opts = {}) {
     return `\u0000CODE${idx}\u0000`;
   });
 
+  // Ask answers can link to evidence only through verified citation chips.
+  const linkLabels = [];
+  const holdLabel = (label) => {
+    const idx = linkLabels.length;
+    linkLabels.push(label);
+    return `\u0000LINK${idx}\u0000`;
+  };
+
   // Markdown links: [label](target)
   out = out.replace(/\[([^\]]+)\]\(([^)\s]+)(?:\s+&quot;[^&]*&quot;)?\)/g, (_, label, target) => {
+    if (opts.citationIds) return holdLabel(/^[SC]\d+$/.test(label) ? `[${label}]` : label);
     const decodedTarget = target.replace(/&amp;/g, "&");
     const ext = safeHref(decodedTarget);
     if (ext) {
@@ -53,6 +62,7 @@ function renderInline(raw, opts = {}) {
   // Obsidian wikilinks: [[target|alias]] or [[target]]
   out = out.replace(/\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g, (_, target, alias) => {
     const label = alias || target;
+    if (opts.citationIds) return holdLabel(label);
     return `<a href="#" class="vault-link" data-vault-link="${escapeHtml(target.trim())}">${label}</a>`;
   });
 
@@ -62,11 +72,14 @@ function renderInline(raw, opts = {}) {
 
   // Clickable [S1], [S2], [C1] citation tags when enabled
   if (opts.citations !== false) {
-    out = out.replace(/\[([SC]\d+)\]/g, (_, cid) => {
+    const pattern = opts.citationIds ? /(?<![\\\[])\[(S[1-9][0-9]*)\](?![\](])/g : /\[([SC]\d+)\]/g;
+    out = out.replace(pattern, (marker, cid) => {
+      if (opts.citationIds && !opts.citationIds.has(cid)) return marker;
       return `<button type="button" class="cite-chip" data-cite="${escapeHtml(cid)}" title="点击查看原文证据 ${escapeHtml(cid)}">[${escapeHtml(cid)}]</button>`;
     });
   }
 
+  if (opts.citationIds) out = out.replace(/\u0000LINK(\d+)\u0000/g, (_, i) => linkLabels[Number(i)] || "");
   // Restore inline code
   out = out.replace(/\u0000CODE(\d+)\u0000/g, (_, i) => codeSlots[Number(i)] || "");
   return out;
