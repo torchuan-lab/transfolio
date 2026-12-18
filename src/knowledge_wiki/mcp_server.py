@@ -131,7 +131,8 @@ def _redact_evidence(vault: Any, data: dict[str, Any]) -> dict[str, Any]:
     path = vault.checked_path(vault.root / data["evidence_path"])
     metadata = read_reading_metadata(vault, path)
     raw = path.read_text(encoding="utf-8-sig")
-    header_end = len(raw[:evidence_body_start(raw)].splitlines())
+    header = raw[:evidence_body_start(raw)]
+    header_end = header.count("\n") + bool(header and not header.endswith("\n"))
     lines = [
         (idx, "[redacted]" if (idx <= header_end and line.strip() != "---")
          or model_context_privacy(line) == "local_only" else line)

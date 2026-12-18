@@ -173,6 +173,72 @@ class GroundedQATests(unittest.TestCase):
             self.assertFalse(c2["verified"])
             self.assertIsNone(c2["line_start"])
 
+    def test_grounded_qa_citation_uses_physical_lines_in_evidence_readers(self) -> None:
+        from contextlib import redirect_stdout
+        from io import StringIO
+
+        from knowledge_wiki.cli import main
+        from knowledge_wiki.mcp_server import KnowledgeWikiMcpServer
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            init_vault(root)
+            vault = load_vault(root)
+            doc = root / "calibration.md"
+            quote = "The calibration measurement remained stable for nine cycles."
+            lines = ["---", "operator: synthetic\u2028metadata", "---", quote, "Two\u2028annotations.", ""]
+            doc.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            source = import_local_file(vault, doc, kind="article", title="Calibration", public_safe=True)
+            sid, version = source["source_id"], source["version"]
+            client = _StubModelClient([{
+                "answer_markdown": "The calibration was stable [S1].",
+                "citations": [{"id": "S1", "source_id": sid, "version": version, "quote": quote}],
+            }])
+            result = run_grounded_qa(vault, "calibration", include_sources=True, client=client)
+            citation = result["citations"][0]
+            self.assertTrue(citation["verified"])
+            self.assertEqual(citation["version"], version)
+            anchor = citation["line_start"]
+            self.assertEqual((anchor, citation["line_end"]), (4, 4))
+
+            doc.write_text("An updated calibration observation.\n", encoding="utf-8")
+            current = import_local_file(vault, doc, kind="article", source_id=sid,
+                                        title="Calibration", public_safe=True)
+            self.assertNotEqual(current["version"], version)
+
+            with redirect_stdout(StringIO()) as output:
+                status = main(["--vault", str(root), "evidence", sid, "--version", version,
+                               "--start-line", str(anchor), "--max-lines", "1"])
+            self.assertEqual(status, 0, output.getvalue())
+            cli = json.loads(output.getvalue())["data"]
+            self.assertEqual((cli["version"], cli["content"], cli["numbered_content"]),
+                             (version, quote, f"{anchor}: {quote}"))
+            self.assertTrue(cli["has_more"])
+            self.assertEqual(cli["next_start_line"], anchor + 1)
+
+            with TransFolioWebServer(("127.0.0.1", 0), vault) as server:
+                server.timeout = 3
+                thread = threading.Thread(target=server.handle_request, daemon=True)
+                thread.start()
+                connection = http.client.HTTPConnection("127.0.0.1", server.server_address[1], timeout=3)
+                try:
+                    connection.request("GET", f"/api/sources/{sid}/evidence?version={version}&around_line={anchor}")
+                    response = connection.getresponse()
+                    self.assertEqual(response.status, 200)
+                    web = json.loads(response.read())["data"]
+                finally:
+                    connection.close()
+                    thread.join(timeout=3)
+            self.assertEqual((web["version"], web["start_line"], web["end_line"], web["total_lines"]),
+                             (version, 1, len(lines), len(lines)))
+            self.assertEqual(web["content"].split("\n"), lines)
+            self.assertEqual(web["content"].split("\n")[anchor - web["start_line"]], quote)
+
+            mcp = KnowledgeWikiMcpServer(default_vault=root, profile="reader")
+            response = mcp.call_tool("wiki_read_evidence", {"source_id": sid, "version": version})
+            public = json.loads(response["content"][0]["text"])["data"]
+            self.assertEqual(public["content"].split("\n"), [lines[0], "[redacted]", *lines[2:]])
+
     def test_grounded_qa_enforces_local_only_privacy(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

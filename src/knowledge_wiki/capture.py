@@ -894,7 +894,8 @@ def read_source_evidence(
             repair_hints={"expected_path": f"sources/{source_id}/{resolved_version}/evidence.md"},
         )
 
-    all_lines = evidence_path.read_text(encoding="utf-8").splitlines()
+    text = evidence_path.read_text(encoding="utf-8")
+    all_lines = text.removesuffix("\n").split("\n") if text else []
     total_lines = len(all_lines)
     capped_limit = min(max_lines, 2000)
     slice_start = start_line - 1
