@@ -1315,6 +1315,30 @@ button:disabled {
   background: var(--bg-rail);
 }
 
+#file-import-options {
+  max-width: calc(100vw - 24px);
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: inherit;
+}
+
+#file-import-options::backdrop {
+  background: var(--backdrop);
+}
+
+#file-import-options .modal-dialog {
+  width: min(30rem, 100%);
+}
+
+#file-import-options .modal-foot {
+  flex-wrap: wrap;
+}
+
+#external-file-input {
+  max-width: 100%;
+}
+
 /* Forms inside Settings & Ask */
 .form-grid {
   display: grid;
@@ -1610,5 +1634,24 @@ button:disabled {
   }
   .workspace {
     padding: 18px 16px 48px;
+  }
+}
+
+@media (max-width: 640px) {
+  .topbar {
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 8px 12px;
+  }
+  .capture-form {
+    flex-basis: 100%;
+    min-width: 0;
+    flex-wrap: wrap;
+  }
+  .capture-input {
+    flex-basis: 85%;
+  }
+  .topbar-controls {
+    margin-left: auto;
   }
 }

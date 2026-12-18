@@ -7,10 +7,12 @@ import math
 import re
 import shutil
 import subprocess
+from collections.abc import Iterable, Iterator
 from contextlib import ExitStack
 from http.client import HTTPException
 from pathlib import Path
 from typing import Any, Callable
+from unicodedata import normalize
 from urllib.parse import urlsplit
 
 from . import CONTRACT_VERSION
@@ -49,9 +51,11 @@ from .feeds import (
     is_short_clip_duration,
 )
 from .privacy import (
+    PRIVACY_SCOPES,
     effective_source_privacy,
     effective_source_privacy_by_id,
     infer_source_privacy_scope,
+    read_privacy_config,
 )
 from .vault import (
     Vault,
@@ -263,7 +267,98 @@ def record_alternate_url(vault: Vault, source_id: str, alternate_id: str, url: o
         return True
 
 
-def _persist_capture_payload(vault: Vault, payload: CapturePayload, *, language: str, local_only: bool = False) -> dict[str, Any]:
+def _import_history_metadata(
+    vault: Vault, source_id: str, registry: dict[str, Any],
+) -> Iterator[dict[str, Any] | None]:
+    rows = registry.get("versions", [])
+    if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+        raise WikiError(ErrorCode.INVALID_INPUT, "Cannot verify the registered import history.")
+    versions = [row.get("version") for row in rows]
+    if "current_version" in registry:
+        versions.insert(0, registry["current_version"])
+    if ((registry.get("status") == "ready" or "current_version" in registry) and not rows) or any(
+        not isinstance(version, str) for version in versions
+    ):
+        yield None
+        return
+    for version in dict.fromkeys(versions):
+        try:
+            evidence = source_evidence_path(vault, source_id, version)
+            path = vault.checked_path(evidence.with_name("metadata.json"))
+            metadata = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError, WikiError):
+            yield None
+            return
+        if not isinstance(metadata, dict):
+            yield None
+            return
+        yield metadata
+
+
+def _has_local_only_import_history(
+    vault: Vault, registry: dict[str, Any], history: Iterable[dict[str, Any] | None],
+) -> bool:
+    config = read_privacy_config(vault)
+    if effective_source_privacy(vault, registry, config) == "local_only":
+        return True
+    for metadata in history:
+        if (
+            metadata is None
+            or not isinstance(metadata.get("public_safe", False), bool)
+            or ("privacy_scope" in metadata and metadata["privacy_scope"] not in PRIVACY_SCOPES)
+            or effective_source_privacy(vault, {"public_safe": False, **metadata}, config) == "local_only"
+        ):
+            return True
+    return False
+
+
+def _historical_import_stem(metadata: dict[str, Any] | None) -> str | None:
+    details = metadata.get("details") if metadata is not None else None
+    filename = details.get("imported_filename") if isinstance(details, dict) else None
+    if not isinstance(filename, str) or filename in ("", ".", "..") or any(
+        ord(char) < 32 or char in "/\\" for char in filename
+    ):
+        return None
+    return normalize("NFC", Path(filename).stem).lower()
+
+
+def _local_import_source_id(vault: Vault, stem: str) -> str:
+    legacy_id = f"import-{_slugify(stem)}"
+    if stem.isascii():
+        return legacy_id
+    normalized = normalize("NFC", stem).lower()
+    normalized_id = f"import-{_slugify(normalized)}"
+    digest = sha256_bytes(normalized.encode("utf-8"))[:12]
+    source_id = f"{normalized_id}-{digest}"
+    if _registry_path(vault, source_id).is_file():
+        return source_id
+    decomposed_id = f"import-{_slugify(normalize('NFD', normalized))}"
+    matching_legacy = []
+    for candidate in dict.fromkeys((normalized_id, decomposed_id, legacy_id)):
+        if not _registry_path(vault, candidate).is_file():
+            continue
+        registry = _load_registry(vault, candidate)
+        history = list(_import_history_metadata(vault, candidate, registry))
+        historical_stems = {_historical_import_stem(metadata) for metadata in history}
+        if historical_stems and None not in historical_stems and normalized not in historical_stems:
+            continue
+        matching_legacy.append((candidate, registry, history))
+    # Prefer the stricter history when legacy Unicode forms produced different IDs.
+    if len(matching_legacy) > 1:
+        for candidate, registry, history in matching_legacy:
+            if _has_local_only_import_history(vault, registry, history):
+                return candidate
+    return matching_legacy[0][0] if matching_legacy else source_id
+
+
+def _persist_capture_payload(
+    vault: Vault,
+    payload: CapturePayload,
+    *,
+    language: str,
+    local_only: bool = False,
+    preserve_import_privacy: bool = False,
+) -> dict[str, Any]:
     """Persist CapturePayload into sources/<source-id>/<version>/ and update registry."""
     evidence_norm = _normalize_text(payload.evidence_md)
     evidence_bytes = evidence_norm.encode("utf-8")
@@ -285,10 +380,23 @@ def _persist_capture_payload(vault: Vault, payload: CapturePayload, *, language:
         existing_meta_scope = None
         if metadata_path.is_file():
             try:
-                existing_meta_scope = json.loads(metadata_path.read_text(encoding="utf-8")).get("privacy_scope")
-            except (OSError, ValueError):
-                pass
+                existing_meta = json.loads(metadata_path.read_text(encoding="utf-8"))
+                if preserve_import_privacy and not isinstance(existing_meta, dict):
+                    raise ValueError("Metadata must be an object.")
+                existing_meta_scope = existing_meta.get("privacy_scope")
+            except (OSError, ValueError) as exc:
+                if preserve_import_privacy:
+                    raise WikiError(ErrorCode.INVALID_INPUT, "Cannot verify metadata for the existing import version.") from exc
         privacy_scope = "local_only" if local_only or prior_reg.get("privacy_scope") == "local_only" or existing_meta_scope == "local_only" else inferred_privacy_scope
+        if (
+            preserve_import_privacy and privacy_scope == "public"
+            and _has_local_only_import_history(
+                vault, prior_reg, _import_history_metadata(vault, payload.source_id, prior_reg),
+            )
+        ):
+            privacy_scope = "local_only"
+        import_is_private = preserve_import_privacy and privacy_scope == "local_only"
+        public_safe = False if import_is_private else payload.public_safe
         context = _capture_context(vault, payload, language)
         if evidence_path.is_file() and sha256_bytes(evidence_path.read_bytes()) == digest:
             reused = True
@@ -309,7 +417,7 @@ def _persist_capture_payload(vault: Vault, payload: CapturePayload, *, language:
                 "retrieved_at": retrieved_at,
                 "evidence_path": vault.relpath(evidence_path),
                 "sha256": digest,
-                "public_safe": payload.public_safe,
+                "public_safe": public_safe,
                 "privacy_scope": privacy_scope,
                 "source_revision": payload.source_revision,
                 "attachments": payload.attachments,
@@ -340,6 +448,8 @@ def _persist_capture_payload(vault: Vault, payload: CapturePayload, *, language:
                     audio_attachments.pop(item.get("relative_path"), item) for item in meta_doc.get("attachments", [])
                 ] + list(audio_attachments.values())
             refreshed["privacy_scope"] = privacy_scope
+            if import_is_private:
+                refreshed["public_safe"] = False
             if refreshed != meta_doc:
                 atomic_write_json(metadata_path, refreshed)
 
@@ -349,7 +459,7 @@ def _persist_capture_payload(vault: Vault, payload: CapturePayload, *, language:
         reg["title"] = payload.title
         reg["original_url"] = payload.original_url
         reg["canonical_url"] = payload.canonical_url
-        reg["public_safe"] = payload.public_safe
+        reg["public_safe"] = public_safe
         reg["privacy_scope"] = privacy_scope
         reg["current_version"] = version
         reg["current_sha256"] = digest
@@ -381,7 +491,7 @@ def _persist_capture_payload(vault: Vault, payload: CapturePayload, *, language:
         "version": version,
         "sha256": digest,
         "reused": reused,
-        "public_safe": payload.public_safe,
+        "public_safe": public_safe,
         "privacy_scope": reg["privacy_scope"],
         "evidence_path": vault.relpath(evidence_path),
         "metadata_path": vault.relpath(metadata_path),
@@ -626,7 +736,7 @@ def import_local_file(
         )
 
     suffix = src_path.suffix.lower()
-    resolved_source_id = source_id or f"import-{_slugify(src_path.stem)}"
+    resolved_source_id = source_id or _local_import_source_id(vault, src_path.stem)
     _registry_path(vault, resolved_source_id)
     previous = _load_registry(vault, resolved_source_id)
     resuming = str(previous.get("status", "")).startswith("partial_")
@@ -675,7 +785,7 @@ def import_local_file(
         if pdf_info["extractor"] == "stdlib":
             warnings.append(STDLIB_PDF_WARNING)
     else:
-        raw_text = _snapshot.decode("utf-8-sig") if _snapshot is not None else src_path.read_text(encoding="utf-8")
+        raw_text = _snapshot.decode("utf-8-sig") if _snapshot is not None else src_path.read_text(encoding="utf-8-sig")
         resolved_title = title or src_path.stem.replace("-", " ").replace("_", " ").strip()
 
         if suffix in (".vtt", ".srt"):
@@ -734,7 +844,9 @@ def import_local_file(
         metadata=extra_metadata,
         warnings=warnings,
     )
-    result = _persist_capture_payload(vault, payload, language=language, local_only=local_only)
+    result = _persist_capture_payload(
+        vault, payload, language=language, local_only=local_only, preserve_import_privacy=True,
+    )
     result["adapter"] = "manual-import"
     return result
 
