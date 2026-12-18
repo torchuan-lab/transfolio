@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **Dreaming previews** — Default CLI and feed previews to rules with no model calls or Vault writes. Use `--ai-router` for a Dreaming semantic preview or `folio feed sync --dream --dream-ai-router` to opt in during sync.
+
+### Fixed
+- **External deep-digest privacy** — Keep the Vault glossary, local file URLs, and unrelated metadata out of external prompts and temporary workspaces. Apply the same input limits to validation retries.
+- **Web upload privacy** — Mark file uploads local-only by default. Require permission for each upload sent for external model processing and preserve existing local-only restrictions on reimport. Older flags stay in place, with read-only review steps in the README.
+- **Local reading privacy** — Route automatic deep reading of local-only sources to a loopback model. Private reading and explicit local processing block external runners and endpoints, with no cloud fallback.
+- **Dreaming execution budgets** — Check the enabled setting, topic budgets, cooldowns, and concurrency before ordinary runs can call a model or write. Web single-topic runs use the same checks.
+- **Grounded Q&A** — Skip inference when there is no relevant evidence. Verify quotes only against the exact source-version excerpts sent to the model, with no Vault or Git changes.
+
 ## [0.1.4] - 2026-12-17
 
 Includes all features and fixes prepared in `0.1.3` (whose tag was halted before PyPI publication by the Linux runner `XDG_CONFIG_HOME` test-isolation gate).

@@ -102,10 +102,11 @@ git clone https://github.com/torchuan-lab/transfolio.git && cd transfolio
 ./install.sh          # creates isolated .venv + runs folio setup
 ```
 
-Useful maintenance commands:
+The Web UI and `folio ask` listed below are available in the unreleased source checkout.
+
 - `folio ui` — launch the zero-terminal local Companion Web UI (`http://127.0.0.1:7842`) with Morning Paper / Midnight Study themes, clickable `[S1]` verbatim evidence drawer, drag-and-drop capture, autonomous Dreaming, and grounded Q&A.
-- `folio ask "<question>" --mode qa|x_thread|wechat|xiaohongshu|memo --human` — strictly read-only grounded Q&A & Unslop creator drafting with verified quote line anchors.
-- `folio dream scan --human` / `folio dream run --build-briefing --human` — run TransFolio's two-stage rule + AI semantic router Dreaming engine autonomously.
+- `folio ask "<question>" --mode qa|x_thread|wechat|xiaohongshu|memo --human` — read-only Q&A and drafting, with no model request when relevant evidence is unavailable and quotes verified against the exact source-version excerpts sent to the model.
+- `folio dream scan --human` / `folio dream run --build-briefing --human` — preview candidates or execute Dreaming and update the briefing.
 - `folio --version` (or `folio -V`) — print installed TransFolio version.
 - `folio doctor --human` — offline, read-only health check (Python, Obsidian, active Vault ASR config, Skills, MCP clients).
 - `folio update --human` (or `folio update --check --human`) — check for or apply updates to a PyPI (`uv tool` / `pipx`) install or Git checkout while preserving Vaults and `.venv-asr`.
@@ -176,6 +177,96 @@ Talk naturally to **Claude Code, Codex, OpenCode, or Pi** (or launch directly vi
 - **Company earnings & investor relations (IR)** — [follow public RSS/Atom feeds](#follow-company-investor-relations-feeds) and capture earnings calls, releases, and filings from supported video, audio, web, or PDF sources.
 - **Web articles, local PDFs & restricted-platform fallback** — clean Markdown extraction for web pages (following safe `<meta http-equiv="refresh">` redirects automatically), page-anchored (`## Page N`) PDF extraction, and platform-specific `folio import` fallback guidance for paywalled pages, WeChat, X, or scanned PDFs (never storing plaintext credentials).
 - Use `folio capture <url> --local-only` or `folio import <file> --kind <kind> --local-only` to mark sensitive material local-only. Adding it to a published public topic requires `folio prepare <topic> --source <id> --promote-topic-local-only`; MCP redacts local-only items by default (`privacy.mcp_expose_local_only = false`).
+
+**Local file uploads (unreleased source checkout).** Web uploads default to `local_only`. To let configured external models process a specific file later, choose **Options (选项)** next to **Import file (导入文件)** and confirm permission for that upload, or send the JSON boolean `public_safe: true`. A legacy request with `local_only: false` keeps the local-only default unless it also grants explicit permission. Reimporting preserves any existing local-only restriction on the source or version. Link capture uses its own privacy settings.
+
+New imports with non-ASCII filenames receive distinct automatic IDs. Reimports can reuse their existing IDs. Upgrading preserves existing IDs, source groupings, and privacy flags.
+
+#### Check older Web uploads
+
+Earlier Web previews could mark uploads `public` by default. Upgrading leaves existing flags in place. Before reviewing a Vault with older uploads, pause tasks that can send Vault data to external models.
+
+<details>
+<summary>Run the local upload audit</summary>
+
+Replace `/path/to/vault` with the Vault folder and run this in a local terminal with Python 3.11 or newer.
+
+```bash
+python3 - "/path/to/vault" <<'PYTHON'
+import json
+import sys
+from pathlib import Path, PurePosixPath
+from urllib.parse import unquote, urlsplit
+
+vault = Path(sys.argv[1]).expanduser().resolve()
+registry = vault / ".knowledge-wiki" / "sources"
+web_uploads, other_imports = [], []
+incomplete = False
+read_errors = (OSError, ValueError, KeyError, TypeError, AttributeError, RuntimeError)
+
+def read_record(path):
+    if path.resolve() != path:
+        raise ValueError
+    record = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(record, dict):
+        raise ValueError
+    return record
+
+try:
+    if registry.resolve() != registry:
+        raise ValueError
+    source_files = sorted(path for path in registry.iterdir() if path.suffix == ".json")
+except read_errors:
+    sys.exit("Audit incomplete. Check that the Vault registry is readable locally.")
+
+for source_file in source_files:
+    try:
+        source = read_record(source_file)
+        if source.get("privacy_scope") == "local_only":
+            continue
+        versions = source["versions"]
+        if not isinstance(versions, list):
+            raise ValueError
+    except read_errors:
+        incomplete = True
+        continue
+    for version in versions:
+        try:
+            path = vault / version["metadata_path"]
+            if (path.parent.parent != vault / "sources" / source_file.stem
+                    or path.parent.name != version["version"] or path.name != "metadata.json"):
+                raise ValueError
+            meta = read_record(path)
+            scope = meta.get("privacy_scope")
+            if scope == "local_only":
+                continue
+            if scope != "public":
+                incomplete = True
+                if source.get("privacy_scope") != "public" and meta.get("public_safe") is not True:
+                    continue
+            urls = [urlsplit(meta.get(key) or "") for key in ("original_url", "canonical_url")]
+            file_urls = [url for url in urls if url.scheme == "file"]
+            candidate = {"source_id": source_file.stem, "version": path.parent.name}
+            if any(PurePosixPath(unquote(url.path)).parent.name.startswith("transfolio-upload-")
+                   for url in file_urls):
+                web_uploads.append(candidate)
+            elif file_urls or meta.get("details", {}).get("imported_filename"):
+                other_imports.append(candidate)
+        except read_errors:
+            incomplete = True
+
+for candidate in web_uploads + other_imports:
+    print(json.dumps(candidate))
+if incomplete:
+    sys.exit("Audit incomplete. Some records could not be checked. Review them locally.")
+PYTHON
+```
+
+The read-only scan prints candidate source IDs and versions, with the old Web upload path pattern listed first even after temporary files have been removed. It also lists other public imports and skips sources already marked local-only. If the scan reports incomplete results, review the remaining records locally. Check each candidate's origin and permission locally, and verify any publication or transfer separately.
+
+Keep the list and its source material out of cloud chats and external agents, including via MCP. Until you finish reviewing, read the material locally or use a verified on-device model. After backing up the Vault, mark each confirmed private source as local-only by reimporting the original under the same source ID. For example, run `folio --vault "/path/to/vault" import "<file>" --kind article --source-id "<source-id>" --local-only` and select the kind that matches the file (`article`, `paper`, or `transcript`). Confirm `privacy_scope: local_only` in the result. This preserves prior versions and can add a new one. If the original is unavailable, keep the source out of external processing.
+
+</details>
 
 ---
 
@@ -340,6 +431,8 @@ folio review "$PROPOSAL_ID" --human
 folio amend "$PROPOSAL_ID" --revision 1 library/revised.md --summary library/changes.md
 folio publish "$PROPOSAL_ID" --revision 2 --seal "$REVISION_2_SEAL"
 folio prepare local-inference --dream --source "$CHALLENGE_ID"
+folio dream scan --human
+folio dream run --dry-run --human
 
 # Read-only queries, lint & recovery
 folio status --human
@@ -358,6 +451,18 @@ folio recover
 For a complete translation of pinned evidence, draft `translation.md` next to the digest. Use `translation_mode: full` for target-language prose or `translation_mode: bilingual` for paired originals and translations. `folio validate-translation` reads the mode from frontmatter, with optional `--mode full` or `--mode bilingual`. The full MCP profile offers `wiki_validate_translation`, and `bridge` and `reader` can use the CLI fallback. The validator writes `translation_validation.json` alongside the translation. See the [digest skill](skills/digest/SKILL.md#write-and-validate-a-standalone-translation) for formatting and repair guidance.
 
 Digests use standard relative Markdown links by default. To prefer Obsidian links, set `"link_style": "obsidian_wikilink"` in the Vault's `.knowledge-wiki/config.json`. Validation accepts both formats. An optional `.knowledge-wiki/glossary.json` can supply spelling corrections and terms to preserve during translation, for example `{"terms": {"Black well": "Blackwell"}, "whitelist": ["Blackwell"]}`.
+
+In the unreleased source checkout, automated deep digests sent to external runners leave the Vault glossary on your machine. Each attempt runs in its own temporary workspace. Validation retries use the same restricted inputs for the selected source version. On 0.1.4, keep deep reading local when the glossary contains private terms.
+
+In the unreleased source checkout, `folio digest <source-id> --backend auto` uses a local model for `local_only` sources. Skim, translation, and deep reading of private sources require a loopback endpoint, as does explicit `--local` or `--backend local` processing. If the local model is unavailable, use `folio evidence <source-id>` to read the original or `folio model detect --apply` to configure a local model. These operations have no cloud fallback.
+
+#### Preview and Run Dreaming (Unreleased Source Checkout)
+
+`folio dream scan` and `folio dream run --dry-run` preview rule candidates without model calls or Vault writes. Add `--ai-router` for a read-only semantic preview. The router compares metadata for up to 40 published topics and 30 recent sources, including titles, tags, summaries, and source bindings. Set `--backend` to `auto`, `pi`, `api`, or `local`. External inference may incur charges.
+
+A live `folio dream run` follows the saved semantic routing setting, enabled by default. Set it with `folio dream config --ai-router` or `folio dream config --no-ai-router`, or override it for one run. With `--no-ai-router`, Dreaming uses rule candidates and may still call a model to synthesize them. A live run can publish changes. Add `--no-publish` to leave proposals pending.
+
+`folio dream run --force` skips the daily topic cap and topic cooldowns. It still respects the per-run cap, the enabled setting, privacy rules, and Vault write and concurrency checks. In the Web UI, both the ordinary run and a single-topic run respect the configured budgets and cooldowns.
 
 #### Follow Company Investor Relations Feeds
 
@@ -395,6 +500,8 @@ In `skim` and `digest` modes, research topics screen complete arXiv Atom abstrac
 Save Markdown or HTML exports in `notes/clippings/`. An unscoped `folio feed sync` also imports new clippings as local-only evidence. `folio feed sync --clippings-only` imports them offline and leaves the original files in place. Identical bytes are imported once, including across renames. Add `--dry-run` to preview the import without writing to the Vault.
 
 `notify` records discoveries, `capture` saves evidence, and `skim` adds loopback-only triage and validated skims. `digest` adds deep reading for `recommend_deep` sources when the global switch is enabled, the subscription is in `digest` mode, and the run includes `--with-digest`. Local-only evidence stays on loopback. Formal `wiki/` publication requires review.
+
+In the unreleased source checkout, `folio feed sync --dream --dry-run` can check subscriptions over the network. It previews Dreaming with rules and makes no model calls or Vault writes. A live sync with `--dream` can send topic content and evidence to a model to synthesize rule candidates. The `--dream-ai-router` option requires `--dream` on a subscription sync and also sends topic and source metadata to the backend selected by `--dream-backend`. This extra inference can incur charges even on a dry run.
 
 CLI sync collects direct evidence before batching ASR, then batches triage and skim. Pending work survives feed rotation and local model downtime. Runs respect the 15 GB disk guard, ASR minutes, and the local task limit in `runtime.max_local_llm_tasks_per_run` (default 30). The CLI keeps 14 days of run history in `sync-state.json`. `folio doctor` reports repeated failures and stale subscriptions.
 
@@ -438,13 +545,13 @@ Existing Vaults without a saved preference use the system language. Run `folio -
 | `episodes` | `<url> [--limit <n>] [--include-shorts]` — list recent channel, playlist, podcast, or company IR feed items (YouTube Shorts & `<= 3 min` clips filtered out by default) with capture status and earnings context |
 | `triage` | `<source-id>... [--record <json\|->] [--model-id <id>] [--version <ver>] [--force] [--human]` — persist Host-Agent triage scores (no local LLM) or run local-model scoring |
 | `briefing` | `[show\|build] [--period daily\|weekly] [--date YYYY-MM-DD] [--week YYYY-Www] [--auto-build] [--show-skipped] [--include-captured] [--force\|--rerender-only] [--human]` |
-| `feed` | `add` / `policy` / `sync [--dream] [--build-briefing]` / `digest-config` / `schedule {install,status,uninstall,print-config <systemd\|cron>}` / `list` / `check` / `remove` |
+| `feed` | `add` / `policy` / `sync [--dry-run] [--dream [--dream-ai-router] [--dream-backend <backend>]] [--with-digest] [--build-briefing]` / `digest-config` / `schedule {install,status,uninstall,print-config <systemd\|cron>}` / `list` / `check` / `remove` |
 | `asr` | `setup` / `configure` / `start` / `restart` / `status` / `watch` / `logs` / `stop` / `disable` |
 | `validate-digest` | `<source-id> <digest.md> [--version <version>] [--depth skim\|deep]` |
 | `validate-translation` | `<source-id> <translation.md> [--version <version>] [--mode full\|bilingual]` |
-| `skim` / `translate` / `digest` / `polish` | Optional local-first processing operators (`--mode`, `--depth`, `--force`, `--human`) |
+| `skim` / `translate` / `digest` / `polish` | Optional local-first processing operators (`--mode`, `--depth`, `--force`, `--human`, and `--local` for skim, translation, and digest) |
 | `model` | `detect` / `setup` / `configure [--provider openai_compatible\|anthropic\|gemini]` / `status` — local oMLX/Ollama + cloud LLM slot configuration |
-| `dream` | `scan` / `run` / `config` — two-stage automatic Dreaming (0-token rules + optional AI semantic router) powered by TransFolio's Cognitive Runtime (`pi`, cloud APIs, or local oMLX) |
+| `dream` | `scan [--ai-router]` / `run [--dry-run] [--ai-router\|--no-ai-router]` / `config` — rules preview and budgeted execution with optional semantic routing |
 | `synthesize` | `<topic> --source <id>... --title <title> [--backend auto\|pi\|api\|local]` — compile, verify, and publish a topic page directly via TransFolio's internal Runtime |
 | `prepare` | `<topic> [--title <title>] [--source <id>]... [--dream [--remove-source <id>]...]` |
 | `seal` / `amend` | Seal a candidate (`<run-id> <candidate.md> --summary <summary.md> [--publish]`) or revise a pending proposal; `--publish` auto-publishes after deterministic quote verification in `autonomous` mode |
