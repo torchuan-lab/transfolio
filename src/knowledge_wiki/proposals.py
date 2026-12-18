@@ -353,6 +353,7 @@ def _review_markdown(vault: Vault, proposal: dict[str, Any], candidate: str, sum
         sections.extend(_dream_review(proposal))
     elif proposal.get("operation") == "revert":
         sections.extend(["", "## Revert details", "", f"- Reverted commit: `{proposal['reverted_commit']}`",
+                         f"- Restore from commit: `{proposal['parent_commit']}`",
                          f"- Action: `{proposal['revert_action']}`"])
         if proposal["subsequent_commits"]:
             sections.extend(["", "Warning: Later commits modified this topic. Review the diff against the current page.",
@@ -496,15 +497,10 @@ def _store_revision(
         atomic_write_text(staged / "summary.md", summary)
         atomic_write_json(staged / "proposal.json", proposal)
         atomic_write_text(staged / "review.md", review)
-        if previous:
-            path, old = previous
-            atomic_write_json(path, {**old, "status": "superseded"})
-        try:
-            staged.rename(directory)
-        except OSError:
-            if previous:
-                atomic_write_json(path, old)
-            raise
+        staged.rename(directory)
+    if previous:
+        path, old = previous
+        atomic_write_json(path, {**old, "status": "superseded"})
     review_rel = vault.relpath(directory / "review.md")
     card = build_review_card(
         vault,
@@ -580,6 +576,9 @@ def load_proposal(vault: Vault, proposal_id: str, revision: int) -> tuple[dict[s
     proposal = _read_json(path)
     if proposal.get("proposal_id") != proposal_id or proposal.get("revision") != revision:
         raise WikiError(ErrorCode.SEAL_MISMATCH, "Proposal identity differs from its revision path.")
+    # The new revision may be active even if updating the previous status was interrupted.
+    if proposal.get("status") == "pending" and any(newer > revision for newer in _revisions(vault, directory)):
+        proposal["status"] = "superseded"
     return proposal, path
 
 

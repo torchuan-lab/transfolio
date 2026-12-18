@@ -1,6 +1,6 @@
 ---
 name: knowledge-wiki-briefing
-description: Read or automatically build TransFolio daily and weekly briefings, including AI auto-published wiki update summaries.
+description: Read TransFolio daily and weekly briefings, build issues on request, and summarize AI auto-published wiki updates.
 ---
 
 # TransFolio Briefing
@@ -9,18 +9,14 @@ Use `folio` with the user's Vault. Read the JSON response and give the user a sh
 
 For a remote agent session, only open briefings whose contents are known to be public. Give the user the corresponding `--human` command to run locally when the privacy scope is uncertain or any source is `local_only`. Keep private source titles, notes, and evidence in the local session, including on handoffs.
 
-## Read (and auto-build when missing)
+## Read an issue
 
 ```bash
-# Autonomous default: return today's issue, or build deterministically if missing
-folio --vault "<vault>" briefing --auto-build --include-captured
-folio --vault "<vault>" briefing show --period weekly --auto-build --include-captured
-
-# Strict read-only check (never writes if missing)
 folio --vault "<vault>" briefing
+folio --vault "<vault>" briefing show --period weekly
 ```
 
-In `autonomous` mode (default), when the user asks for today's daily briefing, this week's briefing, or "what's new", pass `--auto-build --include-captured` so a missing issue is rendered deterministically on the spot instead of stopping with a build hint. Use `--date YYYY-MM-DD` or `--week YYYY-Www` for a specific issue. Only return a read-only missing-issue hint without building if the user explicitly asks for read-only inspection or the Vault is in `supervised` mode.
+Use `--date YYYY-MM-DD` or `--week YYYY-Www` for a specific issue. Viewing, switching issues, and refreshing are read-only in every Vault mode. If `data.exists` is false, report the missing issue and show `data.command_hint`. Use the Companion's build button, `briefing build`, or `briefing show --auto-build` when the user requests a build. The `--auto-build` flag permits a deterministic build when the requested issue is missing.
 
 Number the recommendations in `data.featured_items`. Give each item a category, a concrete reason to read it, and a local link. Show the issue path from `data.index_path`. Surface `data.memory_health` concisely — especially any `auto_published_updates` (highlighting items marked `needs_review: true` so the user can do a 1-minute Editor-in-Chief sweep and optionally revert any page in one line), plus any stale topics or pending reviews.
 

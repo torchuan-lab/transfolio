@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import tempfile
 from contextlib import contextmanager
+from io import StringIO
 from pathlib import Path
 from typing import Any, Iterator, Protocol
 
@@ -19,7 +20,7 @@ from .evidence import _component, source_evidence_path
 from .privacy import (
     assert_cli_backend_allowed,
     effective_reading_privacy,
-    outbound_digest_text,
+    model_context_privacy,
     privacy_blocked_error,
     public_digest_url,
     read_reading_metadata,
@@ -513,28 +514,33 @@ def run_auto_digest(
     )
 
 
+def _external_text(value: Any) -> str | None:
+    return value if isinstance(value, str) and model_context_privacy(value) == "public" else None
+
+
 def _external_metadata(metadata: dict[str, Any], kind: str) -> dict[str, Any]:
     details = metadata.get("details")
     details = details if isinstance(details, dict) else {}
     auxiliary = {
         key: text for key in ("shownotes", "description", "abstract", "show_title", "episode_title", "channel", "published")
-        if (text := outbound_digest_text(details.get(key) or metadata.get(key)))
+        if (text := _external_text(details.get(key) or metadata.get(key)))
     }
     authors = details.get("authors") or metadata.get("authors")
     if isinstance(authors, list):
-        auxiliary["authors"] = [text for author in authors if (text := outbound_digest_text(author))]
+        auxiliary["authors"] = [text for author in authors if (text := _external_text(author))]
     chapters = details.get("chapters") or metadata.get("chapters")
     if isinstance(chapters, list):
         auxiliary["chapters"] = [
             {"title": title, **{key: chapter[key] for key in ("start_time", "end_time")
                                if type(chapter.get(key)) in (int, float)}}
             for chapter in chapters
-            if isinstance(chapter, dict) and (title := outbound_digest_text(chapter.get("title")))
+            if isinstance(chapter, dict) and (title := _external_text(chapter.get("title")))
         ]
-    canonical = public_digest_url(metadata.get("canonical_url")) or public_digest_url(metadata.get("original_url"))
-    language = outbound_digest_text(metadata.get("source_language"))
+    canonical = (public_digest_url(_external_text(metadata.get("canonical_url")))
+                 or public_digest_url(_external_text(metadata.get("original_url"))))
+    language = _external_text(metadata.get("source_language"))
     return {
-        "kind": kind, "title": outbound_digest_text(metadata.get("title")),
+        "kind": kind, "title": _external_text(metadata.get("title")),
         "canonical_url": canonical, "source_language": normalize_language_tag(language) if language else None,
         "details": auxiliary,
     }
@@ -549,7 +555,7 @@ def _external_evidence(evidence: bytes, metadata: dict[str, Any], source_id: str
         fields = {"source_id": source_id, "kind": metadata["kind"], "title": metadata["title"],
                   "canonical_url": metadata["canonical_url"], "original_url": metadata["canonical_url"],
                   "language": metadata["source_language"], "source_language": metadata["source_language"]}
-        original_header = frontmatter[1].splitlines(keepends=True)
+        original_header = StringIO(frontmatter[1], newline="\n").readlines()
         safe_header = []
         # Blank withheld headers in place so physical evidence anchors still match.
         for line in original_header:
@@ -572,7 +578,7 @@ def _external_evidence(evidence: bytes, metadata: dict[str, Any], source_id: str
                 lambda match: match[1] + "\n" * match[2].count("\n"), body, flags=re.DOTALL | re.MULTILINE,
             )
         text = text[:frontmatter.start(1)] + "".join(safe_header) + text[frontmatter.end(1):frontmatter.end()] + body
-    if outbound_digest_text(text) is None:
+    if model_context_privacy(text) == "local_only":
         raise privacy_blocked_error(
             reason="local_evidence_reference", target=source_id,
             message="Evidence contains a local file reference. Review the source or use a local digest backend.",
@@ -582,15 +588,15 @@ def _external_evidence(evidence: bytes, metadata: dict[str, Any], source_id: str
 
 
 def _external_transcript(transcript: dict[str, Any]) -> dict[str, Any]:
-    language = outbound_digest_text(transcript.get("language"))
+    language = _external_text(transcript.get("language"))
     return {
         "language": normalize_language_tag(language) if language else None,
         **({"duration_seconds": transcript["duration_seconds"]}
            if type(transcript.get("duration_seconds")) in (int, float) else {}),
         "segments": [
             {**{key: segment[key] for key in ("id", "start", "end") if type(segment.get(key)) in (int, float)},
-             "text": outbound_digest_text(segment.get("text")) or "",
-             **({"speaker": speaker} if (speaker := outbound_digest_text(segment.get("speaker"))) else {})}
+             "text": _external_text(segment.get("text")) or "",
+             **({"speaker": speaker} if (speaker := _external_text(segment.get("speaker"))) else {})}
             for segment in transcript.get("segments", []) if isinstance(segment, dict)
         ],
     }
@@ -602,6 +608,12 @@ def _run_in_digest_workspace(
     *, external_backend: str | None,
 ) -> dict[str, Any]:
     """Prepare a pinned source snapshot and its separate runner-facing inputs."""
+    if model_context_privacy(source_id, version) == "local_only":
+        raise privacy_blocked_error(
+            reason="local_evidence_reference", target="auto_digest",
+            message="A source identifier contains a local reference. Use a local digest backend.",
+            stage="auto_digest",
+        )
     source = (vault.root / evidence_rel).parent
     metadata_path = vault.checked_path(source / "metadata.json")
     transcript_path = vault.checked_path(source / "transcript.json")
@@ -682,7 +694,11 @@ def _repair_issues(errors: list[dict[str, Any]]) -> list[dict[str, Any]]:
             if key in detail:
                 hints[key] = [{field: value for field, value in block.items() if field != "label"}
                               for block in detail[key]]
-        issues.append({"error_code": error["error_code"], "repair_hints": hints})
+        issues.append({
+            "error_code": error["error_code"],
+            "repair_hints": {key: value for key, value in hints.items()
+                             if model_context_privacy(value) == "public"},
+        })
     return issues
 
 

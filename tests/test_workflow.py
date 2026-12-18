@@ -12,11 +12,13 @@ import tempfile
 import unittest
 import xml.etree.ElementTree as ET
 from pathlib import Path
+from unittest.mock import patch
 
 from knowledge_wiki.asr import TranscriptDocument, parse_vtt_or_srt
 from knowledge_wiki.capture import capture_url
 from knowledge_wiki.errors import WikiError
-from knowledge_wiki.vault import load_vault
+from knowledge_wiki.proposals import amend_proposal
+from knowledge_wiki.vault import atomic_write_json, load_vault
 
 PACKAGE = Path(__file__).resolve().parents[1]
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
@@ -317,6 +319,52 @@ class TestWorkflow(unittest.TestCase):
         self.publish(rejected, error="INVALID_INPUT")
         self.assertEqual((self.git("rev-parse", "HEAD"), self.formal()), before)
 
+    def test_amend_switches_revisions_at_atomic_rename(self) -> None:
+        sources = self.capture_sources()
+        first = self.seal(self.prepare(sources), self.draft(sources))
+        proposal_id = first["proposal_id"]
+        original_path = (self.root / first["review_md_path"]).with_name("proposal.json")
+        original_bytes = original_path.read_bytes()
+        candidate = self.root / self.write("library/amended.md", self.draft(sources, claim=BASE_CLAIM + "\n单请求结果待验证。"))
+        summary = self.root / "library/changes.md"
+        head_and_formal = self.git("rev-parse", "HEAD"), self.formal()
+
+        with patch.object(Path, "rename", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            amend_proposal(self.vault, proposal_id, 1, candidate, summary)
+        self.assertEqual(original_path.read_bytes(), original_bytes)
+        first_review = self.cli("review", proposal_id)
+        self.assertEqual(first_review["all_revisions"], [1])
+        self.assertEqual(first_review["status"], "pending")
+
+        def interrupt_previous_status_write(path, payload):
+            if path == original_path:
+                raise KeyboardInterrupt
+            atomic_write_json(path, payload)
+
+        with (
+            patch("knowledge_wiki.proposals.atomic_write_json", side_effect=interrupt_previous_status_write),
+            self.assertRaises(KeyboardInterrupt),
+        ):
+            amend_proposal(self.vault, proposal_id, 1, candidate, summary)
+
+        old = self.cli("review", proposal_id, "--revision", "1")
+        self.assertEqual(old["status"], "superseded")
+        self.assertEqual(old["review_card"]["actions"], [])
+        second = self.cli("review", proposal_id)
+        self.assertEqual(second["all_revisions"], [1, 2])
+        self.assertEqual((second["revision"], second["status"]), (2, "pending"))
+        self.assertEqual(self.prepare(sources)["existing_pending_proposals"], [
+            {key: second[key] for key in ("proposal_id", "revision", "seal_sha256", "review_md_path")},
+        ])
+        self.publish(first, error="INVALID_INPUT")
+        self.assertEqual(original_path.read_bytes(), original_bytes)
+        self.assertEqual((self.git("rev-parse", "HEAD"), self.formal()), head_and_formal)
+
+        published = self.publish(second)
+        self.assertEqual(self.publish(second)["published_commit"], published["published_commit"])
+        self.assertEqual(self.git("rev-parse", "HEAD"), published["published_commit"])
+        self.assertEqual(self.git("rev-parse", "HEAD^"), head_and_formal[0])
+
     def test_us06_fresh_readonly_queries_return_published_evidence(self) -> None:
         sources, published = self.publish_baseline()
         pending = self.seal(self.prepare(sources), self.draft(sources, claim=BASE_CLAIM + "\npending-only-phrase"))
@@ -440,11 +488,15 @@ class TestWorkflow(unittest.TestCase):
         self.assertEqual((reviewed["revert_action"], reviewed["reverted_commit"]), ("restore_page", dream_commit))
         self.assertFalse(reviewed["stale"])
         self.assertEqual(reviewed["seal_sha256"], proposal["seal_sha256"])
+        self.assertEqual(reviewed["parent_commit"], baseline["published_commit"])
+        self.assertIn(reviewed["parent_commit"], self.read(reviewed["review_md_path"]))
         self.assertEqual(self.git("rev-parse", "HEAD"), dream_commit)
         log_before_revert = (self.vault.wiki_dir / "_log.md").read_bytes()
         result = self.publish(reviewed)
         after = self.git("log", "--format=%H").splitlines()
         self.assertEqual(after, [result["published_commit"], *history])
+        self.assertEqual(self.publish(reviewed)["published_commit"], result["published_commit"])
+        self.assertEqual(self.git("log", "--format=%H").splitlines(), after)
         self.assertIn(baseline["published_commit"], after)
         self.assertIn(dream_commit, after)
         self.assertEqual(self.git("rev-parse", "HEAD^"), dream_commit)

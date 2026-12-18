@@ -13,14 +13,20 @@ from typing import Any, Callable
 
 from .briefing import build_briefing
 from .errors import ErrorCode, WikiError
-from .evidence import PAGE_TYPES, validate_topic_id
+from .evidence import PAGE_TYPES, parse_frontmatter, validate_topic_id
 from .lint import lint_vault
 from .model_client import ModelClient
-from .privacy import effective_topic_privacy
+from .privacy import (
+    current_model_scope,
+    effective_topic_privacy,
+    model_context_privacy,
+    topic_links_are_local_only,
+)
 from .proposals import _read_json
-from .query import _relation, list_topics
+from .query import _blob, _relation, list_topics
 from .runtime import (
     RUNTIME_BACKENDS,
+    chat_with_model_context,
     load_source_brief,
     resolve_runtime_client,
     run_dream_synthesis,
@@ -256,8 +262,13 @@ def _topic_bound_sources(vault: Vault, head: str, topic_id: str) -> tuple[set[st
         for rel in (published, working) for entry in rel.get("sources", [])
         if isinstance(entry, dict) and isinstance(entry.get("source_id"), str)
     }
-    local_only = not published or any(
-        effective_topic_privacy(vault, rel) == "local_only" for rel in (published, working)
+    page = _blob(vault, head, f"wiki/{topic_id}.md")
+    frontmatter = parse_frontmatter(page)[0] if page else {"privacy_scope": "local_only"}
+    local_only = (
+        not published
+        or effective_topic_privacy(vault, published, frontmatter=frontmatter) == "local_only"
+        or effective_topic_privacy(vault, working) == "local_only"
+        or topic_links_are_local_only(vault, topic_id, head, "", frontmatter=frontmatter)
     )
     return sids, "local_only" if local_only else "public"
 
@@ -269,7 +280,7 @@ def _recent_ready_sources(vault: Vault, *, lookback_days: int, now: datetime) ->
     results: list[dict[str, Any]] = []
     for reg_file in sorted(vault.source_registry_dir.glob("*.json")):
         sid = reg_file.stem
-        brief = load_source_brief(vault, sid)
+        brief = load_source_brief(vault, sid, public_model_context=True)
         if not brief:
             continue
         if cutoff is not None:
@@ -300,48 +311,50 @@ def _ai_route_candidates(
     pi_model: str | None = None,
     client: ModelClient | None = None,
     before_route: Callable[[], None] | None = None,
+    new_topics_enabled: bool = True,
+    head: str | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]]:
     if not sources:
         return [], [], {"status": "skipped", "reason": "no_recent_sources"}
 
-    has_local_only = any(s.get("privacy_scope") == "local_only" for s in sources) or any(
-        topic_meta[t["topic_id"]][1] == "local_only" for t in topics[:40]
-    )
-    privacy = "local_only" if has_local_only else "public"
-    try:
-        route, active_client = resolve_runtime_client(
-            vault,
-            "dream_route",
-            privacy_scope=privacy,
-            backend=backend,
-            pi_model=pi_model,
-            client_override=client,
-            timeout_seconds=60.0,
-        )
-    except WikiError as exc:
-        return [], [], {"status": "unavailable", "reason": exc.message, "error_code": exc.error_code}
+    sources = sources[:30]
+    all_bound_sources = {sid for bound, _ in topic_meta.values() for sid in bound}
+    unlinked_scopes = Counter(s["privacy_scope"] for s in sources if s["source_id"] not in all_bound_sources)
 
+    def can_match(topic: dict[str, Any], source: dict[str, Any]) -> bool:
+        bound, scope = topic_meta[topic["topic_id"]]
+        return source["source_id"] not in bound and (scope == "local_only" or source["privacy_scope"] == "public")
+
+    topics = [t for t in topics[:40] if any(can_match(t, s) for s in sources)]
+    sources = [
+        s for s in sources
+        if any(can_match(t, s) for t in topics)
+        or (new_topics_enabled and s["source_id"] not in all_bound_sources and unlinked_scopes[s["privacy_scope"]] >= 2)
+    ]
+    if not sources:
+        return [], [], {"status": "skipped", "reason": "no_eligible_inputs"}
+
+    source_ids = {s["source_id"] for s in sources}
     compact_topics = [
         {
             "topic_id": t["topic_id"],
             "title": t.get("title", ""),
             "summary": str(t.get("summary") or "")[:180],
             "tags": t.get("tags") or [],
-            "bound_sources": sorted(topic_meta.get(t["topic_id"], (set(), "public"))[0]),
-            "privacy_scope": topic_meta.get(t["topic_id"], (set(), "public"))[1],
+            "bound_sources": sorted(topic_meta[t["topic_id"]][0] & source_ids),
+            "privacy_scope": topic_meta[t["topic_id"]][1],
         }
-        for t in topics[:40]
+        for t in topics
     ]
     compact_sources = [
         {
             "source_id": s["source_id"],
             "title": s["title"][:120],
-            "kind": s["kind"],
             "tags": s["tags"][:8],
             "one_liner": s["one_liner"][:180],
             "privacy_scope": s["privacy_scope"],
         }
-        for s in sources[:30]
+        for s in sources
     ]
 
     messages = [
@@ -365,23 +378,51 @@ def _ai_route_candidates(
         },
     ]
 
+    has_local_only = any(item["privacy_scope"] == "local_only" for item in (*compact_topics, *compact_sources))
+    commit = head or vault.git_head()
+    has_local_only |= any(
+        topic_links_are_local_only(vault, item["topic_id"], commit, "", frontmatter=item) for item in compact_topics
+    )
+    privacy = "local_only" if has_local_only else model_context_privacy(messages, vault=vault, head=commit)
+    try:
+        route, active_client = resolve_runtime_client(
+            vault, "dream_route", privacy_scope=privacy, backend=backend, pi_model=pi_model,
+            client_override=client, timeout_seconds=60.0,
+        )
+    except WikiError as exc:
+        info = {"status": "unavailable", "reason": exc.error_code, "error_code": exc.error_code}
+        if actions := (exc.repair_hints or {}).get("suggested_actions"):
+            info["suggested_actions"] = actions
+        return [], [], info
+
     if before_route is not None:
         before_route()
     else:
         read_dream_config(vault)
         _read_state(vault)
     try:
-        parsed = active_client.chat(
-            messages,
+        parsed = chat_with_model_context(
+            active_client, messages,
             json_schema=_AI_ROUTER_SCHEMA,
             temperature=0.0,
             max_tokens=1200,
             stage="dream_route",
             privacy_scope=privacy,
+            current_scope=lambda: current_model_scope(
+                vault, ((s["source_id"], s.get("version")) for s in sources),
+                ((t["topic_id"], commit) for t in topics),
+            ),
+            vault=vault, head=commit,
+            execution_guard=before_route,
             max_repairs=1,
         )
     except WikiError as exc:
-        return [], [], {"status": "failed", "reason": exc.message, "error_code": exc.error_code}
+        if exc.stage == "dream_admission":
+            raise
+        info = {"status": "failed", "reason": exc.error_code, "error_code": exc.error_code}
+        if actions := (exc.repair_hints or {}).get("suggested_actions"):
+            info["suggested_actions"] = actions
+        return [], [], info
 
     valid_topic_ids = {t["topic_id"] for t in compact_topics}
     source_by_id = {s["source_id"]: s for s in compact_sources}
@@ -418,7 +459,7 @@ def _ai_route_candidates(
             validate_topic_id(raw_tid)
         except WikiError:
             continue
-        sids = {sid for sid in (row.get("source_ids") or []) if sid in source_by_id}
+        sids = {sid for sid in (row.get("source_ids") or []) if sid in source_by_id and sid not in all_bound_sources}
         if len(sids) < 2:
             continue
         if any(source_by_id[s]["privacy_scope"] == "local_only" for s in sids) and any(
@@ -622,6 +663,8 @@ def scan_dream_candidates(
             router_topics,
             recent_sources,
             topic_meta=topic_meta,
+            new_topics_enabled=new_topics_enabled,
+            head=head,
             backend=backend,
             pi_model=pi_model,
             client=client,
@@ -701,7 +744,7 @@ def run_auto_dream(
     pi_model: str | None = None,
     dry_run: bool = False,
     force: bool = False,
-    auto_publish: bool = True,
+    auto_publish: bool = False,
     build_briefing_after: bool = False,
     client: ModelClient | None = None,
     router_client: ModelClient | None = None,
@@ -837,7 +880,6 @@ def run_auto_dream(
         for attempted, item in enumerate(selected):
             tid = item["topic_id"]
             op = item["operation"]
-            reason_text = "; ".join(item["reasons"])
 
             guard = partial(check_execution, item, attempted)
             try:
@@ -849,7 +891,6 @@ def run_auto_dream(
                         item["add_source_ids"],
                         title=item["title"],
                         page_type=item.get("page_type", "synthesis"),
-                        focus=reason_text,
                         backend=backend,
                         pi_model=pi_model,
                         client=client,
@@ -862,7 +903,7 @@ def run_auto_dream(
                         vault,
                         tid,
                         add_source_ids=item["add_source_ids"],
-                        reason=reason_text,
+                        force_revision=True,
                         backend=backend,
                         pi_model=pi_model,
                         client=client,
@@ -878,6 +919,7 @@ def run_auto_dream(
                         "status": res.get("status"),
                         "auto_published": bool(res.get("auto_published")),
                         "published_commit": res.get("published_commit"),
+                        "needs_review": bool(res.get("needs_review")),
                         "revert_command": res.get("revert_command"),
                         "review_md_path": res.get("review_md_path"),
                         "has_conflict": bool((res.get("runtime") or {}).get("has_conflict")),

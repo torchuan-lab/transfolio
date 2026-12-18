@@ -172,7 +172,7 @@ def _render_status(data: dict[str, Any]) -> str:
     lines: list[str] = [
         _heading("TransFolio Vault Status"),
         f"  Vault:    {data.get('vault_path', '-')}",
-        f"  Git HEAD: {short_head} | Autonomy: {data.get('autonomy_mode', 'autonomous')}",
+        f"  Git HEAD: {short_head} | Autonomy: {data.get('autonomy_mode', 'supervised')}",
         (
             f"  Summary:  {data.get('sources_count', 0)} sources | "
             f"{data.get('topics_count', 0)} published topics | "
@@ -387,6 +387,11 @@ def _render_review(
         reasons = "; ".join(str(r) for r in (card.get("stale_reasons") or []))
         banner = f"STALE BASELINE: {reasons}" if reasons else "STALE BASELINE: Re-run `folio prepare` before publishing."
         lines.extend(["", _style(f"  ! {banner}", "1;31")])
+
+    if status == "pending" and not stale:
+        lines.append("  Pending approval for local publication.")
+    if operation == "revert" and data.get("parent_commit"):
+        lines.append(f"  Restore from Git commit {data['parent_commit']} ({data['revert_action']}).")
 
     warnings = card.get("warnings") or []
     if warnings:
@@ -991,10 +996,12 @@ def render_human_response(
         return _render_briefing(command, data)
     if command in {"dream-scan", "dream-run", "dream-config"}:
         return _render_dream(command, data)
-    if command == "synthesize":
-        return _render_synthesize(data)
+    if command == "synthesize" or (command in {"seal", "amend", "publish"} and data.get("auto_published")):
+        return _render_publication(command, data)
+    if command in {"seal", "amend", "revert"} and data.get("status") == "pending":
+        return _render_review(data, vault_path=vault_path)
     if command == "ask":
-        return _render_ask(data)
+        return _render_ask(data, vault_path=vault_path)
     if command == "search":
         return _render_search(data)
     if command == "proposals":
@@ -1080,12 +1087,16 @@ def _render_dream(command: str, data: dict[str, Any]) -> str:
         for row in planned:
             lines.append(f"  - [{row.get('operation')}] {row.get('topic_id')} ({', '.join(row.get('triggers') or [])})")
     for row in executed:
-        badge = " [NEEDS REVIEW]" if row.get("has_conflict") else ""
-        commit = str(row.get("published_commit") or "")[:12]
-        lines.append(
-            f"  ✓ [{row.get('operation')}] {row.get('topic_id')} -> {row.get('status')}{badge}"
-            + (f" ({commit})" if commit else "")
-        )
+        commit = row.get("published_commit")
+        lines.append(f"  ✓ [{row.get('operation')}] {row.get('topic_id')} · {_publication_status(row)}")
+        if row.get("has_conflict") and row.get("status") == "pending":
+            lines.append("    Review the conflicting evidence before approving.")
+        if commit:
+            lines.append(f"    Git commit {commit}")
+        if row.get("revert_command"):
+            lines.append(f"    Undo with {row['revert_command']}")
+        if row.get("status") == "pending" and row.get("review_md_path"):
+            lines.append(f"    Review at {row['review_md_path']}")
     for row in failed:
         lines.append(f"  ✗ {row.get('topic_id')}: [{row.get('error_code')}] {row.get('message')}")
     if data.get("briefing_refreshed"):
@@ -1093,15 +1104,25 @@ def _render_dream(command: str, data: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def _render_synthesize(data: dict[str, Any]) -> str:
+def _publication_status(data: dict[str, Any]) -> str:
+    status = data.get("status", "-")
+    if status == "pending":
+        return "Pending approval for local publication"
+    if status == "published":
+        return "Written to the local wiki · needs_review" if data.get("needs_review") else "Written to the local wiki"
+    return str(status)
+
+
+def _render_publication(command: str, data: dict[str, Any]) -> str:
     rt = data.get("runtime") or {}
-    commit = str(data.get("published_commit") or "")[:12]
     lines = [
-        _heading(f"Synthesize: {data.get('topic_id', '-')}"),
-        f"  Status: {data.get('status', '-')} | Auto-published: {bool(data.get('auto_published'))}"
-        + (f" | Commit: {commit}" if commit else ""),
-        f"  Model:  {rt.get('provider', '-')}/{rt.get('model', '-')} (attempts: {rt.get('attempts', 1)})",
+        _heading(f"{command.title()}: {data.get('topic_id', '-')}"),
+        f"  {_publication_status(data)}",
     ]
+    if data.get("published_commit"):
+        lines.append(f"  Git commit {data['published_commit']}")
+    if rt:
+        lines.append(f"  Model {rt.get('provider', '-')}/{rt.get('model', '-')} (attempts {rt.get('attempts', 1)})")
     if data.get("review_md_path"):
         lines.append(f"  Review: {data['review_md_path']}")
     if data.get("revert_command"):
@@ -1109,23 +1130,33 @@ def _render_synthesize(data: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def _render_ask(data: dict[str, Any]) -> str:
+def _render_ask(data: dict[str, Any], *, vault_path: Path | str | None = None) -> str:
     rt = data.get("runtime") or {}
     model = f"{rt.get('provider', '-')}/{rt.get('model', '-')}" if rt.get("model") else "-"
     lines = [
         _heading(f"TransFolio Ask ({data.get('mode', 'qa')})"),
         _dim(f"  Model: {model} | Privacy: {data.get('privacy_scope', 'public')}"),
         "",
+        _section("Answer"),
         str(data.get("answer_markdown") or "").strip(),
     ]
     cites = data.get("citations") or []
     if cites:
-        lines.extend(["", _section(f"Verified Citations ({len(cites)})")])
-        for c in cites:
-            mark = _badge(bool(c.get("verified")), f"L{c.get('line_start')}", "UNMATCHED", warn=True)
-            lines.append(
-                f"  [{c.get('id')}] [{mark}] {c.get('source_id')} ({c.get('version')}): \"{c.get('quote', '')}\""
-            )
+        verified = [c for c in cites if c.get("verified")]
+        unverified = [c for c in cites if not c.get("verified")]
+        vault_args = ["--vault", str(vault_path)] if vault_path is not None else []
+        lines.extend(["", _section(f"Verbatim Matches ({len(verified)})")])
+        for c in verified:
+            lines.append(f"  [{c['id']}] \"{c['quote']}\"")
+            command = shlex.join([
+                "folio", *vault_args, "evidence", c["source_id"], "--version", c["version"],
+                "--start-line", str(c["line_start"]),
+                "--max-lines", str(c["line_end"] - c["line_start"] + 1), "--human",
+            ])
+            lines.append(f"    {command}")
+        lines.extend(["", _section(f"Unverified ({len(unverified)})")])
+        for c in unverified:
+            lines.append(f"  [{c.get('id') or 'Missing ID'}] \"{c.get('quote', '')}\"")
     return "\n".join(lines)
 
 

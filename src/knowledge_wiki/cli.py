@@ -150,6 +150,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog=CLI_NAME,
         description="TransFolio CLI: local-first research vault, capture, and wiki workflow.",
+        epilog=(
+            "Capture and import save source material. Runtime commands invoke the selected model and external "
+            "backends may incur charges. Publish or an explicit --publish in autonomous mode writes to the local "
+            "wiki and Git. Sharing content publicly requires separate authorization."
+        ),
     )
     parser.add_argument(
         "-V",
@@ -192,7 +197,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--autonomy",
         choices=list(AUTONOMY_MODES),
         default=None,
-        help="Vault autonomy mode: autonomous (default, auto-publish after seal verification) or supervised (manual review card per change).",
+        help="Vault autonomy mode: supervised (default, approval required) or autonomous (allow explicit --publish).",
     )
     p_config = sub.add_parser("config", help="Read or set Vault preferences (language and autonomy mode).")
     _add_human_option(p_config)
@@ -201,7 +206,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--autonomy",
         choices=list(AUTONOMY_MODES),
         default=None,
-        help="Set Vault autonomy mode: autonomous (Personal Agent default) or supervised (require manual publish approval).",
+        help="Set Vault autonomy mode: supervised (approval required) or autonomous (allow explicit --publish).",
     )
 
     # folio capture <url-or-local-pdf>
@@ -261,7 +266,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_imp.add_argument(
         "--source-id", default=None, help="Optional stable source ID override."
     )
-    p_imp.add_argument("--url", default=None, help="Optional canonical/original URL.")
+    p_imp.add_argument("--url", default=None, help="Optional provenance URL to record with the import.")
     p_imp.add_argument(
         "--lang",
         default="unknown",
@@ -270,9 +275,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_imp.add_argument(
         "--public-safe",
         action="store_true",
-        help="Mark imported material as safe for Phase 2 public training pools (default: false).",
+        help="Allow external processing of this import, subject to prior privacy restrictions and Vault policy.",
     )
-    p_imp.add_argument("--local-only", action="store_true", help="Keep this source local-only.")
+    p_imp.add_argument(
+        "--local-only", action="store_true", help="Keep this import local-only (default). Incompatible with --public-safe.",
+    )
 
     # folio validate-digest <source-id> <digest.md>
     p_val = sub.add_parser(
@@ -598,7 +605,7 @@ def build_parser() -> argparse.ArgumentParser:
         draft.add_argument(
             "--publish",
             action="store_true",
-            help="Immediately auto-publish after deterministic seal verification when Vault autonomy_mode is autonomous.",
+            help="Authorize this verified revision to be written to the local wiki and Git in autonomous mode.",
         )
 
     review = sub.add_parser(
@@ -986,7 +993,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_drun.add_argument("--pi-model", default=None, help="Optional pi model pattern.")
     p_drun.add_argument("--dry-run", action="store_true", help="Preview rule candidates without model calls or Vault changes. Add --ai-router for semantic preview.")
     p_drun.add_argument("--force", action="store_true", help="Ignore daily cap and topic cooldown.")
-    p_drun.add_argument("--no-publish", action="store_true", help="Seal pending proposals instead of auto-publishing.")
+    drun_publish = p_drun.add_mutually_exclusive_group()
+    drun_publish.add_argument("--publish", action="store_true", help="Authorize verified revisions from this run to be written to the local wiki and Git in autonomous mode.")
+    drun_publish.add_argument("--no-publish", action="store_true", help="Seal pending proposals (default).")
     p_drun.add_argument("--build-briefing", action="store_true", help="Refresh today's daily briefing if any topic updated.")
 
     p_dconf = dream_sub.add_parser(
@@ -1016,7 +1025,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_synth = sub.add_parser(
         "synthesize",
-        help="Compile, deterministically verify, and publish a wiki topic via TransFolio's internal Runtime.",
+        help="Compile and verify a wiki proposal via TransFolio's internal Runtime.",
     )
     _add_human_option(p_synth)
     p_synth.add_argument("--vault", default=argparse.SUPPRESS)
@@ -1027,7 +1036,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_synth.add_argument("--focus", default="", help="Optional synthesis angle or questions to prioritize.")
     p_synth.add_argument("--backend", choices=["auto", "pi", "api", "local"], default=None)
     p_synth.add_argument("--pi-model", default=None, help="Optional pi model pattern.")
-    p_synth.add_argument("--no-publish", action="store_true", help="Seal pending review proposal instead of auto-publishing.")
+    synth_publish = p_synth.add_mutually_exclusive_group()
+    synth_publish.add_argument("--publish", action="store_true", help="Authorize this verified proposal to be written to the local wiki and Git in autonomous mode.")
+    synth_publish.add_argument("--no-publish", action="store_true", help="Seal a pending proposal (default).")
     p_synth.add_argument("--promote-topic-local-only", action="store_true")
 
     p_ask = sub.add_parser(
@@ -1043,7 +1054,16 @@ def build_parser() -> argparse.ArgumentParser:
         default="qa",
         help="Output preset (default: qa).",
     )
-    p_ask.add_argument("--backend", choices=["auto", "pi", "api", "local"], default=None)
+    p_ask.add_argument(
+        "--include-sources",
+        action="store_true",
+        help="Include relevant supplemental sources for this question. By default, use published topics and their bound evidence.",
+    )
+    p_ask.add_argument(
+        "--backend",
+        choices=["auto", "pi", "api", "local"],
+        help="Inference backend. Remote backends may process the question, matched topic text, and evidence excerpts where privacy rules allow.",
+    )
     p_ask.add_argument("--pi-model", default=None, help="Optional pi model pattern.")
 
     p_ui = sub.add_parser(
@@ -1107,7 +1127,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--auto-build",
         action="store_true",
         default=argparse.SUPPRESS,
-        help="Automatically build the issue deterministically if it does not exist yet.",
+        help="Explicitly allow a deterministic build if the issue is missing.",
     )
     briefing.add_argument(
         "--include-captured",
@@ -1116,14 +1136,14 @@ def build_parser() -> argparse.ArgumentParser:
         help="With --auto-build, include newly captured sources without local triage/skim.",
     )
     briefing_sub = briefing.add_subparsers(dest="briefing_action")
-    briefing_show = briefing_sub.add_parser("show", help="Read an existing issue.")
+    briefing_show = briefing_sub.add_parser("show", help="Read an issue without building by default.")
     _add_briefing_options(briefing_show)
     briefing_show.add_argument("--show-skipped", action="store_true", default=argparse.SUPPRESS)
     briefing_show.add_argument(
         "--auto-build",
         action="store_true",
         default=argparse.SUPPRESS,
-        help="Automatically build the issue deterministically if it does not exist yet.",
+        help="Explicitly allow a deterministic build if the issue is missing.",
     )
     briefing_show.add_argument(
         "--include-captured",
@@ -1252,7 +1272,7 @@ def main(argv: list[str] | None = None) -> int:
                     pi_model=args.pi_model,
                     dry_run=args.dry_run,
                     force=args.force,
-                    auto_publish=not args.no_publish,
+                    auto_publish=args.publish,
                     build_briefing_after=args.build_briefing,
                     progress_fn=_stderr_progress,
                 )
@@ -1313,7 +1333,7 @@ def main(argv: list[str] | None = None) -> int:
                 focus=args.focus,
                 backend=args.backend,
                 pi_model=args.pi_model,
-                auto_publish=not args.no_publish,
+                auto_publish=args.publish,
                 promote_topic_local_only=args.promote_topic_local_only,
                 progress_fn=_stderr_progress,
             )
@@ -1328,6 +1348,7 @@ def main(argv: list[str] | None = None) -> int:
                 vault,
                 args.question,
                 mode=args.mode,
+                include_sources=args.include_sources,
                 backend=args.backend,
                 pi_model=args.pi_model,
                 progress_fn=_stderr_progress,

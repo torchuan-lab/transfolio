@@ -8,6 +8,7 @@ network access while keeping their shell sandbox locked down.
 
 from __future__ import annotations
 
+import html
 import json
 import sys
 from datetime import date
@@ -28,7 +29,7 @@ from .digest import (
 )
 from .dream import prepare_dream
 from .errors import ErrorCode, WikiError, error_response, ok_response
-from .evidence import parse_frontmatter, validate_topic_id
+from .evidence import linked_topic_id, parse_frontmatter
 from .feed_scheduler import (
     feed_schedule_status,
     install_feed_schedule,
@@ -47,9 +48,14 @@ from .lint import lint_vault
 from .papers import discover_papers
 from .privacy import (
     effective_source_privacy_by_id,
-    effective_topic_privacy,
+    evidence_body_start,
+    model_context_privacy,
     privacy_blocked_error,
+    public_digest_url,
+    published_topic_privacy,
     read_privacy_config,
+    read_reading_metadata,
+    topic_links_are_local_only,
 )
 from .proposals import (
     list_proposals,
@@ -57,35 +63,154 @@ from .proposals import (
     prepare_ingest,
     review_proposal,
 )
-from .query import list_topics, search_wiki, show_topic, vault_status
+from .publish import INDEX_HEADER, index_budget_exceeded, index_size
+from .query import (
+    _direct_topics,
+    list_topics,
+    search_wiki,
+    show_topic,
+    vault_status,
+)
 from .transactions import recover_vault
 from .vault import load_vault, resolve_vault_path, run_git
 
-
-def _head_topic_privacy(vault: Any, topic_id: str) -> str:
-    try:
-        validate_topic_id(topic_id)
-    except WikiError:
-        return "public"
-    head = vault.git_head()
-    page = run_git(vault.root, ["show", f"{head}:wiki/{topic_id}.md"], check=False)
-    if page.returncode:
-        return "public"
-    relation = run_git(vault.root, ["show", f"{head}:.knowledge-wiki/topics/{topic_id}.json"], check=False)
-    try:
-        rel = json.loads(relation.stdout) if relation.returncode == 0 else {}
-        fm, _ = parse_frontmatter(page.stdout)
-    except (ValueError, WikiError):
-        rel, fm = {}, {}
-    return effective_topic_privacy(vault, rel, frontmatter=fm)
+_REDACTED_READ_TOOLS = frozenset({
+    "wiki_sources", "wiki_read_evidence", "wiki_topics", "wiki_search", "wiki_show",
+    "wiki_review", "wiki_proposals", "wiki_status", "wiki_lint", "wiki_prepare",
+})
 
 
-def _proposal_is_local_only(vault: Any, proposal: dict[str, Any]) -> bool:
-    if read_privacy_config(vault)["vault_local_only"]:
+def _mcp_private_read(action: str) -> WikiError:
+    return privacy_blocked_error(
+        reason="mcp_local_only_redacted", target=action,
+        message="Local-only Vault data is hidden from this MCP client.",
+        suggested_actions=[
+            f"Use `folio {action}` to inspect the item locally.",
+            "Set privacy.mcp_expose_local_only = true only when you trust this local client.",
+        ],
+        stage="mcp",
+    )
+
+
+def _topic_is_local_only(vault: Any, item: dict[str, Any], *, head: str | None = None) -> bool:
+    topic = str(item.get("topic_id") or "")
+    commit = head or vault.git_head()
+    return (
+        model_context_privacy(item) == "local_only"
+        or published_topic_privacy(vault, topic, head=commit, include_links=True) == "local_only"
+        or topic_links_are_local_only(vault, topic, commit, str(item.get("snippet") or ""), frontmatter=item)
+    )
+
+
+def _prepare_is_local_only(vault: Any, topic: str, sources: list[dict[str, Any]], *, title: Any = None) -> bool:
+    if _topic_is_local_only(vault, {"topic_id": topic, "title": title}):
         return True
-    if proposal.get("privacy_scope") == "local_only":
+    return any(
+        effective_source_privacy_by_id(vault, source["source_id"], version=source.get("version")) == "local_only"
+        or model_context_privacy(source.get("title")) == "local_only"
+        for source in sources
+    )
+
+
+def _public_source_registry(vault: Any, item: dict[str, Any]) -> dict[str, Any]:
+    fields = ("source_id", "kind", "title", "status", "public_safe", "privacy_scope", "current_version",
+              "current_sha256", "last_captured_at")
+    public = {key: item[key] for key in fields if key in item}
+    public.update({key: public_digest_url(item.get(key)) for key in ("original_url", "canonical_url")})
+    public["versions"] = [
+        {key: row[key] for key in ("version", "sha256", "retrieved_at", "evidence_path") if key in row}
+        for row in item.get("versions", [])
+        if isinstance(row, dict) and isinstance(row.get("version"), str)
+        and effective_source_privacy_by_id(vault, public["source_id"], version=row["version"]) == "public"
+        and model_context_privacy(row.get("evidence_path")) == "public"
+    ]
+    return public
+
+
+def _redact_evidence(vault: Any, data: dict[str, Any]) -> dict[str, Any]:
+    path = vault.checked_path(vault.root / data["evidence_path"])
+    metadata = read_reading_metadata(vault, path)
+    raw = path.read_text(encoding="utf-8-sig")
+    header = raw[:evidence_body_start(raw)]
+    header_end = header.count("\n") + bool(header and not header.endswith("\n"))
+    lines = [
+        (idx, "[redacted]" if (idx <= header_end and line.strip() != "---")
+         or model_context_privacy(line) == "local_only" else line)
+        for idx, line in enumerate(data["content"].split("\n"), data["start_line"])
+        if idx <= data["end_line"]
+    ]
+    title = metadata.get("title")
+    return {
+        **data,
+        "title": title if isinstance(title, str) and model_context_privacy(title) == "public" else data["source_id"],
+        "kind": metadata.get("kind") if model_context_privacy(metadata.get("kind")) == "public" else None,
+        "content": "\n".join(line for _, line in lines),
+        "numbered_content": "\n".join(f"{idx}: {line}" for idx, line in lines),
+    }
+
+
+def _require_mcp_head(vault: Any, head: str) -> None:
+    if vault.git_head() != head:
+        raise WikiError(ErrorCode.STALE_BASELINE, "Published topics changed. Retry this MCP read.", stage="mcp")
+
+
+def _public_topics(vault: Any, head: str) -> list[dict[str, Any]]:
+    _require_mcp_head(vault, head)
+    topics = list_topics(vault)
+    _require_mcp_head(vault, head)
+    return [topic for topic in topics if not _topic_is_local_only(vault, topic, head=head)]
+
+
+def _public_index(topics: list[dict[str, Any]]) -> str:
+    lines = [INDEX_HEADER, ""]
+    for topic in topics:
+        title = html.escape(" ".join(topic["title"].split())).replace("[", "&#91;").replace("]", "&#93;")
+        summary = " ".join(topic["summary"].split())
+        lines.append(f"- [{title}](./{topic['topic_id']}.md) — {summary}")
+    return "\n".join(lines) + "\n"
+
+
+def _redacted_lint(vault: Any, report: dict[str, Any]) -> dict[str, Any]:
+    head = report["git_head"]
+    public_pages = {
+        topic_id: markdown for topic_id, markdown in _direct_topics(vault, head)
+        if published_topic_privacy(vault, topic_id, head=head, include_links=True) == "public"
+    }
+    diagnostics = []
+    for item in report["diagnostics"]:
+        if item.get("topic_id") and item["topic_id"] not in public_pages:
+            continue
+        target = item.get("target")
+        if (linked := linked_topic_id(target)) and published_topic_privacy(
+            vault, linked, head=head, include_links=True,
+        ) == "local_only":
+            continue
+        if isinstance(target, str) and target.startswith("sources/"):
+            _, source_id, *source_path = target.split("/")
+            version = source_path[0] if len(source_path) >= 2 else None
+            if effective_source_privacy_by_id(vault, source_id, version=version) == "local_only":
+                continue
+        if model_context_privacy(item) == "local_only" or any(
+            effective_source_privacy_by_id(vault, sid) == "local_only" for sid in item.get("source_ids", [])
+        ):
+            continue
+        if item["code"] == "INDEX_BUDGET_EXCEEDED" and len(public_pages) != report["topic_count"]:
+            entries = [
+                {"topic_id": topic_id, **parse_frontmatter(markdown)[0]} for topic_id, markdown in public_pages.items()
+            ]
+            size = index_size(_public_index(entries).encode("utf-8"))
+            if not index_budget_exceeded(size):
+                continue
+            item = {**item, **size}
+        diagnostics.append(item)
+    return {**report, "topic_count": len(public_pages), "diagnostic_count": len(diagnostics), "diagnostics": diagnostics}
+
+
+def _proposal_is_local_only(vault: Any, proposal: dict[str, Any], candidate_path: Path) -> bool:
+    if read_privacy_config(vault)["vault_local_only"] or proposal.get("privacy_scope") == "local_only":
         return True
-    if _head_topic_privacy(vault, str(proposal.get("topic_id", ""))) == "local_only":
+    topic = str(proposal.get("topic_id", ""))
+    if _topic_is_local_only(vault, {"topic_id": topic}):
         return True
     for source in proposal.get("target_sources") or []:
         if isinstance(source, dict) and effective_source_privacy_by_id(
@@ -93,21 +218,60 @@ def _proposal_is_local_only(vault: Any, proposal: dict[str, Any]) -> bool:
             version=source.get("version") if isinstance(source.get("version"), str) else None,
         ) == "local_only":
             return True
-    return False
+    try:
+        candidate = vault.checked_path(candidate_path).read_text(encoding="utf-8")
+        if not candidate and proposal.get("revert_action") == "delete_page":
+            return False
+        frontmatter, body = parse_frontmatter(candidate)
+    except (OSError, UnicodeError, WikiError):
+        return True
+    return (
+        frontmatter.get("privacy_scope") == "local_only"
+        or model_context_privacy(frontmatter, body) == "local_only"
+        or topic_links_are_local_only(vault, topic, vault.git_head(), body, frontmatter=frontmatter)
+    )
 
 
 def _proposal_entry_is_local_only(vault: Any, item: dict[str, Any]) -> bool:
+    if model_context_privacy(item.get("title"), item.get("summary_first_line")) == "local_only":
+        return True
     try:
-        loaded, _ = load_proposal(vault, str(item.get("proposal_id", "")), int(item.get("revision", 1)))
-        return _proposal_is_local_only(vault, loaded)
+        loaded, path = load_proposal(vault, str(item.get("proposal_id", "")), int(item.get("revision", 1)))
+        return _proposal_is_local_only(vault, loaded, path.with_name("candidate.md"))
     except (WikiError, ValueError, TypeError):
-        return _proposal_is_local_only(vault, item)
+        return True
+
+
+def _redact_prepared_snapshot(vault: Any, data: dict[str, Any]) -> None:
+    data["existing_pending_proposals"] = [
+        item for item in data.get("existing_pending_proposals", []) if not _proposal_entry_is_local_only(vault, item)
+    ]
+    if (item := data.get("reused_pending_proposal")) and _proposal_entry_is_local_only(vault, item):
+        data["reused_pending_proposal"] = None
+    for key in ("citation_diagnostics", "drift_report"):
+        if key in data:
+            data[key] = [
+                {**{field: value for field, value in item.items() if field not in {"closest_lines", "reason"}},
+                 "old_evidence": {field: value for field, value in item["old_evidence"].items() if field != "excerpt"}}
+                for item in data[key]
+            ]
 
 
 def _redacted_status(vault: Any) -> dict[str, Any]:
+    head = vault.git_head()
     data = vault_status(vault)
-    hidden_sources = [s for s in data["sources"] if effective_source_privacy_by_id(vault, str(s.get("source_id", ""))) == "local_only"]
-    hidden_topics = [t for t in data["topics"] if _head_topic_privacy(vault, str(t.get("topic_id", ""))) == "local_only"]
+    _require_mcp_head(vault, head)
+    data["vault_path"] = ""
+    hidden_sources = [
+        s for s in data["sources"] if model_context_privacy(s) == "local_only"
+        or effective_source_privacy_by_id(vault, str(s.get("source_id", ""))) == "local_only"
+    ]
+    hidden_topics = [t for t in data["topics"] if _topic_is_local_only(vault, t, head=data["git_head"])]
+    data["subscriptions"] = [
+        item for item in data["subscriptions"]
+        if not _topic_is_local_only(vault, item, head=data["git_head"])
+    ]
+    data["subscriptions_count"] = len(data["subscriptions"])
     data["sources"] = [s for s in data["sources"] if s not in hidden_sources]
     data["topics"] = [t for t in data["topics"] if t not in hidden_topics]
     visible_proposals: list[dict[str, Any]] = []
@@ -207,9 +371,12 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 "vault": {"type": "string", "description": "Optional Vault path."},
                 "title": {"type": "string", "description": "Optional display title."},
                 "source_id": {"type": "string", "description": "Optional stable source ID override."},
-                "url": {"type": "string", "description": "Optional canonical/original URL."},
+                "url": {"type": "string", "description": "Optional provenance URL to record with the import."},
                 "lang": {"type": "string", "default": "unknown", "description": "Language tag for transcripts."},
-                "public_safe": {"type": "boolean", "default": False, "description": "Mark safe for public evaluation pools."},
+                "public_safe": {
+                    "type": "boolean", "default": False,
+                    "description": "Allow external processing of this import, subject to prior privacy restrictions and Vault policy.",
+                },
             },
             "required": ["path", "kind"],
         },
@@ -834,6 +1001,8 @@ class KnowledgeWikiMcpServer:
         """Dispatch a tool call and return an MCP CallToolResult payload."""
         args = arguments if isinstance(arguments, dict) else {}
         cmd_label = name.removeprefix("wiki_").replace("_", "-")
+        redact_read = False
+        expose_local = False
         try:
             if name in {item["name"] for item in TOOL_DEFINITIONS} and name not in self._allowed_tools:
                 cli_subcommand = _CLI_SUBCOMMANDS.get(cmd_label, cmd_label.replace("feed-", "feed ", 1))
@@ -889,7 +1058,10 @@ class KnowledgeWikiMcpServer:
                     "isError": False,
                 }
 
+            redact_read = name in _REDACTED_READ_TOOLS
             vault = load_vault(self._resolve_vault(args.get("vault")))
+            if redact_read:
+                expose_local = read_privacy_config(vault)["mcp_expose_local_only"]
 
             if name == "wiki_capture":
                 url = str(args.get("url") or "").strip()
@@ -923,7 +1095,8 @@ class KnowledgeWikiMcpServer:
                     source_id=args.get("source_id"),
                     original_url=args.get("url"),
                     language=str(args.get("lang") or "unknown"),
-                    public_safe=bool(args.get("public_safe", False)),
+                    public_safe=args.get("public_safe", False),
+                    local_only=args.get("local_only", False),
                 )
             elif name in ("wiki_validate_digest", "wiki_validate_translation"):
                 source_id = str(args.get("source_id") or "").strip()
@@ -957,12 +1130,17 @@ class KnowledgeWikiMcpServer:
                     json.loads(reg_file.read_text(encoding="utf-8"))
                     for reg_file in sorted(vault.source_registry_dir.glob("*.json"))
                 ]
-                if read_privacy_config(vault)["mcp_expose_local_only"]:
+                if expose_local:
                     public_items, redacted = items, 0
                 else:
                     public_items = [
-                        item for item in items
-                        if effective_source_privacy_by_id(vault, str(item.get("source_id", ""))) != "local_only"
+                        _public_source_registry(vault, item) for item in items
+                        if isinstance(item, dict) and isinstance(item.get("source_id"), str)
+                        and item.get("privacy_scope") != "local_only"
+                        and model_context_privacy(item.get("source_id"), item.get("title")) == "public"
+                        and effective_source_privacy_by_id(
+                            vault, str(item.get("source_id", "")), version=item.get("current_version"),
+                        ) == "public"
                     ]
                     redacted = len(items) - len(public_items)
                 data = {"count": len(public_items), "sources": public_items, "redacted_local_only_count": redacted}
@@ -970,8 +1148,8 @@ class KnowledgeWikiMcpServer:
                 source_id = str(args.get("source_id") or "").strip()
                 if not source_id:
                     raise WikiError(ErrorCode.INVALID_INPUT, "Missing required argument: source_id")
-                if not read_privacy_config(vault)["mcp_expose_local_only"] and effective_source_privacy_by_id(vault, source_id, version=args.get("version")) == "local_only":
-                    raise privacy_blocked_error(reason="mcp_local_only_redacted", target=source_id, message=f"Source '{source_id}' is local_only and cannot be exposed over MCP.", suggested_actions=[f'folio --vault "{vault.root}" evidence {source_id}', "Or explicitly set privacy.mcp_expose_local_only = true in .knowledge-wiki/config.json if you trust this local client."], stage="mcp")
+                if not expose_local and effective_source_privacy_by_id(vault, source_id, version=args.get("version")) == "local_only":
+                    raise _mcp_private_read("evidence")
                 data = read_source_evidence(
                     vault,
                     source_id,
@@ -979,9 +1157,16 @@ class KnowledgeWikiMcpServer:
                     start_line=int(args.get("start_line", 1)),
                     max_lines=int(args.get("max_lines", 200)),
                 )
+                if not expose_local:
+                    if effective_source_privacy_by_id(vault, source_id, version=data["version"]) == "local_only":
+                        raise _mcp_private_read("evidence")
+                    data = _redact_evidence(vault, data)
             elif name == "wiki_topics":
+                head = vault.git_head()
                 topics = list_topics(vault)
-                private = [] if read_privacy_config(vault)["mcp_expose_local_only"] else [t for t in topics if _head_topic_privacy(vault, str(t["topic_id"])) == "local_only"]
+                if not expose_local:
+                    _require_mcp_head(vault, head)
+                private = [] if expose_local else [t for t in topics if _topic_is_local_only(vault, t, head=head)]
                 visible = [t for t in topics if t not in private]
                 data = {"count": len(visible), "topics": visible, "redacted_local_only_count": len(private)}
             elif name == "wiki_search":
@@ -989,12 +1174,14 @@ class KnowledgeWikiMcpServer:
                 if not query:
                     raise WikiError(ErrorCode.INVALID_INPUT, "Missing required argument: query")
                 limit = int(args.get("limit", 10))
-                if read_privacy_config(vault)["mcp_expose_local_only"]:
+                if expose_local:
                     visible = search_wiki(vault, query, limit=limit)
                     redacted = 0
                 else:
+                    head = vault.git_head()
                     all_hits = search_wiki(vault, query, limit=max(limit, 1000))
-                    visible = [h for h in all_hits if _head_topic_privacy(vault, str(h.get("topic_id", ""))) != "local_only"]
+                    _require_mcp_head(vault, head)
+                    visible = [h for h in all_hits if not _topic_is_local_only(vault, h, head=head)]
                     redacted = len(all_hits) - len(visible)
                     visible = visible[:limit]
                 data = {"count": len(visible), "hits": visible, "redacted_local_only_count": redacted}
@@ -1002,44 +1189,63 @@ class KnowledgeWikiMcpServer:
                 topic = str(args.get("topic") or "").strip()
                 if not topic:
                     raise WikiError(ErrorCode.INVALID_INPUT, "Missing required argument: topic")
-                if not read_privacy_config(vault)["mcp_expose_local_only"] and _head_topic_privacy(vault, topic) == "local_only":
-                    raise privacy_blocked_error(reason="mcp_local_only_redacted", target=topic, message=f"Topic '{topic}' is local_only and cannot be exposed over MCP.", suggested_actions=[f'folio --vault "{vault.root}" show {topic}', "Or explicitly set privacy.mcp_expose_local_only = true in .knowledge-wiki/config.json if you trust this local client."], stage="mcp")
                 data = show_topic(vault, topic)
+                if not expose_local:
+                    if _topic_is_local_only(vault, {"topic_id": topic}, head=data["git_head"]):
+                        raise _mcp_private_read("show")
+                    frontmatter = "\n".join(
+                        f"{key}: {json.dumps(value, ensure_ascii=False)}" for key, value in data["frontmatter"].items()
+                    )
+                    data["content"] = f"---\n{frontmatter}\n---\n{data['body']}"
             elif name == "wiki_prepare":
                 topic = str(args.get("topic") or "").strip()
                 if not topic:
                     raise WikiError(ErrorCode.INVALID_INPUT, "Missing required argument: topic")
                 sources = [str(s) for s in (args.get("sources") or [])]
                 remove_sources = [str(s) for s in (args.get("remove_sources") or [])]
+                if not expose_local and _prepare_is_local_only(
+                    vault, topic, [{"source_id": sid} for sid in (*sources, *remove_sources)], title=args.get("title"),
+                ):
+                    raise _mcp_private_read("prepare")
                 if bool(args.get("dream", False)):
                     data = prepare_dream(vault, topic, add_source_ids=sources, remove_source_ids=remove_sources)
                 else:
                     if remove_sources:
                         raise WikiError(ErrorCode.INVALID_INPUT, "remove_sources requires dream=true.")
                     data = prepare_ingest(vault, topic, sources, title=args.get("title"))
+                if not expose_local:
+                    if data.get("privacy_scope") == "local_only" or _prepare_is_local_only(
+                        vault, topic, data["sources"], title=data.get("title"),
+                    ):
+                        raise _mcp_private_read("prepare")
+                    _redact_prepared_snapshot(vault, data)
             elif name == "wiki_review":
                 proposal_id = str(args.get("proposal_id") or "").strip()
                 if not proposal_id:
                     raise WikiError(ErrorCode.INVALID_INPUT, "Missing required argument: proposal_id")
                 revision = int(args["revision"]) if args.get("revision") is not None else None
                 review = review_proposal(vault, proposal_id, revision=revision)
-                if not read_privacy_config(vault)["mcp_expose_local_only"] and _proposal_is_local_only(vault, review):
-                    raise privacy_blocked_error(reason="mcp_local_only_redacted", target=proposal_id, message=f"Proposal '{proposal_id}' is local_only and cannot be exposed over MCP.", suggested_actions=[f'folio --vault "{vault.root}" review {proposal_id}', 'Or explicitly set privacy.mcp_expose_local_only = true in .knowledge-wiki/config.json if you trust this local client.'], stage="mcp")
+                if not expose_local:
+                    candidate = (vault.root / review["review_md_path"]).with_name("candidate.md")
+                    if _proposal_is_local_only(vault, review, candidate):
+                        raise _mcp_private_read("review")
                 data = review
             elif name == "wiki_proposals":
                 status_filter = str(args.get("status") or "pending")
                 topic_filter = str(args["topic"]).strip() if args.get("topic") else None
                 items = list_proposals(vault, status=status_filter, topic_id=topic_filter)
-                if read_privacy_config(vault)["mcp_expose_local_only"]:
+                if expose_local:
                     visible, redacted = items, 0
                 else:
                     visible = [item for item in items if not _proposal_entry_is_local_only(vault, item)]
                     redacted = len(items) - len(visible)
                 data = {"count": len(visible), "status_filter": status_filter, "proposals": visible, "redacted_local_only_count": redacted}
             elif name == "wiki_status":
-                data = vault_status(vault) if read_privacy_config(vault)["mcp_expose_local_only"] else _redacted_status(vault)
+                data = vault_status(vault) if expose_local else _redacted_status(vault)
             elif name == "wiki_lint":
                 data = lint_vault(vault)
+                if not expose_local:
+                    data = _redacted_lint(vault, data)
             elif name == "wiki_list_episodes":
                 url = str(args.get("url") or "").strip()
                 if not url:
@@ -1215,13 +1421,16 @@ class KnowledgeWikiMcpServer:
                 "isError": False,
             }
         except WikiError as exc:
+            if redact_read and not expose_local and exc.error_code != ErrorCode.PRIVACY_BLOCKED:
+                exc = WikiError(exc.error_code, "Could not read the requested Vault data.", stage="mcp")
             payload = error_response(cmd_label, exc)
             return {
                 "content": [{"type": "text", "text": json.dumps(payload, ensure_ascii=False, indent=2)}],
                 "isError": True,
             }
         except (OSError, UnicodeError, ValueError, TypeError) as exc:
-            payload = error_response(cmd_label, WikiError(ErrorCode.INVALID_INPUT, str(exc)))
+            message = "Could not read the requested Vault data." if redact_read and not expose_local else str(exc)
+            payload = error_response(cmd_label, WikiError(ErrorCode.INVALID_INPUT, message))
             return {
                 "content": [{"type": "text", "text": json.dumps(payload, ensure_ascii=False, indent=2)}],
                 "isError": True,
@@ -1295,34 +1504,17 @@ class KnowledgeWikiMcpServer:
             try:
                 vault = load_vault(path)
                 if uri == "transfolio://index":
-                    proc = run_git(vault.root, ["show", "HEAD:wiki/_index.md"], check=False)
-                    body = proc.stdout if proc.returncode == 0 else "# Published Wiki Index\n\nNo published index is available yet.\n"
-                    if not read_privacy_config(vault)["mcp_expose_local_only"]:
-                        lines = body.splitlines()
-                        remove: set[int] = set()
-                        for idx, line in enumerate(lines):
-                            if not line.startswith("  <!-- knowledge-wiki-topic "):
-                                continue
-                            try:
-                                entry = json.loads(line[len("  <!-- knowledge-wiki-topic "):-len(" -->")])
-                            except ValueError:
-                                continue
-                            if _head_topic_privacy(vault, str(entry.get("topic_id", ""))) != "local_only":
-                                continue
-                            start = idx
-                            while start > 0 and not lines[start].startswith("- "):
-                                start -= 1
-                            end = idx + 1
-                            if end < len(lines) and lines[end] == "":
-                                end += 1
-                            remove.update(range(start, end))
-                        body = "\n".join(line for idx, line in enumerate(lines) if idx not in remove) + "\n"
+                    if read_privacy_config(vault)["mcp_expose_local_only"]:
+                        proc = run_git(vault.root, ["show", "HEAD:wiki/_index.md"], check=False)
+                        body = proc.stdout if proc.returncode == 0 else "# Published Wiki Index\n\nNo published index is available yet.\n"
+                    else:
+                        body = _public_index(_public_topics(vault, vault.git_head()))
                     mime = "text/markdown"
                 else:
                     body = json.dumps(vault_status(vault) if read_privacy_config(vault)["mcp_expose_local_only"] else _redacted_status(vault), ensure_ascii=False, indent=2)
                     mime = "application/json"
             except WikiError:
-                body = ("# Published Wiki Index\n\nVault is not initialized; no published index is available.\n" if uri.endswith("index") else json.dumps({"initialized": False, "vault_path": str(path)}, indent=2))
+                body = ("# Published Wiki Index\n\nVault is not initialized; no published index is available.\n" if uri.endswith("index") else json.dumps({"initialized": False, "vault_path": ""}, indent=2))
                 mime = "text/markdown" if uri.endswith("index") else "application/json"
             return {"jsonrpc": "2.0", "id": msg_id, "result": {"contents": [{"uri": uri, "mimeType": mime, "text": body}]}}
         if method == "prompts/list":

@@ -10,14 +10,22 @@ from unittest.mock import patch
 
 from test_m2_evidence import PAPER_QUOTE, WikiFixture
 
+from knowledge_wiki.capture import import_local_file
 from knowledge_wiki.cli import main
-from knowledge_wiki.errors import ErrorCode
+from knowledge_wiki.errors import ErrorCode, WikiError
 from knowledge_wiki.evidence import parse_frontmatter, verify_candidate_markdown
 from knowledge_wiki.mcp_server import KnowledgeWikiMcpServer
+from knowledge_wiki.model_client import ModelClient
 from knowledge_wiki.publish import index_budget_exceeded, rebuild_index_md
 from knowledge_wiki.query import search_wiki
+from knowledge_wiki.runtime import run_grounded_qa
 from knowledge_wiki.transactions import commit_publication
-from knowledge_wiki.vault import atomic_write_json, run_git
+from knowledge_wiki.vault import (
+    atomic_write_json,
+    read_vault_config,
+    run_git,
+    save_vault_config,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 TOPIC = "quantization"
@@ -318,12 +326,90 @@ class LlmWikiSpecEval(WikiFixture):
         broken = [item for item in diagnostics if item["code"] == "BROKEN_LINK"]
         line = next(number for number, text in enumerate(draft.splitlines(), 1) if "[[wiki/missing]]" in text)
         self.assertEqual([(item["link"], item["line"]) for item in broken], [("[[wiki/missing]]", line)])
+        # The hand-written pages have no relation but quote the same local evidence.
+        for profile in ("reader", "full"):
+            report = self.mcp(profile, "wiki_lint")["data"]
+            self.assertEqual(report["git_head"], before[0])
+            self.assertEqual(report["topic_count"], 0)
+            self.assertEqual(report["diagnostic_count"], 0)
+            self.assertEqual(report["diagnostics"], [])
+            self.assertNotIn(self.paper["source_id"], json.dumps(report))
+            self.assertNotIn(self.transcript["source_id"], json.dumps(report))
+            self.assertNotIn(PAPER_QUOTE, json.dumps(report))
+        self.assertEqual(self.snapshot(), before)
+
+        config = read_vault_config(self.vault)
+        config["privacy"] = {**config.get("privacy", {}), "mcp_expose_local_only": True}
+        save_vault_config(self.vault, config)
+        trusted_before = self.snapshot()
         for profile in ("reader", "full"):
             self.assertEqual(self.mcp(profile, "wiki_lint")["data"], cli_report)
         bridge = self.mcp("bridge", "wiki_lint")
         self.assertFalse(bridge["ok"])
         self.assertEqual(bridge["repair_hints"]["cli_alternative"], "folio lint")
+        self.assertEqual(self.snapshot(), trusted_before)
+
+    def test_06_lint_includes_unindexed_public_pages_and_preserves_public_index_diagnostics(self):
+        markdown = "---\ntitle: Public document\nsummary: Public measurements.\ntags: [public]\n---\n\n"
+        self.write("wiki/visible.md", markdown + "Measured today.\n")
+        source_text = "Public measurements from the observatory."
+        source = import_local_file(
+            self.vault, self.write("public-measurements.md", source_text), kind="article", public_safe=True,
+        )
+        self.write("wiki/unindexed.md", markdown + "A public [broken link](./missing.md) [S1].\n\n"
+                   "## Sources\n"
+                   f'- [S1] `{source["source_id"]}` (`{source["version"]}`): "{source_text}"\n')
+        index_entry = {"topic_id": "visible", "title": "Public document", "summary": "Public measurements.",
+                       "tags": ["public"], "source_count": 0}
+        self.write("wiki/_index.md", "# Knowledge Wiki Index\n\n"
+                   f"  <!-- knowledge-wiki-topic {json.dumps(index_entry)} -->\n" + "\n" * 210)
+        self.commit_fixture(["wiki/visible.md", "wiki/unindexed.md", "wiki/_index.md"])
+        self.assertEqual([topic["topic_id"] for topic in self.cli("topics")["topics"]], ["visible"])
+        before = self.snapshot()
+        report = self.cli("lint")
+        self.assertEqual(report["topic_count"], 2)
+        self.assertIn(("unindexed", "BROKEN_LINK"), {(item.get("topic_id"), item["code"]) for item in report["diagnostics"]})
+        self.assertIn("INDEX_BUDGET_EXCEEDED", {item["code"] for item in report["diagnostics"]})
+        for profile in ("reader", "full"):
+            self.assertEqual(self.mcp(profile, "wiki_lint")["data"], report)
+            self.assertIn(source_text, self.mcp(profile, "wiki_show", topic="unindexed")["data"]["content"])
         self.assertEqual(self.snapshot(), before)
+
+    def test_06_unindexed_pages_with_local_citations_are_local_in_mcp_and_qa(self):
+        self.write(
+            "wiki/unregistered-detector.md",
+            self.candidate("Synthetic microscopy detector studies [S1] [S2]."),
+        )
+        self.commit_fixture(["wiki/unregistered-detector.md"])
+        public = self.write("public-detector.md", "A separate public source about microscopy detector studies.")
+        import_local_file(self.vault, public, kind="article", title="Detector studies", public_safe=True)
+        before = self.snapshot()
+        for profile in ("reader", "full"):
+            shown = self.mcp(profile, "wiki_show", topic="unregistered-detector")
+            self.assertEqual(shown["error_code"], ErrorCode.PRIVACY_BLOCKED)
+            self.assertNotIn(PAPER_QUOTE, json.dumps(shown))
+
+        remote = ModelClient("https://model.example.invalid/v1", "fake")
+        with patch.object(remote, "_post_chat") as wire, self.assertRaises(WikiError) as blocked:
+            run_grounded_qa(self.vault, "microscopy detector studies", backend="api", client=remote)
+        self.assertEqual(blocked.exception.error_code, ErrorCode.PRIVACY_BLOCKED)
+        wire.assert_not_called()
+        loopback = ModelClient("http://127.0.0.1:8001/v1", "fake")
+        with patch.object(loopback, "_post_chat", return_value={
+            "choices": [{"message": {"content": '{"answer_markdown": "Reviewed locally.", "citations": []}'}}],
+        }) as wire:
+            answer = run_grounded_qa(self.vault, "microscopy detector studies", backend="local", client=loopback)
+        self.assertEqual(answer["privacy_scope"], "local_only")
+        wire.assert_called_once()
+        self.assertIn(PAPER_QUOTE, json.dumps(wire.call_args.args[0]))
+        self.assertEqual(self.snapshot(), before)
+
+        config = read_vault_config(self.vault)
+        config["privacy"] = {**config.get("privacy", {}), "mcp_expose_local_only": True}
+        save_vault_config(self.vault, config)
+        trusted_before = self.snapshot()
+        self.assertIn(PAPER_QUOTE, self.mcp("reader", "wiki_show", topic="unregistered-detector")["data"]["content"])
+        self.assertEqual(self.snapshot(), trusted_before)
 
     def test_06_lint_reports_malformed_page_and_missing_bound_source(self):
         evidence_path = self.paper["evidence_path"]

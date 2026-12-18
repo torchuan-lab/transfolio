@@ -470,8 +470,6 @@ class _CompanionHandler(BaseHTTPRequestHandler):
                 period = q1("period", "daily")
                 date_val = q1("date")
                 week_val = q1("week")
-                auto_build = q1("auto_build", "1") in {"1", "true", "yes"}
-                include_captured = q1("include_captured", "1") in {"1", "true", "yes"}
                 show_skipped = q1("show_skipped", "1") in {"1", "true", "yes"}
                 data = show_briefing(
                     vault,
@@ -479,8 +477,6 @@ class _CompanionHandler(BaseHTTPRequestHandler):
                     date_value=date_val,
                     week_value=week_val,
                     show_skipped=show_skipped,
-                    auto_build=auto_build,
-                    include_captured=include_captured,
                 )
                 markdown = ""
                 highlights: list[dict[str, Any]] = []
@@ -681,7 +677,7 @@ class _CompanionHandler(BaseHTTPRequestHandler):
                     period=body.get("period") or "daily",
                     date_value=body.get("date"),
                     week_value=body.get("week"),
-                    force=bool(body.get("force", True)),
+                    force=body.get("force") is True,
                     include_captured=bool(body.get("include_captured", True)),
                     deterministic=True,
                 )
@@ -769,7 +765,7 @@ class _CompanionHandler(BaseHTTPRequestHandler):
                 include_new = body.get("include_new_topics")
                 backend = body.get("backend")
                 pi_model = body.get("pi_model")
-                build_brief = bool(body.get("build_briefing", True))
+                build_brief = body.get("build_briefing") is True
                 if topic_id is not None:
                     if not isinstance(topic_id, str):
                         raise WikiError(ErrorCode.INVALID_INPUT, "topic_id must be a string.")
@@ -787,6 +783,7 @@ class _CompanionHandler(BaseHTTPRequestHandler):
                         backend=backend,
                         pi_model=pi_model,
                         dry_run=dry_run,
+                        auto_publish=body.get("publish") is True,
                         build_briefing_after=build_brief,
                         progress_fn=emit,
                     )
@@ -815,7 +812,7 @@ class _CompanionHandler(BaseHTTPRequestHandler):
                         focus=focus,
                         backend=backend,
                         pi_model=pi_model,
-                        auto_publish=True,
+                        auto_publish=body.get("publish") is True,
                         progress_fn=emit,
                     )
 
@@ -825,6 +822,9 @@ class _CompanionHandler(BaseHTTPRequestHandler):
             if path == "/api/ask":
                 question = str(body.get("question") or "").strip()
                 mode = str(body.get("mode") or "qa")
+                include_sources = body.get("include_sources", False)
+                if not isinstance(include_sources, bool):
+                    raise WikiError(ErrorCode.INVALID_INPUT, "include_sources must be a boolean.")
                 backend = body.get("backend")
                 pi_model = body.get("pi_model")
                 if not question:
@@ -835,6 +835,7 @@ class _CompanionHandler(BaseHTTPRequestHandler):
                         vault,
                         question,
                         mode=mode,
+                        include_sources=include_sources,
                         backend=backend,
                         pi_model=pi_model,
                         progress_fn=emit,
@@ -844,19 +845,23 @@ class _CompanionHandler(BaseHTTPRequestHandler):
                 return
 
             if path == "/api/revert":
-                if body.get("confirm") is True:
+                confirm = body.get("confirm") is True
+                cancel = body.get("cancel") is True
+                if confirm or cancel:
                     prop_id = str(body.get("proposal_id") or "")
                     rev = int(body.get("revision") or 1)
                     seal = str(body.get("seal_sha256") or "")
-                    if not prop_id or not seal:
-                        raise WikiError(ErrorCode.INVALID_INPUT, "proposal_id and seal_sha256 are required to confirm revert.")
-                    res = publish_proposal(vault, prop_id, rev, seal)
-                    self._send_json({"ok": True, "data": res})
-                    return
-                if body.get("cancel") is True:
-                    prop_id = str(body.get("proposal_id") or "")
-                    rev = int(body.get("revision") or 1)
-                    res = reject_proposal(vault, prop_id, rev, reason="Cancelled in Companion UI")
+                    if confirm == cancel or not prop_id or (confirm and not seal):
+                        raise WikiError(ErrorCode.INVALID_INPUT, "Choose confirm or cancel and provide proposal_id and, to confirm, seal_sha256.")
+                    prop, _ = load_proposal(vault, prop_id, rev)
+                    if prop.get("operation") != "revert":
+                        raise WikiError(ErrorCode.INVALID_INPUT, "This revision is not a revert proposal.")
+                    if confirm:
+                        res = publish_proposal(vault, prop_id, rev, seal)
+                    elif prop["status"] == "rejected":
+                        res = prop
+                    else:
+                        res = reject_proposal(vault, prop_id, rev, reason="Cancelled in Companion UI")
                     self._send_json({"ok": True, "data": res})
                     return
                 commit = str(body.get("commit") or "").strip()

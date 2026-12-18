@@ -77,7 +77,7 @@ class DigestSpecEval(unittest.TestCase):
         name = INPUTS[kind]
         return import_local_file(
             self.vault, path or FIXTURES / name, kind=kind, source_id=source_id or kind,
-            title=kind.title(), original_url=MANIFEST[name]["origin"], language=language,
+            title=kind.title(), original_url=MANIFEST[name]["origin"], language=language, public_safe=True,
         )
 
     def manuscript(self, capture, body, *, depth="deep", target="zh-CN", wikilink=False):

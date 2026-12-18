@@ -7,8 +7,10 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
 import time
 from bisect import bisect_left, bisect_right
+from collections import Counter
 from contextlib import nullcontext
 from dataclasses import dataclass
 from heapq import nsmallest
@@ -33,10 +35,16 @@ from .model_client import (
 )
 from .privacy import (
     assert_endpoint_allowed,
+    assert_model_context_allowed,
+    current_model_scope,
     effective_reading_privacy,
     effective_source_privacy_by_id,
     effective_topic_privacy,
+    evidence_body_start,
+    model_context_privacy,
+    privacy_blocked_error,
     read_reading_metadata,
+    topic_links_are_local_only,
 )
 from .proposals import (
     _read_json,
@@ -50,7 +58,6 @@ from .scheduler import acquire_compute_lock
 from .vault import (
     Vault,
     atomic_write_text,
-    read_glossary,
     read_link_style,
     read_preferred_language,
     read_vault_config,
@@ -206,13 +213,14 @@ class PiModelClient:
         argv.extend(["--", user_prompt])
         return argv
 
-    def _invoke_pi(self, argv: list[str]) -> subprocess.CompletedProcess[str]:
+    def _invoke_pi(self, argv: list[str], *, cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
+        working_dir = cwd if cwd is not None else self.cwd
         if self._runner is not None:
-            return self._runner(argv, cwd=self.cwd, timeout=self.timeout_seconds)
+            return self._runner(argv, cwd=working_dir, timeout=self.timeout_seconds)
         try:
             return subprocess.run(
                 argv,
-                cwd=str(self.cwd) if self.cwd else None,
+                cwd=working_dir,
                 capture_output=True,
                 text=True,
                 timeout=self.timeout_seconds,
@@ -242,6 +250,7 @@ class PiModelClient:
         validator: Callable[[dict[str, Any]], list[str] | None] | None = None,
         max_repairs: int = 2,
         privacy_scope: str = "public",
+        check_payload: Callable[[Any], None] | None = None,
     ) -> Any:
         del temperature, max_tokens
         if privacy_scope == "local_only":
@@ -277,7 +286,12 @@ class PiModelClient:
             user_prompt = "\n\n".join(convo_parts).strip()
 
             argv = self._build_argv(system_prompt, user_prompt, allow_tools=False)
-            proc = self._invoke_pi(argv)
+            if check_payload:
+                with tempfile.TemporaryDirectory(prefix="folio-pi-") as directory:
+                    check_payload(argv[1:])
+                    proc = self._invoke_pi(argv, cwd=Path(directory))
+            else:
+                proc = self._invoke_pi(argv)
             parsed_stream = parse_pi_json_stream(proc.stdout or "")
             if parsed_stream["model"] and parsed_stream["model"] != "pi-default":
                 self.model = parsed_stream["model"]
@@ -407,11 +421,7 @@ def resolve_runtime_client(
         if isinstance(client_override, PiModelClient):
             enforce_local_backend(None)
             if privacy_scope == "local_only":
-                raise WikiError(
-                    ErrorCode.PRIVACY_BLOCKED,
-                    "Refusing to send local_only data to external pi runtime.",
-                    stage=task,
-                )
+                assert_model_context_allowed(None, (), privacy_scope=privacy_scope, stage=task)
             route = TaskRoute(
                 task=task,
                 slot="pi_runtime",
@@ -427,12 +437,7 @@ def resolve_runtime_client(
             )
             return route, client_override
         enforce_local_backend(client_override.endpoint)
-        assert_endpoint_allowed(
-            client_override.endpoint,
-            privacy_scope=privacy_scope,
-            target=client_override.slot,
-            stage=task,
-        )
+        assert_endpoint_allowed(client_override.endpoint, privacy_scope=privacy_scope, target=task, stage=task)
         local = is_loopback_url(client_override.endpoint)
         route = TaskRoute(
             task=task,
@@ -481,12 +486,7 @@ def resolve_runtime_client(
         return route, client
 
     if effective_backend == "pi":
-        if privacy_scope == "local_only":
-            raise WikiError(
-                ErrorCode.PRIVACY_BLOCKED,
-                f"Task '{task}' involves local_only evidence and cannot use external pi runtime; use --backend local.",
-                stage=task,
-            )
+        assert_model_context_allowed(None, (), privacy_scope=privacy_scope, stage=task)
         resolved = build_pi()
         if resolved is None:
             raise WikiError(
@@ -556,18 +556,7 @@ def resolve_runtime_client(
             return pi_resolved
 
     if privacy_scope == "local_only":
-        raise WikiError(
-            ErrorCode.PRIVACY_BLOCKED,
-            f"Task '{task}' involves local_only evidence and requires a configured local loopback model (llm_local).",
-            repair_hints={
-                "tried_slots": tried,
-                "suggested_actions": [
-                    "Run `folio model detect --apply` while oMLX or Ollama is running locally.",
-                    "Or configure llm_local via `folio model configure --slot llm_local --endpoint http://127.0.0.1:8001/v1 --model <model>`.",
-                ],
-            },
-            stage=task,
-        )
+        raise _local_runtime_unavailable(task)
 
     raise WikiError(
         ErrorCode.MODEL_UNAVAILABLE,
@@ -584,10 +573,52 @@ def resolve_runtime_client(
     )
 
 
-def _read_bounded_evidence_excerpt(evidence_path: Path, max_chars: int) -> str:
-    raw = evidence_path.read_text(encoding="utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
-    lines = raw.splitlines()
-    numbered = [f"L{idx}: {line}" for idx, line in enumerate(lines, start=1)]
+def _local_runtime_unavailable(task: str) -> WikiError:
+    return privacy_blocked_error(
+        reason="local_model_unavailable", target=task,
+        message="A configured local loopback model (llm_local) is required for this request.",
+        suggested_actions=[
+            "Run `folio model detect --apply` while oMLX or Ollama is running locally.",
+            "Read the published page with `folio show` or inspect the original with `folio evidence`.",
+        ],
+        stage=task,
+    )
+
+
+def chat_with_model_context(
+    client: Any, messages: list[dict[str, Any]], *, privacy_scope: str, stage: str,
+    current_scope: Callable[[], str] | None = None, vault: Vault | None = None,
+    head: str | None = None, execution_guard: Callable[[], None] | None = None, **options: Any,
+) -> Any:
+    def check_privacy(payload: Any) -> None:
+        endpoint = client.endpoint
+        scope = privacy_scope
+        if is_loopback_url(endpoint):
+            return
+        if scope == "public" and current_scope:
+            scope = current_scope()
+        assert_model_context_allowed(endpoint, payload, privacy_scope=scope, stage=stage, vault=vault, head=head)
+        if vault and head and (latest := vault.git_head()) != head:
+            assert_model_context_allowed(endpoint, payload, privacy_scope=scope, stage=stage, vault=vault, head=latest)
+
+    def check_payload(payload: Any) -> None:
+        check_privacy(payload)
+        if execution_guard:
+            execution_guard()
+
+    check_privacy(messages)
+    try:
+        return client.chat(messages, privacy_scope=privacy_scope, stage=stage, check_payload=check_payload, **options)
+    except WikiError as exc:
+        if privacy_scope == "local_only" and exc.error_code == ErrorCode.MODEL_UNAVAILABLE:
+            raise _local_runtime_unavailable(stage) from exc
+        raise
+
+
+def _read_bounded_evidence_excerpt(raw: str, max_chars: int) -> str:
+    start = evidence_body_start(raw)
+    lines = raw[start:].splitlines()
+    numbered = [f"L{idx}: {line}" for idx, line in enumerate(lines, start=raw.count("\n", 0, start) + 1)]
     joined = "\n".join(numbered)
     if len(joined) <= max_chars:
         return joined
@@ -609,43 +640,51 @@ def _build_sources_context(
     vault: Vault,
     sources: list[dict[str, Any]],
     *,
-    max_total_chars: int,
-) -> str:
+    include_notes: bool,
+    max_total_chars: int = 32000,
+) -> tuple[str, str]:
     if not sources:
-        return "(no bound sources)"
-    per_source = max(2400, max_total_chars // max(1, len(sources)))
+        return "(no bound sources)", "public"
+    per_source = max(2400, max_total_chars // len(sources))
     blocks: list[str] = []
+    privacy = "public"
     for src in sources:
         sid = src["source_id"]
         ver = src["version"]
-        title = src.get("title") or sid
-        kind = src.get("kind") or "article"
         ev_path = source_evidence_path(vault, sid, ver)
-        lib_dir = vault.library_dir / sid / ver
+        metadata = read_reading_metadata(vault, ev_path)
+        scope = effective_source_privacy_by_id(vault, sid, version=ver)
+        if scope == "local_only":
+            privacy = "local_only"
+        title = metadata.get("title") or (src.get("title") if scope == "local_only" else None) or sid
+        kind = metadata.get("kind") or src.get("kind") or "article"
         digest_note = ""
-        for fname in ("digest.md", "skim.md", "polished.md"):
-            cand = lib_dir / fname
-            if cand.is_file():
-                text = cand.read_text(encoding="utf-8", errors="replace").strip()
-                digest_budget = int(per_source * 0.45)
-                digest_note = text[:digest_budget] + ("\n...[truncated]" if len(text) > digest_budget else "")
-                break
+        if include_notes or scope == "local_only":
+            for fname in ("digest.md", "skim.md", "polished.md"):
+                cand = vault.checked_path(vault.library_dir / sid / ver / fname)
+                if cand.is_file():
+                    text = cand.read_text(encoding="utf-8", errors="replace").strip()
+                    digest_budget = int(per_source * 0.45)
+                    digest_note = text[:digest_budget] + ("\n...[truncated]" if len(text) > digest_budget else "")
+                    break
         ev_budget = per_source - len(digest_note)
-        ev_excerpt = _read_bounded_evidence_excerpt(ev_path, max(1400, ev_budget)) if ev_path.is_file() else ""
+        ev_text = ev_path.read_text(encoding="utf-8-sig", errors="replace") if ev_path.is_file() else ""
+        ev_excerpt = _read_bounded_evidence_excerpt(ev_text, max(1400, ev_budget))
         parts = [
             f"### Source: `{sid}` (version: `{ver}`, kind: `{kind}`)",
             f"Title: {title}",
             f"Relative Evidence Path from wiki/: `../sources/{sid}/{ver}/evidence.md`",
         ]
         if digest_note:
+            privacy = "local_only"
             parts.extend(["#### Existing Reading Notes (for synthesis context only — DO NOT quote from here)", digest_note])
         parts.extend(["#### Bound Evidence Excerpts (copy exact verbatim quotes ONLY from text after `L<n>: `)", ev_excerpt])
         blocks.append("\n\n".join(parts))
-    return "\n\n---\n\n".join(blocks)
+    return "\n\n---\n\n".join(blocks), privacy
 
 
-def _ensure_needs_review_status(candidate_markdown: str) -> str:
-    """Force frontmatter `status: needs_review` when a Dreaming conflict is flagged."""
+def _set_candidate_frontmatter(candidate_markdown: str, key: str, value: str) -> str:
+    """Set a host-enforced field before the candidate is sealed."""
     if not candidate_markdown.startswith("---\n"):
         return candidate_markdown
     end = candidate_markdown.find("\n---\n", 4)
@@ -653,15 +692,17 @@ def _ensure_needs_review_status(candidate_markdown: str) -> str:
         return candidate_markdown
     fm = candidate_markdown[4:end]
     rest = candidate_markdown[end:]
-    if re.search(r"(?m)^status\s*:", fm):
-        fm = re.sub(r"(?m)^status\s*:.*$", "status: needs_review", fm, count=1)
+    if re.search(rf"(?m)^{key}\s*:", fm):
+        fm = re.sub(rf"(?m)^{key}\s*:.*$", f"{key}: {value}", fm, count=1)
     else:
-        fm = fm.rstrip("\n") + "\nstatus: needs_review"
+        fm = fm.rstrip("\n") + f"\n{key}: {value}"
     return f"---\n{fm}{rest}"
 
 
-def _format_seal_error_feedback(exc: WikiError) -> str:
+def _format_seal_error_feedback(exc: WikiError, *, include_local_details: bool) -> str:
     hints = exc.repair_hints or {}
+    if not include_local_details:
+        return f"Validation failed with [{exc.error_code}]. Use only the evidence already in the prompt."
     lines = [f"Validation failed with [{exc.error_code}]: {exc.message}"]
     if closest := hints.get("closest_lines"):
         lines.append("Exact closest lines from the bound evidence (copy a verbatim substring of >= 8 non-whitespace chars from below):")
@@ -681,20 +722,22 @@ def _execute_verified_synthesis_loop(
     *,
     task: str,
     run_id: str,
-    topic_id: str,
     privacy_scope: str,
+    current_scope: Callable[[], str],
+    baseline_head: str,
     system_prompt: str,
     user_prompt: str,
     force_needs_review: bool = False,
     backend: str | None = None,
+    pi_model: str | None = None,
     client: ModelClient | None = None,
     max_repairs: int = 3,
-    auto_publish: bool = True,
+    auto_publish: bool = False,
     progress_fn: Callable[[str], None] | None = None,
     execution_guard: Callable[[], None] | None = None,
 ) -> dict[str, Any]:
     route, active_client = resolve_runtime_client(
-        vault, task, privacy_scope=privacy_scope, backend=backend, client_override=client
+        vault, task, privacy_scope=privacy_scope, backend=backend, pi_model=pi_model, client_override=client
     )
     run_dir = vault.checked_path(vault.runs_dir / run_id)
     candidate_path = run_dir / "candidate.md"
@@ -713,16 +756,19 @@ def _execute_verified_synthesis_loop(
         for attempt in range(max_repairs + 1):
             attempts = attempt + 1
             if progress_fn:
-                progress_fn(f"[runtime] {task} topic={topic_id} attempt={attempts}/{max_repairs + 1} model={active_client.model}")
+                progress_fn(f"[runtime] {task} attempt={attempts}/{max_repairs + 1} model={active_client.model}")
             if execution_guard:
                 execution_guard()
-            response = active_client.chat(
-                messages,
+            response = chat_with_model_context(
+                active_client, messages,
                 json_schema=_SYNTHESIS_SCHEMA,
                 temperature=0.1 if attempt == 0 else 0.0,
                 max_tokens=4096,
                 stage=task,
                 privacy_scope=privacy_scope,
+                current_scope=current_scope,
+                vault=vault, head=baseline_head,
+                execution_guard=execution_guard,
                 max_repairs=2,
             )
             candidate_md = str(response.get("candidate_markdown") or "").strip() + "\n"
@@ -730,7 +776,9 @@ def _execute_verified_synthesis_loop(
             has_conflict = bool(response.get("has_conflict")) or force_needs_review
             conflict_reason = str(response.get("conflict_reason") or "").strip()
             if has_conflict:
-                candidate_md = _ensure_needs_review_status(candidate_md)
+                candidate_md = _set_candidate_frontmatter(candidate_md, "status", "needs_review")
+            if privacy_scope == "local_only":
+                candidate_md = _set_candidate_frontmatter(candidate_md, "privacy_scope", "local_only")
 
             with vault.write_lock() if execution_guard else nullcontext():
                 if execution_guard:
@@ -743,7 +791,8 @@ def _execute_verified_synthesis_loop(
                     execution_guard()
                 if auto_publish:
                     receipt = seal_and_publish(
-                        vault, run_id, candidate_path, summary_path, model_id=active_client.model
+                        vault, run_id, candidate_path, summary_path, model_id=active_client.model,
+                        execution_guard=execution_guard,
                     )
                 else:
                     receipt = seal_proposal(
@@ -784,7 +833,7 @@ def _execute_verified_synthesis_loop(
                 }:
                     raise
                 if attempt < max_repairs:
-                    feedback = _format_seal_error_feedback(exc)
+                    feedback = _format_seal_error_feedback(exc, include_local_details=privacy_scope == "local_only")
                     messages.append({"role": "assistant", "content": json.dumps(response, ensure_ascii=False)})
                     messages.append(
                         {
@@ -817,16 +866,11 @@ def _execute_verified_synthesis_loop(
     raise last_error
 
 
-def _synthesis_system_prompt(target_language: str, link_style: str, glossary: dict[str, Any]) -> str:
+def _synthesis_system_prompt(target_language: str, link_style: str) -> str:
     link_instruction = (
         "Use Obsidian wikilinks like `[[sources/<id>/<version>/evidence|source]]`."
         if link_style == "obsidian_wikilink"
         else "Use relative Markdown links from `wiki/`, like `[evidence](../sources/<id>/<version>/evidence.md)`."
-    )
-    glossary_note = (
-        f"\nVault glossary (respect canonical spellings): {json.dumps(glossary, ensure_ascii=False)[:1500]}"
-        if glossary
-        else ""
     )
     return (
         "You are TransFolio's internal Personal Knowledge Agent. "
@@ -843,8 +887,32 @@ def _synthesis_system_prompt(target_language: str, link_style: str, glossary: di
         f"5. {link_instruction}\n"
         "6. Write 2-5 concise bullet points in `summary_markdown` explaining what changed.\n"
         "7. Return ONLY a JSON object matching the schema: `candidate_markdown`, `summary_markdown`, `has_conflict`, `conflict_reason`."
-        f"{glossary_note}"
     )
+
+
+def _synthesis_context_scope(
+    vault: Vault, prep: dict[str, Any], task: str, privacy: str, *, auto_publish_private: bool,
+) -> Callable[[], str]:
+    topics = [] if prep.get("is_new_topic") else [(prep["topic_id"], prep["base_commit"])]
+    if topics and privacy == "local_only" and (
+        prep.get("privacy_scope") != "local_only" or not auto_publish_private
+    ):
+        raise privacy_blocked_error(
+            reason="local_only_in_public_topic", target=task,
+            message="The model context requires explicitly promoting this published topic to local-only.",
+            suggested_actions=[
+                "Re-run synthesis with `--promote-topic-local-only` or use a separate private topic.",
+                "Read the published page with `folio show` or inspect the original with `folio evidence`.",
+            ],
+            stage=task,
+        )
+    sources = [(src["source_id"], src["version"]) for src in prep["sources"]]
+    return lambda: current_model_scope(vault, sources, topics)
+
+
+def _published_page_context(frontmatter: dict[str, Any], body: str, max_chars: int) -> str:
+    metadata = {key: frontmatter[key] for key in ("title", "summary", "tags") if key in frontmatter}
+    return f"{json.dumps(metadata, ensure_ascii=False)}\n\n{body}"[:max_chars]
 
 
 def run_topic_synthesis(
@@ -859,7 +927,7 @@ def run_topic_synthesis(
     pi_model: str | None = None,
     client: Any | None = None,
     max_repairs: int = 3,
-    auto_publish: bool = True,
+    auto_publish: bool = False,
     promote_topic_local_only: bool = False,
     progress_fn: Callable[[str], None] | None = None,
     execution_guard: Callable[[], None] | None = None,
@@ -878,43 +946,53 @@ def run_topic_synthesis(
         title=title,
         promote_topic_local_only=promote_topic_local_only,
     )
-    privacy = prep.get("privacy_scope") or (
-        "local_only"
-        if any(effective_source_privacy_by_id(vault, s["source_id"], version=s["version"]) == "local_only" for s in prep["sources"])
-        else "public"
-    )
-    route, active_client = resolve_runtime_client(
-        vault, "synthesize", privacy_scope=privacy, backend=backend, pi_model=pi_model, client_override=client
-    )
-    max_chars = max(8000, min(48000, int(route.max_context_tokens * 2.2)))
-    sources_ctx = _build_sources_context(vault, prep["sources"], max_total_chars=max_chars)
+    existing_section = ""
+    history_scope = "public"
+    recorded_private = False
+    if not prep.get("is_new_topic"):
+        _, existing_md, relation = published_baseline(vault, topic_id, prep["base_commit"])
+        frontmatter, body = parse_frontmatter(existing_md)
+        recorded_private = "local_only" in (relation.get("privacy_scope"), frontmatter.get("privacy_scope"))
+        history_scope = effective_topic_privacy(vault, relation, frontmatter=frontmatter)
+        if topic_links_are_local_only(vault, topic_id, prep["base_commit"], body[:8000], frontmatter=frontmatter):
+            history_scope = "local_only"
+        existing_section = (
+            "\n\n## Current Published Page (preserve verified historical context using Close, Don't Delete)\n\n"
+            + _published_page_context(frontmatter, body, 8000)
+        )
+    local = "local_only" in (history_scope, prep.get("privacy_scope")) or bool(focus)
+    sources_ctx, sources_privacy = _build_sources_context(vault, prep["sources"], include_notes=local)
+    privacy = "local_only" if local or sources_privacy == "local_only" else "public"
     target_language = read_preferred_language(vault)[0]
     link_style = read_link_style(vault)
-    glossary = read_glossary(vault)
     today = utc_now_iso()[:10]
 
-    existing_section = ""
-    if not prep.get("is_new_topic"):
-        _, existing_md, _ = published_baseline(vault, topic_id, prep["base_commit"])
-        existing_section = f"\n\n## Current Published Page (preserve verified historical context using Close, Don't Delete)\n\n{existing_md[:8000]}"
-
+    system_prompt = _synthesis_system_prompt(target_language, link_style)
     user_prompt = (
         f"Task: Create or update wiki topic `{topic_id}` (`type: {page_type}`, title: `{title}`, today: `{today}`).\n"
-        + (f"User/Agent focus: {focus}\n" if focus else "")
+        + (f"User/Agent focus: {focus}\n" if focus and privacy == "local_only" else "")
         + existing_section
         + f"\n\n## Bound Sources ({len(prep['sources'])})\n\n{sources_ctx}\n\n"
         "Set `has_conflict: true` ONLY if new evidence directly contradicts an existing core conclusion in the current page."
     )
+    if model_context_privacy(system_prompt, user_prompt, vault=vault, head=prep["base_commit"]) == "local_only":
+        privacy = "local_only"
+
     return _execute_verified_synthesis_loop(
         vault,
         task="synthesize",
         run_id=prep["run_id"],
-        topic_id=topic_id,
         privacy_scope=privacy,
-        system_prompt=_synthesis_system_prompt(target_language, link_style, glossary),
+        current_scope=_synthesis_context_scope(
+            vault, prep, "synthesize", privacy,
+            auto_publish_private=not auto_publish or recorded_private or promote_topic_local_only,
+        ),
+        baseline_head=prep["base_commit"],
+        system_prompt=system_prompt,
         user_prompt=user_prompt,
         backend=backend,
-        client=active_client,
+        pi_model=pi_model,
+        client=client,
         max_repairs=max_repairs,
         auto_publish=auto_publish,
         progress_fn=progress_fn,
@@ -929,24 +1007,27 @@ def run_dream_synthesis(
     add_source_ids: Iterable[str] = (),
     remove_source_ids: Iterable[str] = (),
     reason: str = "",
+    force_revision: bool = False,
     backend: str | None = None,
     pi_model: str | None = None,
     client: Any | None = None,
     max_repairs: int = 3,
-    auto_publish: bool = True,
+    auto_publish: bool = False,
     promote_topic_local_only: bool = False,
     progress_fn: Callable[[str], None] | None = None,
     execution_guard: Callable[[], None] | None = None,
 ) -> dict[str, Any]:
     """Run an autonomous Dreaming revision on a published topic via TransFolio's internal Runtime."""
+    additions = tuple(add_source_ids)
+    removals = tuple(remove_source_ids)
     prep = prepare_dream(
         vault,
         topic_id,
-        add_source_ids=add_source_ids,
-        remove_source_ids=remove_source_ids,
+        add_source_ids=additions,
+        remove_source_ids=removals,
         promote_topic_local_only=promote_topic_local_only,
     )
-    if prep.get("dream_status") == "no_changes" and not list(add_source_ids) and not list(remove_source_ids) and not reason:
+    if prep.get("dream_status") == "no_changes" and not (additions or removals or reason or force_revision):
         return {
             "status": "no_changes",
             "topic_id": topic_id,
@@ -960,16 +1041,18 @@ def run_dream_synthesis(
             repair_hints={"topic_id": topic_id, "citation_diagnostics": prep.get("citation_diagnostics", [])},
         )
 
-    privacy = prep.get("privacy_scope") or "public"
-    route, active_client = resolve_runtime_client(
-        vault, "dream_synthesize", privacy_scope=privacy, backend=backend, pi_model=pi_model, client_override=client
+    _, existing_md, relation = published_baseline(vault, topic_id, prep["base_commit"])
+    frontmatter, body = parse_frontmatter(existing_md)
+    recorded_private = "local_only" in (relation.get("privacy_scope"), frontmatter.get("privacy_scope"))
+    history_scope = effective_topic_privacy(vault, relation, frontmatter=frontmatter)
+    local = (
+        "local_only" in (history_scope, prep.get("privacy_scope"))
+        or topic_links_are_local_only(vault, topic_id, prep["base_commit"], body[:10000], frontmatter=frontmatter)
     )
-    _, existing_md, _ = published_baseline(vault, topic_id, prep["base_commit"])
-    max_chars = max(8000, min(48000, int(route.max_context_tokens * 2.2)))
-    sources_ctx = _build_sources_context(vault, prep["sources"], max_total_chars=max_chars)
+    sources_ctx, sources_privacy = _build_sources_context(vault, prep["sources"], include_notes=local)
+    privacy = "local_only" if local or sources_privacy == "local_only" else "public"
     target_language = read_preferred_language(vault)[0]
     link_style = read_link_style(vault)
-    glossary = read_glossary(vault)
     today = utc_now_iso()[:10]
 
     broken_citations = [
@@ -979,28 +1062,44 @@ def run_dream_synthesis(
     ]
     force_needs_review = bool(broken_citations) or prep.get("dream_status") == "needs_review"
 
+    diagnostics = prep.get("drift_report", [])
+    if privacy == "public":
+        diagnostics = [
+            {key: row[key] for key in ("citation_id", "source_id", "status") if key in row}
+            for row in diagnostics
+        ]
+    system_prompt = _synthesis_system_prompt(target_language, link_style)
+    existing_context = _published_page_context(frontmatter, body, 10000)
+    trigger_reason = reason if reason and privacy == "local_only" else prep.get("dream_status")
     user_prompt = (
         f"Task: Perform Dreaming evolution on published wiki topic `{topic_id}` (today: `{today}`).\n"
-        f"Trigger reason: {reason or prep.get('dream_status')}\n"
+        f"Trigger reason: {trigger_reason}\n"
         "Apply **Close, Don't Delete**: keep superseded claims with `superseded YYYY-MM-DD` and their original verified citations where available, "
         "then add the new evidence, boundaries, or counterarguments. "
         "If new evidence contradicts a core prior conclusion or a prior citation broke (`QUOTE_MISSING`/`SOURCE_REMOVED`), "
         "set `has_conflict: true`, explain in `conflict_reason`, and set frontmatter `status: needs_review`.\n\n"
-        f"## Current Published Page (`wiki/{topic_id}.md`)\n\n{existing_md[:10000]}\n\n"
-        f"## Drift & Citation Diagnostics\n\n```json\n{json.dumps(prep.get('drift_report', []), ensure_ascii=False, indent=2)[:4000]}\n```\n\n"
+        f"## Current Published Page (`wiki/{topic_id}.md`)\n\n{existing_context}\n\n"
+        f"## Drift & Citation Diagnostics\n\n```json\n{json.dumps(diagnostics, ensure_ascii=False, indent=2)[:4000]}\n```\n\n"
         f"## Bound Sources ({len(prep['sources'])})\n\n{sources_ctx}"
     )
+    if model_context_privacy(system_prompt, user_prompt, vault=vault, head=prep["base_commit"]) == "local_only":
+        privacy = "local_only"
     return _execute_verified_synthesis_loop(
         vault,
         task="dream_synthesize",
         run_id=prep["run_id"],
-        topic_id=topic_id,
         privacy_scope=privacy,
-        system_prompt=_synthesis_system_prompt(target_language, link_style, glossary),
+        current_scope=_synthesis_context_scope(
+            vault, prep, "dream_synthesize", privacy,
+            auto_publish_private=not auto_publish or recorded_private or promote_topic_local_only,
+        ),
+        baseline_head=prep["base_commit"],
+        system_prompt=system_prompt,
         user_prompt=user_prompt,
         force_needs_review=force_needs_review,
         backend=backend,
-        client=active_client,
+        pi_model=pi_model,
+        client=client,
         max_repairs=max_repairs,
         auto_publish=auto_publish,
         progress_fn=progress_fn,
@@ -1008,7 +1107,9 @@ def run_dream_synthesis(
     )
 
 
-def load_source_brief(vault: Vault, source_id: str) -> dict[str, Any] | None:
+def load_source_brief(
+    vault: Vault, source_id: str, *, public_model_context: bool = False,
+) -> dict[str, Any] | None:
     """Read compact metadata + optional triage/digest one-liner for a ready source."""
     reg_path = vault.checked_path(vault.source_registry_dir / f"{source_id}.json")
     if not reg_path.is_file():
@@ -1017,26 +1118,30 @@ def load_source_brief(vault: Vault, source_id: str) -> dict[str, Any] | None:
     if reg.get("status") != "ready" or not reg.get("current_version"):
         return None
     ver = str(reg["current_version"])
-    meta_path = vault.checked_path(vault.sources_dir / source_id / ver / "metadata.json")
-    meta = _read_json(meta_path) if meta_path.is_file() else {}
+    meta = read_reading_metadata(vault, source_evidence_path(vault, source_id, ver))
+    scope = effective_reading_privacy(vault, reg, meta, ver)
     return {
-        **_source_brief_fields(vault, source_id, ver, reg, meta),
-        "privacy_scope": effective_source_privacy_by_id(vault, source_id, version=ver),
+        **_source_brief_fields(
+            vault, source_id, ver, reg, meta,
+            include_notes=not public_model_context or scope == "local_only",
+        ),
+        "privacy_scope": scope,
     }
 
 
 def _source_brief_fields(
     vault: Vault, source_id: str, ver: str, reg: dict[str, Any], meta: dict[str, Any],
+    *, include_notes: bool = True,
 ) -> dict[str, Any]:
     lib_dir = vault.library_dir / source_id / ver
     triage_path = vault.checked_path(lib_dir / "triage.json")
-    triage = _read_json(triage_path) if triage_path.is_file() else {}
+    triage = _read_json(triage_path) if include_notes and triage_path.is_file() else {}
     one_liner = str(triage.get("one_liner") or "").strip()
     tags: list[str] = []
     if isinstance(meta.get("tags"), list):
         tags.extend(str(t) for t in meta["tags"] if isinstance(t, str))
     digest_path = vault.checked_path(lib_dir / "digest.md")
-    if digest_path.is_file():
+    if include_notes and digest_path.is_file():
         try:
             fm, _ = parse_frontmatter(digest_path.read_text(encoding="utf-8", errors="replace"))
             if not one_liner and isinstance(fm.get("description"), str):
@@ -1131,12 +1236,7 @@ def _qa_read_evidence(vault: Vault, source_id: str, version: str) -> tuple[str, 
         text = path.read_text(encoding="utf-8-sig")
     except (OSError, UnicodeError, WikiError):
         return None
-    body_start = 0
-    opener = re.match(r"(?:[ \t]*\n)*---[ \t]*\n", text)
-    if opener:
-        closer = re.compile(r"^---[ \t]*(?:\n|$)", re.MULTILINE).search(text, opener.end())
-        if closer:
-            body_start = closer.end()
+    body_start = evidence_body_start(text)
     body = text[body_start:]
     if not body.strip():
         return None
@@ -1178,7 +1278,8 @@ def _qa_supplemental_sources(
             if evidence is None:
                 continue
             text, line_offset, metadata = evidence
-            brief = _source_brief_fields(vault, sid, version, registry, metadata)
+            privacy = effective_reading_privacy(vault, registry, metadata, version)
+            brief = _source_brief_fields(vault, sid, version, registry, metadata, include_notes=privacy == "local_only")
         except (OSError, UnicodeError, WikiError):
             continue
         title = brief["title"].casefold()
@@ -1197,7 +1298,7 @@ def _qa_supplemental_sources(
             score + int(match is not None),
             has_notes,
             _QASource(sid, version, brief["title"], brief["kind"], text, [], line_offset,
-                      effective_reading_privacy(vault, registry, metadata, version),
+                      privacy,
                       (match.start() + match.end()) // 2 if match else None),
         )
 
@@ -1312,6 +1413,7 @@ def run_grounded_qa(
         match_filter=lambda fields: any(pattern.search(field) for pattern in patterns for field in fields),
     )
     grounded_topics: list[dict[str, Any]] = []
+    topic_versions: list[tuple[str, str]] = []
     topic_blocks: list[str] = []
     bound_sources: dict[tuple[str, str], dict[str, Any]] = {}
     bound_topics: dict[tuple[str, str], list[str]] = {}
@@ -1325,9 +1427,12 @@ def run_grounded_qa(
         except WikiError:
             continue
         frontmatter = topic_data["frontmatter"]
-        if effective_topic_privacy(vault, relation, frontmatter=frontmatter) == "local_only":
-            has_local_only = True
         title = frontmatter.get("title") or tid
+        if effective_topic_privacy(vault, relation, frontmatter=frontmatter) == "local_only" or topic_links_are_local_only(
+            vault, tid, topic_data["git_head"], str(topic_data.get("body") or ""), frontmatter={"title": title},
+        ):
+            has_local_only = True
+        topic_versions.append((tid, topic_data["git_head"]))
         grounded_topics.append(
             {
                 "topic_id": tid,
@@ -1359,7 +1464,8 @@ def run_grounded_qa(
             except WikiError:
                 registry = {"privacy_scope": "local_only"}
             sources.append(_QASource(
-                sid, ver, src.get("title") or sid, src.get("kind") or "article",
+                sid, ver, metadata.get("title") or src.get("title") or sid,
+                metadata.get("kind") or src.get("kind") or "article",
                 body, bound_topics[sid, ver], line_offset, effective_reading_privacy(vault, registry, metadata, ver),
             ))
         if len(sources) == 6:
@@ -1381,13 +1487,7 @@ def run_grounded_qa(
             "runtime": {"status": "empty_vault"},
         }
 
-    has_local_only |= any(source.privacy_scope == "local_only" for source in sources)
-    privacy = "local_only" if has_local_only else "public"
-    route, active_client = resolve_runtime_client(
-        vault, "qa", privacy_scope=privacy, backend=backend, pi_model=pi_model, client_override=client
-    )
-    max_chars = max(8000, min(42000, int(route.max_context_tokens * 2.0)))
-    per_source = max(2400, max_chars // len(sources))
+    per_source = max(2400, 32000 // len(sources))
     manifest = {
         (source.source_id, source.version): _qa_fragments(source, per_source) for source in sources
     }
@@ -1406,7 +1506,7 @@ def run_grounded_qa(
         f"Mode instruction: {_QA_MODE_PROMPTS[mode]}\n"
         "Rules:\n"
         "1. Rely ONLY on the provided published wiki topics and source excerpts. Label any supplemental evidence as outside the matched topics.\n"
-        "2. Tag claims inline with `[S1]`, `[S2]`, etc., and include each cited item in the `citations` array with exact `source_id`, `version`, and a verbatim `quote` (>= 8 non-whitespace chars copied from the `L<n>: ` lines of one fragment).\n"
+        "2. Tag claims inline with plain `[S1]`, `[S2]`, etc. Include exactly one row per cited ID, with the same `id`, exact `source_id`, `version`, and a verbatim `quote` (>= 8 non-whitespace chars copied from the `L<n>: ` lines of one fragment).\n"
         "3. Apply Unslop: zero generic intros, hype, or fluff. Distinguish verified facts from inference.\n"
         "4. Return ONLY valid JSON matching the schema (`answer_markdown`, `citations`)."
     )
@@ -1416,34 +1516,51 @@ def run_grounded_qa(
         + f"## Source Evidence Excerpts\n\n{sources_ctx}"
     )
 
+    has_local_only |= any(source.privacy_scope == "local_only" for source in sent_sources.values())
+    head = vault.git_head()
+    privacy = "local_only" if has_local_only else model_context_privacy(system_prompt, user_prompt, vault=vault, head=head)
+    route, active_client = resolve_runtime_client(
+        vault, "qa", privacy_scope=privacy, backend=backend, pi_model=pi_model, client_override=client
+    )
+
     if progress_fn:
         progress_fn(f"[qa] mode={mode} model={active_client.model} topics={len(grounded_topics)} sources={len(sent_sources)}")
 
     lock_ctx = acquire_compute_lock() if route.requires_compute_lock and client is None else nullcontext()
     with lock_ctx:
-        raw = active_client.chat(
+        raw = chat_with_model_context(
+            active_client,
             [{"role": "system", "content": system_prompt}, {"role": "user", "content": user_prompt}],
             json_schema=_QA_SCHEMA,
             temperature=0.1,
             max_tokens=3072,
             stage="qa",
             privacy_scope=privacy,
+            current_scope=lambda: current_model_scope(vault, sent_sources, topic_versions),
+            vault=vault, head=head,
             max_repairs=2,
         )
 
-    verified_citations: list[dict[str, Any]] = []
-    for item in raw.get("citations") or []:
-        if not isinstance(item, dict):
-            continue
+    answer = str(raw.get("answer_markdown") or "").strip()
+    # Links and examples in code are not inline citations.
+    prose = re.sub(
+        r"\A---\n.*?\n---\n|<!--.*?-->|^(`{3,})[a-zA-Z0-9_-]*[^\S\n]*\n.*?(?:^\1[^\n]*|\Z)|`[^`\n]+`"
+        r"|\[\[[^\n]*?\]\]|\[[^\]\n]+\]\([^\n)]*\)",
+        " ", answer.replace("\r\n", "\n"), flags=re.DOTALL | re.MULTILINE,
+    )
+    mentioned_ids = set(re.findall(r"(?<![\\\[])\[(S[1-9][0-9]*)\](?![\](])", prose))
+    rows = [(str(item.get("id") or ""), item) for item in raw.get("citations") or [] if isinstance(item, dict)]
+    counts = Counter(cid.strip() for cid, _ in rows)
+    citations: list[dict[str, Any]] = []
+    for cid, item in rows:
         sid = str(item.get("source_id") or "").strip()
         ver = str(item.get("version") or "").strip()
         quote = str(item.get("quote") or "").strip()
-        cid = str(item.get("id") or f"S{len(verified_citations) + 1}").strip()
         if not sid or not ver or not quote:
             continue
         key = (sid, ver)
         loc = None
-        if len("".join(quote.split())) >= 8:
+        if cid in mentioned_ids and counts[cid] == 1 and len("".join(quote.split())) >= 8:
             for fragment in manifest.get(key, ()):
                 if match := locate_quote_in_text(fragment.text, quote):
                     loc = (fragment.line_start + match[0] - 1, fragment.line_start + match[1] - 1)
@@ -1454,7 +1571,7 @@ def run_grounded_qa(
             topic_id = source.topic_ids[0]
         elif not source or not source.topic_ids:
             topic_id = ""
-        verified_citations.append(
+        citations.append(
             {
                 "id": cid,
                 "source_id": sid,
@@ -1469,8 +1586,8 @@ def run_grounded_qa(
         )
 
     return {
-        "answer_markdown": str(raw.get("answer_markdown") or "").strip(),
-        "citations": verified_citations,
+        "answer_markdown": answer,
+        "citations": citations,
         "mode": mode,
         "grounded_topics": grounded_topics,
         "grounded_sources": [
