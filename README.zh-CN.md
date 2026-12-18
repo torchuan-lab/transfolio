@@ -175,6 +175,18 @@ claude plugin install transfolio@transfolio
 - **网页文章、本地 PDF 与受限平台专属降级**：自动跟跳安全 `<meta http-equiv="refresh">` 重定向并提取干净 Markdown 正文与 `## Page N` 分页 PDF；遇到微信公众号、X、登录墙或扫描 PDF 时给出平台专属的一步 `folio import` 降级指引（绝不保存明文登录凭证）。
 - 敏感资料可用 `folio capture <url> --local-only` 或 `folio import <file> --kind <kind> --local-only` 标记为本地专属。将其加入已发布的公开主题需运行 `folio prepare <topic> --source <id> --promote-topic-local-only`；MCP 默认隐藏本地专属内容（`privacy.mcp_expose_local_only = false`）。
 
+**本地文件上传（未发布源码）。** 网页上传默认标记为 `local_only`。如允许已配置的外部模型后续处理某份文件，请点击「导入文件」旁的「选项」并确认本次授权，或传入 JSON 布尔值 `public_safe: true`。旧请求传 `local_only: false` 时，仍按仅本地处理，除非本次也明确授权。重新导入时保留来源或版本已有的仅本地限制。链接采集使用独立的隐私设置。
+
+使用非 ASCII 文件名的新导入会获得不同的自动来源 ID。重新导入可沿用已有 ID。升级会保留已有 ID、资料归属和隐私标记。
+
+#### 检查旧版网页上传
+
+此前的网页源码预览版可能将上传默认标记为 `public`，升级会保留已有标记。先暂停可能把库内资料发给外部模型的任务。[前往英文说明并展开「Run the local upload audit」](./README.md#check-older-web-uploads)。将命令中的 `/path/to/vault` 换成自己的 Vault 目录，再在本机终端用 Python 3.11 或更新版本运行。
+
+只读命令只输出候选来源 ID 和版本，优先列出符合旧网页上传路径特征的记录，即使临时文件已删除。它也列出其他公开导入，跳过已标记为仅本地的来源。请将清单及资料留在本机核对来源、授权及是否曾经外传。如提示扫描不完整，请另行检查未能读取的记录。复核前只在本机查阅，或使用已确认在本机运行的模型。
+
+先备份 Vault，再按原 ID 逐条重新导入确认应仅本地处理的原文件。例如运行 `folio --vault "/path/to/vault" import "<file>" --kind article --source-id "<source-id>" --local-only`，按文件选择 `article`、`paper` 或 `transcript`，并确认返回的 `privacy_scope` 为 `local_only`。此操作保留旧版本，也可能新增版本。找不到原件时，继续将该来源排除在外部处理之外。
+
 ---
 
 ## 浏览你的知识库（支持 Obsidian、Notion、Logseq 与任意 Markdown 工具）
@@ -356,6 +368,8 @@ folio recover
 对固定来源版本做完整翻译时，在整理稿旁撰写 `translation.md`。用 `translation_mode: full` 撰写完整目标语言译文，或用 `translation_mode: bilingual` 逐段对照原文与译文。`folio validate-translation` 从 frontmatter 读取模式，也可传 `--mode full` 或 `--mode bilingual`。`full` MCP profile 提供 `wiki_validate_translation`，`bridge` 和 `reader` 可使用 CLI。校验报告 `translation_validation.json` 与译文同目录。排版与修复步骤见 [digest 技能说明](skills/digest/SKILL.md#write-and-validate-a-standalone-translation)。
 
 整理稿默认使用标准 Markdown 相对链接。偏好 Obsidian 双链时，在 Vault 的 `.knowledge-wiki/config.json` 中设置 `"link_style": "obsidian_wikilink"`。校验器兼容两种链接。可在 `.knowledge-wiki/glossary.json` 中提供拼写纠正和翻译时保留的术语，例如 `{"terms": {"Black well": "Blackwell"}, "whitelist": ["Blackwell"]}`。
+
+在未发布源码中，自动精读交给外部执行器时，Vault 的全局词表留在本机。每次生成使用独立的临时工作区。校验重试沿用该来源版本的同一套受限输入。使用 0.1.4 时，如果词表含私密术语，请仅在本机精读。
 
 #### 订阅公司投资者关系源
 

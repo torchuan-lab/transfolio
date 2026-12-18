@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **External deep-digest privacy** — Keep the Vault glossary, local file URLs, and unrelated metadata out of external prompts and temporary workspaces. Apply the same input limits to validation retries.
+- **Web upload privacy** — Mark file uploads local-only by default. Require permission for each upload sent for external model processing and preserve existing local-only restrictions on reimport. Older flags stay in place, with read-only review steps in the README.
+
 ## [0.1.4] - 2026-12-17
 
 Includes all features and fixes prepared in `0.1.3` (whose tag was halted before PyPI publication by the Linux runner `XDG_CONFIG_HOME` test-isolation gate).
