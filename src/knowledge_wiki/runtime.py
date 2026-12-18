@@ -287,8 +287,8 @@ class PiModelClient:
 
             argv = self._build_argv(system_prompt, user_prompt, allow_tools=False)
             if check_payload:
-                check_payload(argv[1:])
                 with tempfile.TemporaryDirectory(prefix="folio-pi-") as directory:
+                    check_payload(argv[1:])
                     proc = self._invoke_pi(argv, cwd=Path(directory))
             else:
                 proc = self._invoke_pi(argv)
@@ -588,9 +588,9 @@ def _local_runtime_unavailable(task: str) -> WikiError:
 def chat_with_model_context(
     client: Any, messages: list[dict[str, Any]], *, privacy_scope: str, stage: str,
     current_scope: Callable[[], str] | None = None, vault: Vault | None = None,
-    head: str | None = None, **options: Any,
+    head: str | None = None, execution_guard: Callable[[], None] | None = None, **options: Any,
 ) -> Any:
-    def check_payload(payload: Any) -> None:
+    def check_privacy(payload: Any) -> None:
         endpoint = client.endpoint
         scope = privacy_scope
         if is_loopback_url(endpoint):
@@ -601,7 +601,12 @@ def chat_with_model_context(
         if vault and head and (latest := vault.git_head()) != head:
             assert_model_context_allowed(endpoint, payload, privacy_scope=scope, stage=stage, vault=vault, head=latest)
 
-    check_payload(messages)
+    def check_payload(payload: Any) -> None:
+        check_privacy(payload)
+        if execution_guard:
+            execution_guard()
+
+    check_privacy(messages)
     try:
         return client.chat(messages, privacy_scope=privacy_scope, stage=stage, check_payload=check_payload, **options)
     except WikiError as exc:
@@ -763,6 +768,7 @@ def _execute_verified_synthesis_loop(
                 privacy_scope=privacy_scope,
                 current_scope=current_scope,
                 vault=vault, head=baseline_head,
+                execution_guard=execution_guard,
                 max_repairs=2,
             )
             candidate_md = str(response.get("candidate_markdown") or "").strip() + "\n"

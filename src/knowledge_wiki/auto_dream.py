@@ -413,9 +413,12 @@ def _ai_route_candidates(
                 ((t["topic_id"], commit) for t in topics),
             ),
             vault=vault, head=commit,
+            execution_guard=before_route,
             max_repairs=1,
         )
     except WikiError as exc:
+        if exc.stage == "dream_admission":
+            raise
         info = {"status": "failed", "reason": exc.error_code, "error_code": exc.error_code}
         if actions := (exc.repair_hints or {}).get("suggested_actions"):
             info["suggested_actions"] = actions

@@ -19,6 +19,7 @@ from knowledge_wiki.auto_digest import PiDigestRunner, resolve_digest_runner
 from knowledge_wiki.auto_dream import (
     _ai_route_candidates,
     configure_dream,
+    dream_queue_path,
     dream_state_path,
     run_auto_dream,
     scan_dream_candidates,
@@ -618,6 +619,145 @@ class TestRuntimeAndAutoDream(unittest.TestCase):
         self.assertEqual(result["skipped_reason"], "dream_disabled")
         self.assertEqual(router.calls, [])
         self.assertFalse((self.vault.state_dir / "dream-queue.json").exists())
+
+    def test_auto_dream_rechecks_admission_before_router_fallback_and_repair(self) -> None:
+        self._dream_cluster()
+        head = self.vault.git_head()
+        router_reply = json.dumps({"topic_matches": [], "new_topic_candidates": []})
+
+        def check_case(status: int | None, *, preview: bool) -> None:
+            with self.subTest(status=status, preview=preview):
+                configure_dream(self.vault, enabled=not preview)
+                router = ModelClient("https://model.example.invalid/v1", "fake", timeout_seconds=1)
+                schema_attempts = []
+
+                def send(payload, _headers):
+                    schema_attempts.append("response_format" in payload)
+                    if len(schema_attempts) == 1:
+                        configure_dream(self.vault, enabled=False)
+                        if status:
+                            raise HTTPError(router.endpoint, status, "Schema rejected", {}, None)
+                        return {"choices": [{"message": {"content": "Invalid JSON"}}]}
+                    return {"choices": [{"message": {"content": router_reply}}]}
+
+                with patch.object(router, "_post_chat", side_effect=send):
+                    result = run_auto_dream(self.vault, use_ai_router=True, router_client=router, dry_run=preview)
+                if preview:
+                    self.assertEqual(schema_attempts, [True, False])
+                    self.assertEqual(result["scanned"]["ai_router"]["status"], "ok")
+                    self.assertTrue(result["planned"])
+                else:
+                    self.assertEqual(schema_attempts, [True])
+                    self.assertEqual(result["skipped_reason"], "dream_disabled")
+                self.assertEqual(result["executed"], [])
+                self.assertFalse(dream_queue_path(self.vault).exists())
+                self.assertFalse(dream_state_path(self.vault).exists())
+                self.assertEqual(self.vault.git_head(), head)
+
+        for status, preview in ((400, False), (422, False), (None, False), (400, True)):
+            check_case(status, preview=preview)
+
+    def test_auto_dream_rechecks_admission_before_first_pi_send_and_repair(self) -> None:
+        self._dream_cluster()
+
+        def check_case(*, disable_before_first_send: bool) -> None:
+            with self.subTest(disable_before_first_send=disable_before_first_send):
+                configure_dream(self.vault, enabled=True)
+                calls = []
+
+                def run_pi(argv, *, cwd, timeout):
+                    calls.append(argv)
+                    self.assertFalse(cwd.is_relative_to(self.vault.root))
+                    self.assertGreater(timeout, 0)
+                    configure_dream(self.vault, enabled=False)
+                    output = json.dumps({"type": "message_end", "message": {
+                        "role": "assistant", "stopReason": "stop",
+                        "content": [{"type": "text", "text": "Invalid JSON"}],
+                    }})
+                    return subprocess.CompletedProcess(argv, 0, output, "")
+
+                router = PiModelClient(cwd=self.vault.root, executable="pi", runner=run_pi)
+                build_argv = router._build_argv
+
+                def prepare_argv(*args, **kwargs):
+                    argv = build_argv(*args, **kwargs)
+                    if disable_before_first_send:
+                        configure_dream(self.vault, enabled=False)
+                    return argv
+
+                with patch.object(router, "_build_argv", side_effect=prepare_argv):
+                    result = run_auto_dream(self.vault, use_ai_router=True, router_client=router)
+                self.assertEqual(len(calls), 0 if disable_before_first_send else 1)
+                self.assertEqual(result["skipped_reason"], "dream_disabled")
+                self.assertFalse(dream_queue_path(self.vault).exists())
+                self.assertFalse(dream_state_path(self.vault).exists())
+
+        check_case(disable_before_first_send=True)
+        check_case(disable_before_first_send=False)
+
+    def test_auto_dream_rechecks_synthesis_retries_and_counts_success_once(self) -> None:
+        quote = "Crystal lattice observations are independently reproducible."
+        sources = [
+            self._add_source(f"crystal-{index}", "Crystal Lattice Measurements", quote + "\n")
+            for index in range(3)
+        ]
+        topic_id = scan_dream_candidates(self.vault)["candidates"][0]["topic_id"]
+        candidate = (
+            f"---\ntype: synthesis\ntitle: {topic_id.title()}\nsummary: Measured lattice.\n"
+            "tags: [lattice]\nstatus: active\ntimestamp: \"2026-12-17\"\n---\n\n"
+            "Crystal lattice measurements [S1].\n\n## Sources\n\n"
+            f"- [S1] `crystal-0` (`{sources[0]['version']}`): \"{quote}\"\n"
+        )
+        reply = json.dumps({
+            "candidate_markdown": candidate, "summary_markdown": "Verified.",
+            "has_conflict": False, "conflict_reason": "",
+        })
+        head = self.vault.git_head()
+
+        def check_case(status: int | None, *, disable: bool) -> None:
+            with self.subTest(status=status, disable=disable):
+                configure_dream(self.vault, enabled=True, max_topics_per_day=1)
+                model = ModelClient("http://127.0.0.1:11434/v1", "fake", timeout_seconds=1)
+                schema_attempts = []
+                queue_at_first_send = []
+
+                def send(payload, _headers):
+                    schema_attempts.append("response_format" in payload)
+                    if len(schema_attempts) == 1:
+                        queue_at_first_send.append(dream_queue_path(self.vault).read_bytes())
+                        if disable:
+                            configure_dream(self.vault, enabled=False)
+                        if status:
+                            raise HTTPError(model.endpoint, status, "Schema rejected", {}, None)
+                    if len(schema_attempts) == 1 or (not disable and len(schema_attempts) == 2):
+                        return {"choices": [{"message": {"content": "Invalid JSON"}}]}
+                    return {"choices": [{"message": {"content": reply}}]}
+
+                with patch.object(model, "_post_chat", side_effect=send):
+                    result = run_auto_dream(self.vault, use_ai_router=False, client=model, auto_publish=True)
+                self.assertEqual(dream_queue_path(self.vault).read_bytes(), queue_at_first_send[0])
+                state = json.loads(dream_state_path(self.vault).read_text(encoding="utf-8"))
+                if disable:
+                    self.assertEqual(schema_attempts, [True])
+                    self.assertEqual(result["failed"][0]["error_code"], ErrorCode.RESOURCE_GUARD_BLOCKED)
+                    self.assertEqual(result["executed"], [])
+                    self.assertEqual(result["budget"]["daily_used"], 0)
+                    self.assertEqual(state["daily_counts"], {})
+                    self.assertEqual(state["topic_cooldowns"], {})
+                    self.assertEqual(state["recent_runs"][-1]["executed_count"], 0)
+                    self.assertFalse(list(self.vault.runs_dir.glob("*/candidate.md")))
+                    self.assertEqual(self.vault.git_head(), head)
+                else:
+                    self.assertEqual(schema_attempts, [True, False, False])
+                    self.assertEqual(result["failed"], [])
+                    self.assertEqual(len(result["executed"]), 1)
+                    self.assertTrue(result["executed"][0]["auto_published"])
+                    self.assertEqual(result["budget"]["daily_used"], 1)
+                    self.assertEqual(list(state["daily_counts"].values()), [1])
+                    self.assertNotEqual(self.vault.git_head(), head)
+
+        for status, disable in ((422, True), (None, True), (400, False)):
+            check_case(status, disable=disable)
 
     def test_auto_dream_cross_process_lease_releases_after_failed_synthesis(self) -> None:
         self._dream_cluster()
