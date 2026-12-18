@@ -1107,7 +1107,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--auto-build",
         action="store_true",
         default=argparse.SUPPRESS,
-        help="Automatically build the issue deterministically if it does not exist yet.",
+        help="Explicitly allow a deterministic build if the issue is missing.",
     )
     briefing.add_argument(
         "--include-captured",
@@ -1116,14 +1116,14 @@ def build_parser() -> argparse.ArgumentParser:
         help="With --auto-build, include newly captured sources without local triage/skim.",
     )
     briefing_sub = briefing.add_subparsers(dest="briefing_action")
-    briefing_show = briefing_sub.add_parser("show", help="Read an existing issue.")
+    briefing_show = briefing_sub.add_parser("show", help="Read an issue without building by default.")
     _add_briefing_options(briefing_show)
     briefing_show.add_argument("--show-skipped", action="store_true", default=argparse.SUPPRESS)
     briefing_show.add_argument(
         "--auto-build",
         action="store_true",
         default=argparse.SUPPRESS,
-        help="Automatically build the issue deterministically if it does not exist yet.",
+        help="Explicitly allow a deterministic build if the issue is missing.",
     )
     briefing_show.add_argument(
         "--include-captured",

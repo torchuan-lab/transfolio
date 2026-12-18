@@ -609,14 +609,24 @@ class CompanionWebServerTests(unittest.TestCase):
         self.assertIn(status, (403, 404))
 
     def test_read_endpoints_and_config_update(self) -> None:
-        status, _, raw = self._request("GET", "/api/bootstrap")
+        with (
+            patch("knowledge_wiki.web_server.get_model_status", return_value={"slots": {}}),
+            patch("knowledge_wiki.web_server.asr_status", return_value={}),
+        ):
+            status, _, raw = self._request("GET", "/api/bootstrap")
         self.assertEqual(status, 200)
         boot = json.loads(raw)["data"]
         self.assertEqual(boot["status"]["topics_count"], 1)
         self.assertEqual(boot["config"]["autonomy_mode"], "autonomous")
 
-        # Briefing auto-build + auto_published_updates + review-file
-        status, _, raw = self._request("GET", "/api/briefing?period=daily&auto_build=1&include_captured=1")
+        # Explicitly build the issue before inspecting published updates.
+        status, _, raw = self._request(
+            "POST", "/api/briefing/build",
+            body={"period": "daily"},
+            headers={"X-TransFolio-Token": self.server.auth_token},
+        )
+        self.assertEqual(status, 200, raw)
+        status, _, raw = self._request("GET", "/api/briefing?period=daily")
         self.assertEqual(status, 200)
         brief = json.loads(raw)["data"]
         self.assertTrue(brief["exists"])
@@ -671,6 +681,74 @@ class CompanionWebServerTests(unittest.TestCase):
         for mode in ("notify", "capture", "skim", "digest"):
             self.assertIn(f'"{mode}"', app_js)
         self.assertNotIn('["notify", "capture", "auto"]', app_js)
+
+    def test_briefing_gets_are_read_only_and_explicit_build_reuses_issue(self) -> None:
+        root = Path(self._tmp.name) / "empty-vault"
+        init_vault(root, attachments_dir=root / "attachments", preferred_language="en")
+        vault = self.server.vault = load_vault(root)
+
+        def snapshot():
+            return {
+                path.relative_to(root).as_posix(): path.read_bytes()
+                for path in root.rglob("*") if path.is_file()
+            }
+
+        head, before = vault.git_head(), snapshot()
+        daily = "/api/briefing?period=daily&date=2026-01-02"
+        legacy = daily + "&auto_build=1&include_captured=1"
+        paths = (daily, legacy, "/api/briefing?period=weekly&week=2026-W01", daily)
+        with patch("knowledge_wiki.briefing._local_client") as model:
+            with (
+                patch("knowledge_wiki.briefing.build_briefing") as core_build,
+                patch("knowledge_wiki.web_server.build_briefing") as web_build,
+                patch("knowledge_wiki.web_server.get_model_status", return_value={"slots": {}}),
+                patch("knowledge_wiki.web_server.asr_status", return_value={}),
+            ):
+                for path in ("/", "/api/bootstrap", "/api/sources", "/"):
+                    status, _, raw = self._request("GET", path)
+                    self.assertEqual(status, 200, raw)
+                for path in paths:
+                    status, _, raw = self._request("GET", path)
+                    self.assertEqual(status, 200, raw)
+                    data = json.loads(raw)["data"]
+                    self.assertFalse(data["exists"])
+                    self.assertEqual(data["markdown"], "")
+                    self.assertTrue(data["command_hint"])
+                core_build.assert_not_called()
+                web_build.assert_not_called()
+            self.assertEqual(before, snapshot())
+            self.assertEqual(head, vault.git_head())
+
+            body = {"period": "daily", "date": "2026-01-02"}
+            headers = {"X-TransFolio-Token": self.server.auth_token}
+            status, _, raw = self._request("POST", "/api/briefing/build", body=body, headers=headers)
+            self.assertEqual(status, 200, raw)
+            self.assertEqual(json.loads(raw)["data"]["key"], "2026-01-02")
+            built = snapshot()
+            self.assertEqual(
+                {path for path in built if built[path] != before.get(path)},
+                {
+                    vault.relpath(vault.lock_path),
+                    "briefings/daily/2026-01-02.md",
+                    "briefings/_index.md",
+                    ".knowledge-wiki/briefings/daily/2026-01-02.json",
+                    "START_HERE.md",
+                },
+            )
+            status, _, raw = self._request("GET", legacy)
+            self.assertEqual(status, 200, raw)
+            self.assertIn("2026-01-02", json.loads(raw)["data"]["markdown"])
+            self.assertEqual(built, snapshot())
+            for options in ({}, {"force": "false"}):
+                status, _, raw = self._request("POST", "/api/briefing/build", body={**body, **options}, headers=headers)
+                self.assertEqual(status, 200, raw)
+                self.assertTrue(json.loads(raw)["data"]["reused"])
+                self.assertEqual(built, snapshot())
+            status, _, raw = self._request("POST", "/api/briefing/build", body={**body, "force": True}, headers=headers)
+            self.assertEqual(status, 200, raw)
+            self.assertFalse(json.loads(raw)["data"].get("reused"))
+            model.assert_not_called()
+            self.assertEqual(head, vault.git_head())
 
     def _completed_source_job(self, path: str, body: dict[str, Any]) -> dict[str, Any]:
         status, _, raw = self._request(

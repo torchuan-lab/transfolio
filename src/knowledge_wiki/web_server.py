@@ -470,8 +470,6 @@ class _CompanionHandler(BaseHTTPRequestHandler):
                 period = q1("period", "daily")
                 date_val = q1("date")
                 week_val = q1("week")
-                auto_build = q1("auto_build", "1") in {"1", "true", "yes"}
-                include_captured = q1("include_captured", "1") in {"1", "true", "yes"}
                 show_skipped = q1("show_skipped", "1") in {"1", "true", "yes"}
                 data = show_briefing(
                     vault,
@@ -479,8 +477,6 @@ class _CompanionHandler(BaseHTTPRequestHandler):
                     date_value=date_val,
                     week_value=week_val,
                     show_skipped=show_skipped,
-                    auto_build=auto_build,
-                    include_captured=include_captured,
                 )
                 markdown = ""
                 highlights: list[dict[str, Any]] = []
@@ -681,7 +677,7 @@ class _CompanionHandler(BaseHTTPRequestHandler):
                     period=body.get("period") or "daily",
                     date_value=body.get("date"),
                     week_value=body.get("week"),
-                    force=bool(body.get("force", True)),
+                    force=body.get("force") is True,
                     include_captured=bool(body.get("include_captured", True)),
                     deterministic=True,
                 )

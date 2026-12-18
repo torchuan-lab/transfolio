@@ -538,25 +538,24 @@ async function openSourceArtifactView(sourceId, artifactKind = "digest") {
 
 async function loadBriefingView() {
   const ws = document.getElementById("workspace");
-  ws.innerHTML = '<div class="loading-sheet"><div class="spinner"></div><p>正在为你准备今日晨报…</p></div>';
-  const qs = new URLSearchParams({
-    period: state.briefing.period,
-    auto_build: "1",
-    include_captured: "1",
-    show_skipped: "1",
-  });
-  if (state.briefing.key) {
-    qs.set(state.briefing.period === "weekly" ? "week" : "date", state.briefing.key);
+  ws.innerHTML = '<div class="loading-sheet"><div class="spinner"></div><p>正在加载简报…</p></div>';
+  const { period, key } = state.briefing;
+  const isCurrent = () => state.view === "briefing" && state.briefing.period === period && state.briefing.key === key;
+  const qs = new URLSearchParams({ period, show_skipped: "1" });
+  if (key) {
+    qs.set(period === "weekly" ? "week" : "date", key);
   }
   try {
     const data = await apiGet(`/api/briefing?${qs}`);
+    if (!isCurrent()) return;
     state.briefing.data = data;
-    state.briefing.key = data.key || "";
     const autoCount = (data.memory_health?.auto_published_updates || []).length;
     document.getElementById("nav-badge-briefing").textContent = autoCount > 0 ? `${autoCount} 新` : "";
     renderBriefingView();
+    state.briefing.key = data.key || "";
   } catch (err) {
-    ws.innerHTML = `<div class="view-wrap"><div class="empty-state">加载晨报失败：${escapeHtml(err.message)}</div></div>`;
+    if (!isCurrent()) return;
+    ws.innerHTML = `<div class="view-wrap"><div class="empty-state">加载简报失败：${escapeHtml(err.message)}</div></div>`;
   }
 }
 
@@ -565,7 +564,8 @@ function renderBriefingView() {
   const d = state.briefing.data;
   if (!d) return;
 
-  const keys = (d.available_keys && d.available_keys[state.briefing.period]) || [];
+  const archivedKeys = d.available_keys?.[d.period] || [];
+  const keys = archivedKeys.length && !archivedKeys.includes(d.key) ? [d.key, ...archivedKeys] : archivedKeys;
   const stats = d.collection_summary || {};
   const mem = d.memory_health || {};
   const autoUpdates = mem.auto_published_updates || [];
@@ -693,11 +693,12 @@ function renderBriefingView() {
                  </select>`
               : ""
           }
-          <button type="button" class="btn-subtle btn-sm" id="btn-rebuild-briefing">↻ 重建本期</button>
-          <button type="button" class="btn-primary btn-sm" id="btn-go-dream">✦ 运行 Dreaming</button>
+          <button type="button" class="btn-subtle btn-sm" id="btn-rebuild-briefing">${d.exists ? "更新本期" : "构建本期"}</button>
+          ${d.exists ? '<button type="button" class="btn-primary btn-sm" id="btn-go-dream">✦ 运行 Dreaming</button>' : ""}
         </div>
       </header>
 
+      ${d.exists ? `
       <div class="stat-strip">
         <div class="stat-tile">
           <div class="stat-label">本期发现资料</div>
@@ -734,6 +735,7 @@ function renderBriefingView() {
               </div>`
         }
       </section>
+      ` : '<div class="empty-state">本期简报尚未生成。</div>'}
     </div>
   `;
 
@@ -753,22 +755,27 @@ function renderBriefingView() {
     };
   }
 
-  document.getElementById("btn-rebuild-briefing").onclick = async () => {
+  const buildButton = document.getElementById("btn-rebuild-briefing");
+  buildButton.onclick = async () => {
+    buildButton.disabled = true;
     try {
-      await apiPost("/api/briefing/build", {
-        period: state.briefing.period,
-        [state.briefing.period === "weekly" ? "week" : "date"]: state.briefing.key || undefined,
-        force: true,
+      const result = await apiPost("/api/briefing/build", {
+        period: d.period,
+        [d.period === "weekly" ? "week" : "date"]: d.key,
         include_captured: true,
       });
-      showToast("晨报已重建", state.briefing.key || "最新一期", "ok");
-      await loadBriefingView();
+      showToast(result.reused ? "简报已是最新" : "简报已生成", d.key, "ok");
+      if (state.view === "briefing" && state.briefing.period === d.period && state.briefing.key === d.key) {
+        await loadBriefingView();
+      }
     } catch (err) {
-      showToast("重建失败", err.message, "err");
+      showToast("构建失败", err.message, "err");
+    } finally {
+      buildButton.disabled = false;
     }
   };
 
-  document.getElementById("btn-go-dream").onclick = () => switchView("dream");
+  document.getElementById("btn-go-dream")?.addEventListener("click", () => switchView("dream"));
   const emptyBtn = document.getElementById("btn-empty-go-sources");
   if (emptyBtn) emptyBtn.onclick = () => switchView("sources");
 

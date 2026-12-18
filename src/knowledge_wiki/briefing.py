@@ -258,6 +258,7 @@ def show_briefing(
     auto_build: bool = False,
     include_captured: bool = False,
 ) -> dict[str, Any]:
+    """Read a pinned issue, or build it on explicit opt-in when missing."""
     actual, _, _, key = _period_key(period, date_value, week_value)
     with read_briefing_lock(vault):
         issue, _ = _artifact_paths(vault, actual, key)
@@ -280,7 +281,6 @@ def show_briefing(
                 date_value=date_value,
                 week_value=week_value,
                 show_skipped=True,
-                auto_build=False,
             )
             return {**shown, "auto_built": True}
         return {**built, "auto_built": True}
