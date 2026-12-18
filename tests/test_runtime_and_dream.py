@@ -13,6 +13,7 @@ import unittest
 from datetime import datetime
 from pathlib import Path
 from unittest.mock import patch
+from urllib.error import HTTPError
 
 from knowledge_wiki.auto_digest import PiDigestRunner, resolve_digest_runner
 from knowledge_wiki.auto_dream import (
@@ -30,6 +31,7 @@ from knowledge_wiki.proposals import prepare_ingest
 from knowledge_wiki.publish import seal_and_publish
 from knowledge_wiki.runtime import (
     PiModelClient,
+    chat_with_model_context,
     parse_pi_json_stream,
     resolve_runtime_client,
     run_dream_synthesis,
@@ -49,6 +51,7 @@ class _FakeRuntimeClient:
     def __init__(self, responses: list[dict], *, model: str = "fake-strong", provider: str = "anthropic"):
         self._responses = list(responses)
         self.calls: list[list[dict]] = []
+        self.privacy_scopes: list[str] = []
         self.endpoint = "https://api.anthropic.com/v1"
         self.model = model
         self.provider = provider
@@ -58,6 +61,7 @@ class _FakeRuntimeClient:
 
     def chat(self, messages, **_kwargs):
         self.calls.append(list(messages))
+        self.privacy_scopes.append(_kwargs["privacy_scope"])
         if not self._responses:
             raise AssertionError("FakeRuntimeClient ran out of scripted responses")
         return self._responses.pop(0)
@@ -73,6 +77,7 @@ class TestRuntimeAndAutoDream(unittest.TestCase):
             self.vault_path,
             attachments_dir=self.root / "attachments",
             preferred_language="zh-CN",
+            autonomy_mode="autonomous",
         )
         self.vault = load_vault(self.vault_path)
 
@@ -220,7 +225,7 @@ class TestRuntimeAndAutoDream(unittest.TestCase):
             ]
         )
         synth = run_topic_synthesis(
-            self.vault, "jepa-world-models", ["src-jepa-1"], title="JEPA World Models", client=client
+            self.vault, "jepa-world-models", ["src-jepa-1"], title="JEPA World Models", client=client, auto_publish=True,
         )
         self.assertTrue(synth["auto_published"])
         self.assertEqual(synth["runtime"]["attempts"], 2)
@@ -246,9 +251,10 @@ class TestRuntimeAndAutoDream(unittest.TestCase):
             ]
         )
         dream_res = run_dream_synthesis(
-            self.vault, "jepa-world-models", add_source_ids=["src-jepa-2"], client=dream_client
+            self.vault, "jepa-world-models", add_source_ids=["src-jepa-2"], client=dream_client, auto_publish=True,
         )
         self.assertTrue(dream_res["auto_published"])
+        self.assertTrue(dream_res["needs_review"])
         self.assertTrue(dream_res["runtime"]["has_conflict"])
         published_text = (self.vault.wiki_dir / "jepa-world-models.md").read_text(encoding="utf-8")
         self.assertIn("status: needs_review", published_text)
@@ -321,6 +327,7 @@ class TestRuntimeAndAutoDream(unittest.TestCase):
             max_topics=2,
             use_ai_router=False,
             build_briefing_after=True,
+            auto_publish=True,
             client=synth_client,
         )
         self.assertEqual(len(run_res["executed"]), 2, run_res)
@@ -440,7 +447,7 @@ class TestRuntimeAndAutoDream(unittest.TestCase):
     def test_semantic_router_uses_only_source_ids_sent_to_model(self) -> None:
         sources = [{
             "source_id": f"src-{i}", "title": f"Test source {i}", "kind": "article",
-            "tags": [], "one_liner": "Synthetic excerpt", "privacy_scope": "public",
+            "tags": [], "one_liner": "Synthetic excerpt", "privacy_scope": "local_only" if i == 30 else "public",
         } for i in range(31)]
         client = _FakeRuntimeClient([{
             "topic_matches": [{"topic_id": "crystal", "source_ids": ["src-3", "src-30"], "reason": "related"}],
@@ -452,6 +459,7 @@ class TestRuntimeAndAutoDream(unittest.TestCase):
         )
         metadata = json.loads(client.calls[0][1]["content"])["recent_sources"]
         self.assertEqual(len(metadata), 30)
+        self.assertEqual(client.privacy_scopes, ["public"])
         self.assertNotIn("src-30", {row["source_id"] for row in metadata})
         self.assertEqual(matches[0]["source_ids"], ["src-3"])
         self.assertEqual(clusters, [])
@@ -469,7 +477,7 @@ class TestRuntimeAndAutoDream(unittest.TestCase):
         local.endpoint = "http://127.0.0.1:8001/v1"
         run_topic_synthesis(
             self.vault, "private-project", ["private-history"], title="Private project",
-            client=local, promote_topic_local_only=True,
+            client=local, promote_topic_local_only=True, auto_publish=True,
         )
         relation_path = self.vault.topic_relations_dir / "private-project.json"
         relation = json.loads(relation_path.read_text(encoding="utf-8"))
@@ -488,6 +496,113 @@ class TestRuntimeAndAutoDream(unittest.TestCase):
         self.assertEqual(blocked["ai_router"]["error_code"], ErrorCode.PRIVACY_BLOCKED)
         self.assertEqual(external.calls, [])
         self.assertEqual(self._dream_snapshot(), before)
+        local = _FakeRuntimeClient([{"topic_matches": [], "new_topic_candidates": []}])
+        local.endpoint = "http://127.0.0.1:8001/v1"
+        with patch("knowledge_wiki.auto_dream._recent_ready_sources", side_effect=public_only):
+            allowed = scan_dream_candidates(self.vault, use_ai_router=True, client=local)
+            with patch("knowledge_wiki.runtime.detect_pi_runtime") as pi:
+                no_model = scan_dream_candidates(self.vault, use_ai_router=True)
+        self.assertEqual(allowed["ai_router"]["status"], "ok")
+        self.assertEqual(local.privacy_scopes, ["local_only"])
+        self.assertIn(secret, json.dumps(local.calls))
+        self.assertEqual(no_model["ai_router"]["error_code"], ErrorCode.PRIVACY_BLOCKED)
+        self.assertIn("folio evidence", " ".join(no_model["ai_router"]["suggested_actions"]))
+        pi.assert_not_called()
+
+    def test_synthesis_excludes_unused_local_metadata_and_rechecks_source_on_repair(self) -> None:
+        marker = "SYNTHETIC_UNUSED_SOURCE_CONTEXT_59"
+        quote = "Public lattice observation at https://example.org/paper#results."
+        source = self._add_source(
+            "public-lattice", "Public lattice experiment", f"---\nprivate_notes: {marker}\n---\n{quote}\n",
+        )
+        sid, version = source["source_id"], source["version"]
+        library = self.vault.library_dir / sid / version
+        library.mkdir(parents=True)
+        (library / "digest.md").write_text(marker, encoding="utf-8")
+        atomic_write_json(self.vault.state_dir / "glossary.json", {"private": marker})
+        metadata = (self.vault.root / source["evidence_path"]).with_name("metadata.json")
+        fields = json.loads(metadata.read_text(encoding="utf-8"))
+        atomic_write_json(metadata, {**fields, "details": {"annotation": marker}})
+        bad = (
+            "---\ntitle: Public lattice\nsummary: Measured lattice.\ntags: [lattice]\n---\n"
+            f'An observation [S1].\n\n## Sources\n\n- [S1] `{sid}` (`{version}`): "Invented lattice quote."\n'
+        )
+        remote = _FakeRuntimeClient([
+            {"candidate_markdown": bad, "summary_markdown": "Draft."},
+            {"candidate_markdown": bad.replace("Invented lattice quote.", quote), "summary_markdown": "Verified."},
+        ])
+        run_topic_synthesis(
+            self.vault, "public-lattice", [sid], title="Public lattice", backend="api",
+            client=remote, auto_publish=False,
+        )
+        self.assertEqual(remote.privacy_scopes, ["public", "public"])
+        self.assertNotIn(marker, json.dumps(remote.calls))
+        self.assertIn(quote, json.dumps(remote.calls))
+        self.assertIn("QUOTE_NOT_FOUND", json.dumps(remote.calls[1]))
+
+        remote = _FakeRuntimeClient([{"candidate_markdown": bad, "summary_markdown": "Draft."}])
+        original_chat = remote.chat
+
+        def change_scope(messages, **options):
+            result = original_chat(messages, **options)
+            atomic_write_json(metadata, {**fields, "privacy_scope": "local_only"})
+            return result
+
+        with patch.object(remote, "chat", side_effect=change_scope), self.assertRaises(WikiError) as blocked:
+            run_topic_synthesis(
+                self.vault, "race-lattice", [sid], title="Changing permissions", backend="api",
+                client=remote, auto_publish=False,
+            )
+        self.assertEqual(blocked.exception.error_code, ErrorCode.PRIVACY_BLOCKED)
+        self.assertEqual(remote.privacy_scopes, ["public"])
+
+    def test_final_http_and_pi_payloads_are_checked_on_retry(self) -> None:
+        messages = [{"role": "user", "content": "Use findings from https://example.org/article#public."}]
+        schema = {"type": "object", "properties": {"answer": {"type": "string"}}}
+        marker = "SYNTHETIC_LOCAL_REPAIR_38"
+        model = ModelClient("https://model.example.invalid/v1", "fake")
+        response = {"choices": [{"message": {"content": '{"answer": "first draft"}'}}]}
+        schema_error = HTTPError(model.endpoint, 400, "Unknown schema", {}, io.BytesIO())
+        http_payloads = []
+
+        def post_json(payload, _headers):
+            http_payloads.append(json.loads(json.dumps(payload)))
+            if len(http_payloads) == 1:
+                raise schema_error
+            return response
+
+        with patch.object(model, "_post_chat", side_effect=post_json) as wire:
+            with self.assertRaises(WikiError) as blocked:
+                chat_with_model_context(
+                    model, messages, privacy_scope="public", stage="qa", json_schema=schema,
+                    validator=lambda _: [f"Remove /tmp/{marker} from the reply."],
+                )
+        self.assertEqual(blocked.exception.error_code, ErrorCode.PRIVACY_BLOCKED)
+        self.assertEqual(wire.call_count, 2)
+        self.assertIn("response_format", http_payloads[0])
+        self.assertNotIn("response_format", http_payloads[1])
+        self.assertNotIn(marker, json.dumps(http_payloads))
+
+        seen = []
+
+        def run_pi(argv, *, cwd, timeout):
+            self.assertFalse(cwd.is_relative_to(self.vault.root))
+            self.assertEqual(list(cwd.iterdir()), [])
+            self.assertGreater(timeout, 0)
+            seen.append((argv, cwd))
+            output = json.dumps({"type": "message_end", "message": {
+                "role": "assistant", "stopReason": "stop",
+                "content": [{"type": "text", "text": f"Invalid JSON with /tmp/{marker}"}],
+            }})
+            return subprocess.CompletedProcess(argv, 0, output, "")
+
+        pi = PiModelClient(cwd=self.vault.root, executable="pi", runner=run_pi)
+        with self.assertRaises(WikiError) as blocked:
+            chat_with_model_context(pi, messages, privacy_scope="public", stage="qa", json_schema=schema)
+        self.assertEqual(blocked.exception.error_code, ErrorCode.PRIVACY_BLOCKED)
+        self.assertEqual(len(seen), 1)
+        self.assertNotIn(marker, json.dumps(seen[0][0]))
+        self.assertFalse(seen[0][1].exists())
 
     def test_auto_dream_rechecks_admission_after_resolving_semantic_backend(self) -> None:
         self._dream_cluster()
@@ -574,6 +689,53 @@ with patch('knowledge_wiki.auto_dream._ai_route_candidates', side_effect=Asserti
 
         updated = configure_dream(self.vault, cooldown_hours=6)
         self.assertEqual(updated["cooldown_hours"], 6)
+
+
+    def test_schema_fallback_rechecks_linked_topic_privacy_before_resending(self) -> None:
+        linked_topic = "linked-private-canary-913"
+        referring_topic = "public-chronology"
+
+        def publish_topic(topic: str, source_id: str, related: str = "") -> dict:
+            quote = f"Verified synthetic report for {source_id}."
+            source = self._add_source(source_id, topic, quote + "\n")
+            prep = prepare_ingest(self.vault, topic, [source_id], title=topic)
+            run_dir = self.vault.runs_dir / prep["run_id"]
+            candidate = run_dir / "candidate.md"
+            candidate.write_text(
+                f"---\ntitle: {topic}\nsummary: Synthetic chronology.\ntags: [chronology]\n---\n\n"
+                f"Claim [S1].\n\n{related}\n\n## Sources\n\n"
+                f'- [S1] `{source_id}` (`{source["version"]}`): "{quote}"\n',
+                encoding="utf-8",
+            )
+            summary = run_dir / "summary.md"
+            summary.write_text("Initial revision.\n", encoding="utf-8")
+            seal_and_publish(self.vault, prep["run_id"], candidate, summary)
+            return source
+
+        linked = publish_topic(linked_topic, "referenced-source")
+        publish_topic(referring_topic, "public-source", f"Related history [[wiki/{linked_topic}]]")
+        metadata_path = (self.vault.root / linked["evidence_path"]).with_name("metadata.json")
+        metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+        head = self.vault.git_head()
+        client = ModelClient("https://model.example.invalid/v1", "synthetic")
+
+        def reject_schema_after_privacy_change(payload, _headers):
+            if "response_format" not in payload:
+                self.fail("The schema fallback resent a link after its target became local-only.")
+            self.assertIn(linked_topic, json.dumps(payload))
+            atomic_write_json(metadata_path, {**metadata, "privacy_scope": "local_only"})
+            raise HTTPError(client.endpoint, 400, "Unknown schema", {}, io.BytesIO())
+
+        with (
+            patch.object(client, "_post_chat", side_effect=reject_schema_after_privacy_change) as wire,
+            self.assertRaises(WikiError) as blocked,
+        ):
+            run_topic_synthesis(
+                self.vault, referring_topic, ["public-source"], title=referring_topic, backend="api", client=client,
+            )
+        self.assertEqual(blocked.exception.error_code, ErrorCode.PRIVACY_BLOCKED)
+        wire.assert_called_once()
+        self.assertEqual(self.vault.git_head(), head)
 
 
 if __name__ == "__main__":

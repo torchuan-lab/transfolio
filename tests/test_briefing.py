@@ -131,13 +131,18 @@ class BriefingTest(unittest.TestCase):
 
     def test_read_alias_and_missing_are_read_only(self):
         head, before = self.vault.git_head(), self.snapshot()
-        code, payload = self.cli(
-            "briefing", "--period", "weekly", "--week", "2026-W01"
-        )
-        self.assertEqual(code, 0)
-        self.assertEqual(payload["data"]["key"], "2026-W01")
-        self.assertFalse(payload["data"]["exists"])
-        self.assertIn("build --week", payload["data"]["command_hint"])
+        with (
+            patch("knowledge_wiki.briefing.build_briefing") as build,
+            patch("knowledge_wiki.briefing._local_client") as model,
+        ):
+            for action in ((), ("show",)):
+                code, payload = self.cli("briefing", *action, "--week", "2026-W01")
+                self.assertEqual(code, 0)
+                self.assertEqual(payload["data"]["key"], "2026-W01")
+                self.assertFalse(payload["data"]["exists"])
+                self.assertIn("build --week", payload["data"]["command_hint"])
+            build.assert_not_called()
+            model.assert_not_called()
         self.assertEqual(before, self.snapshot())
         self.assertEqual(head, self.vault.git_head())
         for args in (
@@ -149,6 +154,23 @@ class BriefingTest(unittest.TestCase):
             code, error = self.cli("briefing", "show", *args)
             self.assertEqual(code, 2)
             self.assertEqual(error["error_code"], ErrorCode.INVALID_INPUT)
+
+    def test_show_auto_build_is_explicit_and_reuses_the_existing_issue(self):
+        with patch("knowledge_wiki.briefing._local_client") as model:
+            head = self.vault.git_head()
+            args = ("briefing", "show", "--date", "2026-01-02", "--auto-build")
+            code, payload = self.cli(*args)
+            self.assertEqual(code, 0)
+            self.assertTrue(payload["data"]["auto_built"])
+            self.assertTrue(self.issue("2026-01-02").is_file())
+            before = self.snapshot()
+            code, payload = self.cli(*args)
+            self.assertEqual(code, 0)
+            self.assertTrue(payload["data"]["exists"])
+            self.assertNotIn("auto_built", payload["data"])
+            model.assert_not_called()
+            self.assertEqual(before, self.snapshot())
+            self.assertEqual(head, self.vault.git_head())
 
     def test_builds_week_from_versioned_records_and_reads_pinned_view(self):
         ready = self.source("alpha", "2025-12-29T12:00:00+00:00")

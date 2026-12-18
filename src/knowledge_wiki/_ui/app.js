@@ -13,7 +13,7 @@ const state = {
   bootstrap: null,
   briefing: { period: "daily", key: "", data: null, loading: false },
   wiki: { topics: [], pending: [], recent: [], lint: null, activeId: null, activeTopic: null },
-  dream: { scan: null, lastRun: null, aiRouter: false, backend: "auto", maxTopics: null, buildBriefing: true },
+  dream: { scan: null, lastRun: null, aiRouter: false, backend: "auto", maxTopics: null },
   sources: {
     subtab: "library",
     items: [],
@@ -188,7 +188,7 @@ function renderRailStatus(boot) {
   document.getElementById("brand-version").textContent = `v${boot.version || ""} · Local Desk`;
   document.getElementById("nav-badge-wiki").textContent = String(st.topics_count ?? 0);
   document.getElementById("nav-badge-sources").textContent = String(st.sources_count ?? 0);
-  document.getElementById("rail-autonomy-chip").textContent = cfg.autonomy_mode || "autonomous";
+  document.getElementById("rail-autonomy-chip").textContent = cfg.autonomy_mode || "supervised";
 
   const vpath = document.getElementById("rail-vault-path");
   vpath.textContent = st.vault_path || "";
@@ -254,6 +254,8 @@ async function refreshBootstrap() {
 // Slide-Over Right Verbatim Evidence Drawer
 // ---------------------------------------------------------------------------
 
+let drawerRequest = 0;
+
 async function openEvidenceDrawer({
   sourceId,
   version = null,
@@ -273,6 +275,10 @@ async function openEvidenceDrawer({
     : "VERBATIM EVIDENCE";
   document.getElementById("drawer-title").textContent = "正在载入逐字原文…";
   document.getElementById("drawer-meta").innerHTML = "";
+  document.getElementById("drawer-range").textContent = "";
+  document.getElementById("btn-drawer-prev").disabled = true;
+  document.getElementById("btn-drawer-next").disabled = true;
+  document.getElementById("btn-drawer-open-digest").hidden = true;
   document.getElementById("drawer-body").innerHTML =
     '<div class="loading-sheet"><div class="spinner"></div></div>';
 
@@ -300,6 +306,7 @@ async function openEvidenceDrawer({
 }
 
 async function loadDrawerWindow(params) {
+  const request = ++drawerRequest;
   const { sourceId, version, highlightStart, highlightEnd } = state.drawer;
   const qs = new URLSearchParams();
   if (version) qs.set("version", version);
@@ -309,6 +316,7 @@ async function loadDrawerWindow(params) {
 
   try {
     const data = await apiGet(`/api/sources/${encodeURIComponent(sourceId)}/evidence?${qs}`);
+    if (request !== drawerRequest) return;
     state.drawer.startLine = data.start_line;
     state.drawer.endLine = data.end_line;
     state.drawer.totalLines = data.total_lines;
@@ -347,12 +355,14 @@ async function loadDrawerWindow(params) {
       if (target) target.scrollIntoView({ block: "center", behavior: "smooth" });
     }
   } catch (err) {
+    if (request !== drawerRequest) return;
     document.getElementById("drawer-body").innerHTML =
       `<div class="empty-state">无法加载原文：${escapeHtml(err.message)}</div>`;
   }
 }
 
 function closeEvidenceDrawer() {
+  drawerRequest++;
   document.getElementById("evidence-drawer").hidden = true;
   document.getElementById("evidence-backdrop").hidden = true;
 }
@@ -361,20 +371,24 @@ function closeEvidenceDrawer() {
 // Generic Editorial Modal (Diff / Revert / Settings / Synthesis / Episodes)
 // ---------------------------------------------------------------------------
 
+let modalRequest = 0;
+
 function openModal({ kicker = "", title = "", bodyHtml = "", footHtml = "" }) {
   document.getElementById("modal-kicker").textContent = kicker;
   document.getElementById("modal-title").textContent = title;
   document.getElementById("modal-body").innerHTML = bodyHtml;
   document.getElementById("modal-foot").innerHTML = footHtml;
   document.getElementById("modal-backdrop").hidden = false;
+  return ++modalRequest;
 }
 
 function closeModal() {
+  modalRequest++;
   document.getElementById("modal-backdrop").hidden = true;
 }
 
 async function openReviewFileModal(reviewPath, title) {
-  openModal({
+  const request = openModal({
     kicker: "AUTO-PUBLISH DIFF REVIEW",
     title: title || "变更差异审查",
     bodyHtml: '<div class="loading-sheet"><div class="spinner"></div><p>正在读取差异报告…</p></div>',
@@ -383,22 +397,25 @@ async function openReviewFileModal(reviewPath, title) {
   document.getElementById("modal-dismiss").onclick = closeModal;
   try {
     const data = await apiGet(`/api/review-file?path=${encodeURIComponent(reviewPath)}`);
+    if (request !== modalRequest) return;
     document.getElementById("modal-body").innerHTML = `<div class="prose">${renderMarkdown(data.review_markdown, { citations: false })}</div>`;
   } catch (err) {
+    if (request !== modalRequest) return;
     document.getElementById("modal-body").innerHTML = `<div class="empty-state">${escapeHtml(err.message)}</div>`;
   }
 }
 
 async function openProposalReviewModal(proposalId, revision) {
-  openModal({
+  const request = openModal({
     kicker: `PROPOSAL REVIEW · ${proposalId} r${revision}`,
-    title: "提案差异与引文核验",
+    title: "待批准的本地 Wiki 提案",
     bodyHtml: '<div class="loading-sheet"><div class="spinner"></div></div>',
     footHtml: '<button class="btn-subtle" id="modal-dismiss">关闭</button>',
   });
   document.getElementById("modal-dismiss").onclick = closeModal;
   try {
     const data = await apiGet(`/api/proposals/${encodeURIComponent(proposalId)}/${revision}/review`);
+    if (request !== modalRequest) return;
     document.getElementById("modal-body").innerHTML = `<div class="prose">${renderMarkdown(data.review_markdown, { citations: false })}</div>`;
     document.getElementById("modal-foot").innerHTML = `
       <button class="btn-danger" id="btn-prop-reject">拒绝</button>
@@ -406,26 +423,34 @@ async function openProposalReviewModal(proposalId, revision) {
       <button class="btn-primary" id="btn-prop-publish">批准并发布</button>
     `;
     document.getElementById("modal-dismiss").onclick = closeModal;
-    document.getElementById("btn-prop-reject").onclick = async () => {
-      await apiPost("/api/proposals/decision", { action: "reject", proposal_id: proposalId, revision });
-      closeModal();
-      showToast("已拒绝提案", proposalId, "ok");
-      await loadWikiView();
+    const reject = document.getElementById("btn-prop-reject");
+    const publish = document.getElementById("btn-prop-publish");
+    const decide = async (action) => {
+      if (request !== modalRequest || publish.disabled) return;
+      reject.disabled = publish.disabled = true;
+      try {
+        await apiPost("/api/proposals/decision", { action, proposal_id: proposalId, revision });
+        showToast(action === "publish" ? "已批准发布" : "已拒绝提案", proposalId, "ok");
+        if (request !== modalRequest) return;
+        closeModal();
+        if (action === "publish") await refreshBootstrap();
+        await loadWikiView();
+      } catch (err) {
+        showToast("提案操作失败", err.message, "err");
+      } finally {
+        if (request === modalRequest) reject.disabled = publish.disabled = false;
+      }
     };
-    document.getElementById("btn-prop-publish").onclick = async () => {
-      await apiPost("/api/proposals/decision", { action: "publish", proposal_id: proposalId, revision });
-      closeModal();
-      showToast("已批准发布", proposalId, "ok");
-      await refreshBootstrap();
-      await loadWikiView();
-    };
+    reject.onclick = () => decide("reject");
+    publish.onclick = () => decide("publish");
   } catch (err) {
+    if (request !== modalRequest) return;
     document.getElementById("modal-body").innerHTML = `<div class="empty-state">${escapeHtml(err.message)}</div>`;
   }
 }
 
 async function startSafeRevertFlow(commit, label) {
-  openModal({
+  const request = openModal({
     kicker: "SAFE 2-STEP GIT REVERT",
     title: `预览撤回：${label || commit.slice(0, 10)}`,
     bodyHtml: '<div class="loading-sheet"><div class="spinner"></div><p>正在生成撤回提案（安全两步机制）…</p></div>',
@@ -433,37 +458,56 @@ async function startSafeRevertFlow(commit, label) {
   });
   try {
     const prop = await apiPost("/api/revert", { commit, reason: "Reverted via TransFolio Companion UI" });
+    if (request !== modalRequest) return;
     const revData = await apiGet(
       `/api/proposals/${encodeURIComponent(prop.proposal_id)}/${prop.revision}/review`
     );
+    if (request !== modalRequest) return;
     document.getElementById("modal-body").innerHTML = `
       <p style="margin-top:0;color:var(--ink-secondary)">
-        TransFolio 不会静默丢弃历史；确认后将创建一条可审计的反向 Git 提交，把专题回滚到 <code>${escapeHtml(commit.slice(0, 10))}</code> 之前的状态。
+        ${prop.revert_action === "delete_page" ? "目标版本没有此专题，确认后将移除当前专题页。" : "确认后将恢复下方预览的专题版本。"}
+        目标 Git 版本 <code>${escapeHtml(prop.parent_commit)}</code>。撤回会创建一条新的反向提交。
       </p>
       <div class="prose">${renderMarkdown(revData.review_markdown, { citations: false })}</div>
     `;
     document.getElementById("modal-foot").innerHTML = `
-      <button class="btn-subtle" id="btn-revert-cancel">取消并清理提案</button>
+      <button class="btn-subtle" id="btn-revert-cancel">取消撤回</button>
       <button class="btn-danger" id="btn-revert-confirm">确认撤回此版本</button>
     `;
-    document.getElementById("btn-revert-cancel").onclick = async () => {
-      await apiPost("/api/revert", { cancel: true, proposal_id: prop.proposal_id, revision: prop.revision });
-      closeModal();
-      showToast("已取消撤回", "Vault 保持不变", "ok");
+    const cancel = document.getElementById("btn-revert-cancel");
+    const confirm = document.getElementById("btn-revert-confirm");
+    const decide = async (approve) => {
+      if (request !== modalRequest || confirm.disabled) return;
+      cancel.disabled = confirm.disabled = true;
+      try {
+        const result = await apiPost("/api/revert", {
+          confirm: approve,
+          cancel: !approve,
+          proposal_id: prop.proposal_id,
+          revision: prop.revision,
+          seal_sha256: prop.seal_sha256,
+        });
+        const current = request === modalRequest;
+        if (current) closeModal();
+        if (approve) {
+          showToast("已撤回", `反向 Git 提交 ${result.published_commit}`, "ok");
+          if (current) {
+            await refreshBootstrap();
+            await renderCurrentView();
+          }
+        } else {
+          showToast("已取消撤回", "保留当前专题页与 Git 历史", "ok");
+        }
+      } catch (err) {
+        showToast("撤回操作失败", err.message, "err");
+      } finally {
+        if (request === modalRequest) cancel.disabled = confirm.disabled = false;
+      }
     };
-    document.getElementById("btn-revert-confirm").onclick = async () => {
-      await apiPost("/api/revert", {
-        confirm: true,
-        proposal_id: prop.proposal_id,
-        revision: prop.revision,
-        seal_sha256: prop.seal_sha256,
-      });
-      closeModal();
-      showToast("已安全回滚", `已完成 ${label || commit.slice(0, 10)} 的撤回提交`, "ok");
-      await refreshBootstrap();
-      await renderCurrentView();
-    };
+    cancel.onclick = () => decide(false);
+    confirm.onclick = () => decide(true);
   } catch (err) {
+    if (request !== modalRequest) return;
     document.getElementById("modal-body").innerHTML = `<div class="empty-state">${escapeHtml(err.message)}</div>`;
     document.getElementById("modal-foot").innerHTML = `<button class="btn-subtle" id="modal-dismiss">关闭</button>`;
     document.getElementById("modal-dismiss").onclick = closeModal;
@@ -538,25 +582,24 @@ async function openSourceArtifactView(sourceId, artifactKind = "digest") {
 
 async function loadBriefingView() {
   const ws = document.getElementById("workspace");
-  ws.innerHTML = '<div class="loading-sheet"><div class="spinner"></div><p>正在为你准备今日晨报…</p></div>';
-  const qs = new URLSearchParams({
-    period: state.briefing.period,
-    auto_build: "1",
-    include_captured: "1",
-    show_skipped: "1",
-  });
-  if (state.briefing.key) {
-    qs.set(state.briefing.period === "weekly" ? "week" : "date", state.briefing.key);
+  ws.innerHTML = '<div class="loading-sheet"><div class="spinner"></div><p>正在加载简报…</p></div>';
+  const { period, key } = state.briefing;
+  const isCurrent = () => state.view === "briefing" && state.briefing.period === period && state.briefing.key === key;
+  const qs = new URLSearchParams({ period, show_skipped: "1" });
+  if (key) {
+    qs.set(period === "weekly" ? "week" : "date", key);
   }
   try {
     const data = await apiGet(`/api/briefing?${qs}`);
+    if (!isCurrent()) return;
     state.briefing.data = data;
-    state.briefing.key = data.key || "";
     const autoCount = (data.memory_health?.auto_published_updates || []).length;
     document.getElementById("nav-badge-briefing").textContent = autoCount > 0 ? `${autoCount} 新` : "";
     renderBriefingView();
+    state.briefing.key = data.key || "";
   } catch (err) {
-    ws.innerHTML = `<div class="view-wrap"><div class="empty-state">加载晨报失败：${escapeHtml(err.message)}</div></div>`;
+    if (!isCurrent()) return;
+    ws.innerHTML = `<div class="view-wrap"><div class="empty-state">加载简报失败：${escapeHtml(err.message)}</div></div>`;
   }
 }
 
@@ -565,7 +608,8 @@ function renderBriefingView() {
   const d = state.briefing.data;
   if (!d) return;
 
-  const keys = (d.available_keys && d.available_keys[state.briefing.period]) || [];
+  const archivedKeys = d.available_keys?.[d.period] || [];
+  const keys = archivedKeys.length && !archivedKeys.includes(d.key) ? [d.key, ...archivedKeys] : archivedKeys;
   const stats = d.collection_summary || {};
   const mem = d.memory_health || {};
   const autoUpdates = mem.auto_published_updates || [];
@@ -693,11 +737,12 @@ function renderBriefingView() {
                  </select>`
               : ""
           }
-          <button type="button" class="btn-subtle btn-sm" id="btn-rebuild-briefing">↻ 重建本期</button>
-          <button type="button" class="btn-primary btn-sm" id="btn-go-dream">✦ 运行 Dreaming</button>
+          <button type="button" class="btn-subtle btn-sm" id="btn-rebuild-briefing">${d.exists ? "更新本期" : "构建本期"}</button>
+          ${d.exists ? '<button type="button" class="btn-primary btn-sm" id="btn-go-dream">✦ 运行 Dreaming</button>' : ""}
         </div>
       </header>
 
+      ${d.exists ? `
       <div class="stat-strip">
         <div class="stat-tile">
           <div class="stat-label">本期发现资料</div>
@@ -734,6 +779,7 @@ function renderBriefingView() {
               </div>`
         }
       </section>
+      ` : '<div class="empty-state">本期简报尚未生成。</div>'}
     </div>
   `;
 
@@ -753,22 +799,27 @@ function renderBriefingView() {
     };
   }
 
-  document.getElementById("btn-rebuild-briefing").onclick = async () => {
+  const buildButton = document.getElementById("btn-rebuild-briefing");
+  buildButton.onclick = async () => {
+    buildButton.disabled = true;
     try {
-      await apiPost("/api/briefing/build", {
-        period: state.briefing.period,
-        [state.briefing.period === "weekly" ? "week" : "date"]: state.briefing.key || undefined,
-        force: true,
+      const result = await apiPost("/api/briefing/build", {
+        period: d.period,
+        [d.period === "weekly" ? "week" : "date"]: d.key,
         include_captured: true,
       });
-      showToast("晨报已重建", state.briefing.key || "最新一期", "ok");
-      await loadBriefingView();
+      showToast(result.reused ? "简报已是最新" : "简报已生成", d.key, "ok");
+      if (state.view === "briefing" && state.briefing.period === d.period && state.briefing.key === d.key) {
+        await loadBriefingView();
+      }
     } catch (err) {
-      showToast("重建失败", err.message, "err");
+      showToast("构建失败", err.message, "err");
+    } finally {
+      buildButton.disabled = false;
     }
   };
 
-  document.getElementById("btn-go-dream").onclick = () => switchView("dream");
+  document.getElementById("btn-go-dream")?.addEventListener("click", () => switchView("dream"));
   const emptyBtn = document.getElementById("btn-empty-go-sources");
   if (emptyBtn) emptyBtn.onclick = () => switchView("sources");
 
@@ -809,11 +860,8 @@ async function loadWikiView() {
     state.wiki.recent = data.recent_published || [];
     state.wiki.lint = data.lint || null;
 
-    if (
-      (!state.wiki.activeId || !state.wiki.topics.some((t) => t.topic_id === state.wiki.activeId)) &&
-      state.wiki.topics.length
-    ) {
-      state.wiki.activeId = state.wiki.topics[0].topic_id;
+    if (!state.wiki.topics.some((t) => t.topic_id === state.wiki.activeId)) {
+      state.wiki.activeId = state.wiki.topics[0]?.topic_id || null;
     }
 
     if (state.wiki.activeId) {
@@ -1072,6 +1120,7 @@ function renderDreamView() {
   const lastRun = state.dream.lastRun;
   const cfg = state.bootstrap?.dream_config || {};
   const cands = scan?.candidates || [];
+  const autonomous = state.bootstrap?.config?.autonomy_mode === "autonomous";
   const dreamSkipMessages = {
     dream_disabled: "已关闭自动 Dreaming。",
     budget_exhausted: "本次或今日专题额度已用完。",
@@ -1119,12 +1168,16 @@ function renderDreamView() {
               <span>执行时额外调用 AI 语义路由</span>
             </label>
             <label class="toggle-chip" style="padding-left:0">
-              <input type="checkbox" id="dream-brief-toggle" ${state.dream.buildBriefing ? "checked" : ""} />
-              <span>完成后自动刷新今日晨报</span>
+              <input type="checkbox" id="dream-publish" autocomplete="off" ${autonomous ? "" : "disabled"} />
+              <span>本次验证通过后写入本地 Wiki 和 Git</span>
+            </label>
+            <label class="toggle-chip" style="padding-left:0">
+              <input type="checkbox" id="dream-brief-toggle" autocomplete="off" />
+              <span>本次写入 Wiki 后刷新今日简报</span>
             </label>
           </div>
         </div>
-        <p class="form-hint">执行会向所选后端发送待处理专题和引用资料的证据片段。验证通过后，按知识库的审核设置生成提案或写入 Wiki。额度按专题数计算，模型可能多次调用。</p>
+        <p class="form-hint">执行会向所选后端发送待处理专题和引用资料的证据片段，模型可能多次调用。默认生成待批准提案，自主模式可授权本次写入本地 Wiki 和 Git。</p>
       </section>
 
       ${
@@ -1144,10 +1197,14 @@ function renderDreamView() {
                 <div class="autolog-row-main">
                   <span class="badge badge-sage">✓ ${escapeHtml(r.operation)}</span>
                   <button type="button" class="btn-xs btn-subtle btn-dream-open-topic" data-topic="${escapeHtml(r.topic_id)}">${escapeHtml(r.topic_id)}</button>
-                  <span class="mono-dim">${escapeHtml(r.status || "")}</span>
-                  ${r.has_conflict ? '<span class="badge badge-crimson">发现冲突 · 待复核</span>' : ""}
+                  <span class="mono-dim">${r.status === "pending" ? "待批准" : r.status === "published" ? "已写入本地 Wiki" : escapeHtml(r.status || "")}</span>
+                  ${r.needs_review ? '<span class="badge badge-crimson">待复核 · needs_review</span>' : ""}
+                  ${r.status === "pending" && r.has_conflict ? '<span class="badge badge-crimson">发现证据冲突</span>' : ""}
                 </div>
-                ${r.published_commit ? `<span class="mono-dim">${escapeHtml(r.published_commit.slice(0, 8))}</span>` : ""}
+                ${r.published_commit ? `
+                  <span class="mono-dim" title="${escapeHtml(r.published_commit)}">${escapeHtml(r.published_commit.slice(0, 12))}</span>
+                  <button type="button" class="btn-xs btn-danger btn-dream-revert" data-commit="${escapeHtml(r.published_commit)}" data-label="${escapeHtml(r.topic_id)}">撤回</button>
+                ` : ""}
               </div>`
               )
               .join("")}
@@ -1214,7 +1271,6 @@ function renderDreamView() {
   document.getElementById("dream-backend").onchange = (e) => (state.dream.backend = e.target.value);
   document.getElementById("dream-max").onchange = (e) => (state.dream.maxTopics = Math.trunc(Math.max(0, Number(e.target.value))));
   document.getElementById("dream-ai-toggle").onchange = (e) => (state.dream.aiRouter = e.target.checked);
-  document.getElementById("dream-brief-toggle").onchange = (e) => (state.dream.buildBriefing = e.target.checked);
 
   document.getElementById("btn-dream-scan-rule").onclick = async () => {
     try {
@@ -1239,6 +1295,13 @@ function renderDreamView() {
     } catch (_) {}
   };
 
+  const publishToggle = document.getElementById("dream-publish");
+  const briefingToggle = document.getElementById("dream-brief-toggle");
+  const consumeWriteOptions = () => {
+    const options = { publish: publishToggle.checked, build_briefing: briefingToggle.checked };
+    publishToggle.checked = briefingToggle.checked = false;
+    return options;
+  };
   document.getElementById("btn-dream-run").onclick = async () => {
     try {
       const res = await runJobWithSSE(
@@ -1247,7 +1310,7 @@ function renderDreamView() {
           max_topics: state.dream.maxTopics,
           ai_router: state.dream.aiRouter,
           backend: state.dream.backend,
-          build_briefing: state.dream.buildBriefing,
+          ...consumeWriteOptions(),
         })
       );
       state.dream.lastRun = res;
@@ -1268,7 +1331,7 @@ function renderDreamView() {
             topic_id: c.topic_id,
             max_topics: state.dream.maxTopics,
             backend: state.dream.backend,
-            build_briefing: state.dream.buildBriefing,
+            ...consumeWriteOptions(),
           })
         );
         state.dream.lastRun = res;
@@ -1279,6 +1342,9 @@ function renderDreamView() {
     };
   });
 
+  ws.querySelectorAll(".btn-dream-revert").forEach((btn) => {
+    btn.onclick = () => startSafeRevertFlow(btn.getAttribute("data-commit"), btn.getAttribute("data-label"));
+  });
   ws.querySelectorAll(".btn-dream-open-topic").forEach((b) => {
     b.onclick = () => {
       state.wiki.activeId = b.getAttribute("data-topic");
@@ -1741,6 +1807,7 @@ function bindFeedsHandlers(ws) {
 
 function openSynthesizeModal() {
   const sids = Array.from(state.sources.selectedIds);
+  const autonomous = state.bootstrap?.config?.autonomy_mode === "autonomous";
   openModal({
     kicker: `SYNTHESIZE NEW TOPIC · ${sids.length} SOURCES`,
     title: "合成新的知识专题",
@@ -1776,6 +1843,13 @@ function openSynthesizeModal() {
         <input id="syn-focus" class="field-input" placeholder="例如：重点提炼共识、分歧与可落地实践边界" />
       </div>
       <div class="mono-dim" style="margin-top:12px">已选来源：${escapeHtml(sids.join(", "))}</div>
+      <p class="form-hint">合成会将所选来源的证据片段发送到所选后端，外部模型可能计费。默认生成待批准提案。</p>
+      ${autonomous ? `
+        <label class="toggle-chip">
+          <input type="checkbox" id="syn-publish" autocomplete="off" />
+          <span>本次验证通过后写入本地 Wiki 和 Git</span>
+        </label>
+      ` : ""}
     `,
     footHtml: `
       <button class="btn-subtle" id="modal-dismiss">取消</button>
@@ -1793,16 +1867,23 @@ function openSynthesizeModal() {
       showToast("请填写专题 Slug 和标题", "", "err");
       return;
     }
+    const publish = document.getElementById("syn-publish")?.checked === true;
     closeModal();
     try {
       const res = await runJobWithSSE(
         `合成专题 ${topicId}`,
-        apiPost("/api/synthesize", { topic_id: topicId, title, page_type: pageType, source_ids: sids, focus, backend })
+        apiPost("/api/synthesize", { topic_id: topicId, title, page_type: pageType, source_ids: sids, focus, backend, publish })
       );
       state.sources.selectedIds.clear();
       await refreshBootstrap();
-      state.wiki.activeId = res?.topic_id || topicId;
-      switchView("wiki");
+      if (res?.status === "published") {
+        state.wiki.activeId = res.topic_id;
+        showToast(res.needs_review ? "已写入本地 Wiki · 待复核（needs_review）" : "已写入本地 Wiki", `Git 提交 ${res.published_commit}`);
+      }
+      await switchView("wiki");
+      if (res?.status === "pending") {
+        await openProposalReviewModal(res.proposal_id, res.revision);
+      }
     } catch (_) {}
   };
 }
@@ -1822,12 +1903,13 @@ const ASK_MODES = [
 function renderAskView() {
   const ws = document.getElementById("workspace");
   const { mode, backend, question, loading, result } = state.ask;
+  const citations = result?.citations || [];
+  const verified = citations.filter((c) => c.verified);
+  const unverified = citations.filter((c) => !c.verified);
 
   state.activeCitations.clear();
-  if (result?.citations) {
-    for (const c of result.citations) {
-      state.activeCitations.set(c.id, c);
-    }
+  for (const c of verified) {
+    state.activeCitations.set(c.id, c);
   }
 
   ws.innerHTML = `
@@ -1836,7 +1918,7 @@ function renderAskView() {
         <div>
           <div class="kicker">STRICTLY READ-ONLY GROUNDED Q&A & UNSLOP EXTRACTOR</div>
           <h1>研究问答与内容创作</h1>
-          <div class="masthead-sub">只基于你的 Vault 事实回答与提炼；每条 [S1] 均经过确定性原文核验，零幻觉</div>
+          <div class="masthead-sub">基于 Vault 资料回答与提炼。逐字匹配确认引文出现在本次提供的原文片段中。</div>
         </div>
       </header>
 
@@ -1872,23 +1954,22 @@ function renderAskView() {
             </div>
             <button type="button" class="btn-subtle btn-sm" id="btn-copy-answer">复制 Markdown</button>
           </div>
-          <div class="prose" id="ask-prose">${renderMarkdown(result.answer_markdown || "")}</div>
+          <div class="prose" id="ask-prose">${renderMarkdown(result.answer_markdown || "", { citationIds: state.activeCitations })}</div>
 
           ${
-            (result.citations || []).length
+            citations.length
               ? `
             <div class="section-head">
-              <h2>核验引文 (${result.citations.length})</h2>
-              <span class="mono-dim">绿色印章表示该引文已在本地 evidence.md 逐字匹配成功</span>
+              <h2>逐字匹配 (${verified.length})</h2>
             </div>
             <div class="citations-grid">
-              ${result.citations
+              ${verified
                 .map(
                   (c) => `
                 <button type="button" class="citation-card" data-cite="${escapeHtml(c.id)}">
                   <div class="citation-card-head">
-                    <span class="badge ${c.verified ? "badge-sage" : "badge-crimson"}">
-                      [${escapeHtml(c.id)}] ${c.verified ? `✓ L${c.line_start}` : "未精确匹配"}
+                    <span class="badge badge-sage">
+                      [${escapeHtml(c.id)}] L${escapeHtml(c.line_start)}
                     </span>
                     <span class="mono-dim">${escapeHtml(c.source_id)}</span>
                   </div>
@@ -1896,7 +1977,13 @@ function renderAskView() {
                 </button>`
                 )
                 .join("")}
-            </div>`
+            </div>
+            <div class="section-head">
+              <h2>未核验 (${unverified.length})</h2>
+            </div>
+            ${unverified.length ? `<ul class="prose">${unverified.map((c) =>
+              `<li>[${escapeHtml(c.id || "编号缺失")}] “${escapeHtml(c.quote)}”</li>`
+            ).join("")}</ul>` : ""}`
               : ""
           }
         </article>`
@@ -1940,7 +2027,7 @@ function renderAskView() {
         openEvidenceDrawer({
           sourceId: c.source_id,
           version: c.version,
-          aroundLine: c.line_start || 1,
+          aroundLine: c.line_start,
           highlightStart: c.line_start,
           highlightEnd: c.line_end,
           quote: c.quote,
@@ -2001,9 +2088,10 @@ async function openSettingsModal() {
         <div class="form-field">
           <label for="set-autonomy">Personal Agent 自主模式</label>
           <select id="set-autonomy" class="field-select">
-            <option value="autonomous" ${cfg.autonomy_mode === "autonomous" ? "selected" : ""}>autonomous（自动发布 + 晨报事后复核）</option>
-            <option value="supervised" ${cfg.autonomy_mode === "supervised" ? "selected" : ""}>supervised（全部提案人工事前审批）</option>
+            <option value="supervised" ${cfg.autonomy_mode !== "autonomous" ? "selected" : ""}>supervised（写入前逐条批准）</option>
+            <option value="autonomous" ${cfg.autonomy_mode === "autonomous" ? "selected" : ""}>autonomous（可单次授权直接写入）</option>
           </select>
+          <div class="form-hint">此设置控制本地 Wiki 和 Git 写入，公开分享需单独授权。</div>
         </div>
         <div class="form-field">
           <label for="set-backend">默认 Runtime 引擎</label>
@@ -2191,7 +2279,7 @@ function wireChrome() {
     if (!url) return;
     input.value = "";
     try {
-      await runJobWithSSE(`采集链接`, apiPost("/api/capture", { url, local_only: localOnly }));
+      await runJobWithSSE("采集到本地资料库", apiPost("/api/capture", { url, local_only: localOnly }));
       await refreshBootstrap();
       if (state.view === "sources") await loadSourcesView();
       if (state.view === "briefing") await loadBriefingView();

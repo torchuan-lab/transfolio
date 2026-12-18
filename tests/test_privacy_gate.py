@@ -19,6 +19,7 @@ from knowledge_wiki.auto_digest import (
 )
 from knowledge_wiki.capture import capture_url, import_local_file
 from knowledge_wiki.cli import build_parser
+from knowledge_wiki.clippings import scan_clippings
 from knowledge_wiki.dream import prepare_dream
 from knowledge_wiki.errors import ErrorCode, WikiError
 from knowledge_wiki.local_ops import (
@@ -41,7 +42,9 @@ from knowledge_wiki.proposals import (
     seal_proposal,
 )
 from knowledge_wiki.publish import publish_proposal
+from knowledge_wiki.runtime import run_grounded_qa, run_topic_synthesis
 from knowledge_wiki.vault import (
+    atomic_write_json,
     init_vault,
     load_vault,
     read_vault_config,
@@ -488,11 +491,13 @@ class TestPrivacyGate(unittest.TestCase):
         # Publish one public topic and one local_only topic.
         s_pub = prepare_ingest(self.vault, "open-topic", ["open-src"], title="Open Topic")
         c_pub, m_pub = self._write_candidate("open", title="Open Topic", quote_source_id="open-src", quote=pub_quote)
+        c_pub.write_text(c_pub.read_text().replace("tags: [privacy]", "tags: [privacy]\nstale_after: 2000-01-01"))
         p_pub = seal_proposal(self.vault, s_pub["run_id"], c_pub, m_pub)
         publish_proposal(self.vault, p_pub["proposal_id"], 1, p_pub["seal_sha256"])
 
         s_priv = prepare_ingest(self.vault, "secret-topic", ["secret-src"], title="TopSecretProjectAlpha")
         c_priv, m_priv = self._write_candidate("secret", title="TopSecretProjectAlpha", quote_source_id="secret-src", quote=priv_quote)
+        c_priv.write_text(c_priv.read_text().replace("tags: [privacy]", "tags: [privacy]\nstale_after: 2000-01-01"))
         p_priv = seal_proposal(self.vault, s_priv["run_id"], c_priv, m_priv)
         publish_proposal(self.vault, p_priv["proposal_id"], 1, p_priv["seal_sha256"])
 
@@ -537,6 +542,14 @@ class TestPrivacyGate(unittest.TestCase):
         self.assertEqual(status["data"]["redacted_local_only_topics_count"], 1)
         self.assertEqual(status["data"]["redacted_local_only_count"], 2)
 
+        _, lint = call("wiki_lint")
+        self.assertEqual(lint["data"]["topic_count"], 1)
+        self.assertEqual(lint["data"]["diagnostic_count"], len(lint["data"]["diagnostics"]))
+        self.assertEqual(
+            [item["topic_id"] for item in lint["data"]["diagnostics"] if item["code"] == "STALE_PAGE"], ["open-topic"],
+        )
+        self.assertNotIn("secret-topic", json.dumps(lint))
+
         # Resources do not leak local_only topic titles or summaries.
         idx_resp = mcp.handle_message({"jsonrpc": "2.0", "id": 10, "method": "resources/read", "params": {"uri": "transfolio://index"}})
         idx_text = idx_resp["result"]["contents"][0]["text"]
@@ -558,6 +571,219 @@ class TestPrivacyGate(unittest.TestCase):
         is_err, payload = call("wiki_show", {"topic": "secret-topic"})
         self.assertFalse(is_err)
         self.assertEqual(payload["data"]["topic_id"], "secret-topic")
+        _, lint = call("wiki_lint")
+        self.assertEqual(lint["data"]["topic_count"], 2)
+        self.assertEqual(lint["data"]["diagnostic_count"], len(lint["data"]["diagnostics"]))
+        self.assertEqual(
+            [item["topic_id"] for item in lint["data"]["diagnostics"] if item["code"] == "STALE_PAGE"],
+            ["open-topic", "secret-topic"],
+        )
+
+    def test_pinned_version_and_clipping_context_stay_local_across_mcp_and_qa(self) -> None:
+        markers = ("SYNTHETIC_PINNED_VERSION_71", "SYNTHETIC_CLIPPING_FIELD_83", "SYNTHETIC_PUBLIC_HEADER_94")
+        historical, clipping, public_header = markers
+        document = Path(self.tmp.name) / "photometry.md"
+        historical_quote = "Photon metrology historical observation " + historical
+        document.write_text(historical_quote + "\n", encoding="utf-8")
+        old = import_local_file(
+            self.vault, document, kind="paper", title="Photon metrology history",
+            source_id="photometry", original_url="https://example.org/old",
+        )
+        private_topic = "photon-history-canary"
+        snapshot = prepare_ingest(self.vault, private_topic, ["photometry"], title="Photon metrology history")
+        candidate, summary = self._write_candidate(
+            "history", title="Photon metrology history", quote_source_id="photometry", quote=historical_quote,
+        )
+        proposal = seal_proposal(self.vault, snapshot["run_id"], candidate, summary)
+        publish_proposal(self.vault, proposal["proposal_id"], 1, proposal["seal_sha256"])
+        document.write_text(
+            f"---\nlocal_annotations: {public_header}\n---\nPhoton metrology public follow-up.\n",
+            encoding="utf-8",
+        )
+        current = import_local_file(
+            self.vault, document, kind="paper", title="Photon metrology follow-up",
+            source_id="photometry", original_url="https://example.org/new",
+        )
+        old_metadata = (self.root / old["evidence_path"]).with_name("metadata.json")
+        fields = json.loads(old_metadata.read_text(encoding="utf-8"))
+        atomic_write_json(old_metadata, {**fields, "privacy_scope": "local_only"})
+        self.assertEqual(effective_source_privacy_by_id(self.vault, "photometry"), "public")
+        self.assertEqual(effective_source_privacy_by_id(self.vault, "photometry", version=old["version"]), "local_only")
+
+        clip_dir = self.root / "notes" / "clippings"
+        clip_dir.mkdir(parents=True)
+        (clip_dir / f"{clipping}.md").write_text(
+            f"---\nsource_notes: {clipping}\n---\nPhoton metrology clipped details.\n", encoding="utf-8",
+        )
+        clipped = scan_clippings(self.vault)["imported"][0]
+        mcp = KnowledgeWikiMcpServer(default_vault=self.root, profile="full")
+
+        def call(name: str, **arguments):
+            response = mcp.handle_message({
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": {"name": name, "arguments": arguments},
+            })
+            return json.loads(response["result"]["content"][0]["text"]), json.dumps(response)
+
+        for name, arguments in (
+            ("wiki_sources", {}),
+            ("wiki_topics", {}),
+            ("wiki_search", {"query": "Photon metrology"}),
+            ("wiki_status", {}),
+            ("wiki_show", {"topic": private_topic}),
+            ("wiki_read_evidence", {"source_id": "photometry", "version": old["version"]}),
+            ("wiki_read_evidence", {"source_id": clipped["source_id"], "version": clipped["version"]}),
+            ("wiki_read_evidence", {"source_id": "photometry", "version": current["version"]}),
+        ):
+            with self.subTest(tool=name, arguments=arguments):
+                payload, wire = call(name, **arguments)
+                for marker in (*markers, private_topic, clipped["source_id"], str(self.root)):
+                    self.assertNotIn(marker, wire)
+                if name == "wiki_sources":
+                    sources = payload["data"]["sources"]
+                    self.assertEqual([item["source_id"] for item in sources], ["photometry"])
+                    self.assertEqual([item["version"] for item in sources[0]["versions"]], [current["version"]])
+                    self.assertEqual(sources[0]["canonical_url"], "https://example.org/new")
+                if name == "wiki_read_evidence" and arguments["version"] == current["version"]:
+                    self.assertIn("Photon metrology public follow-up.", payload["data"]["content"])
+                    self.assertIn("2: [redacted]", payload["data"]["numbered_content"])
+                elif name in {"wiki_read_evidence", "wiki_show"}:
+                    self.assertEqual(payload["error_code"], ErrorCode.PRIVACY_BLOCKED)
+
+        runs_before = set(self.vault.runs_dir.iterdir())
+        for arguments in (
+            {"topic": private_topic, "dream": True},
+            {"topic": "private-clip-draft", "title": "Clip draft", "sources": [clipped["source_id"]]},
+        ):
+            payload, wire = call("wiki_prepare", **arguments)
+            self.assertEqual(payload["error_code"], ErrorCode.PRIVACY_BLOCKED)
+            self.assertNotIn(private_topic, wire)
+            self.assertNotIn(clipped["source_id"], wire)
+        self.assertEqual(set(self.vault.runs_dir.iterdir()), runs_before)
+        payload, _ = call("wiki_prepare", topic="new-public-draft", title="Public draft", sources=["photometry"])
+        self.assertEqual(payload["data"]["privacy_scope"], "public")
+
+        title = f"Observatory metadata referral [[wiki/{private_topic}]]"
+        linked = prepare_ingest(self.vault, "observatory-referral", ["photometry"], title=title)
+        linked_md, linked_summary = self._write_candidate(
+            "frontmatter-link", title=title, quote_source_id="photometry", quote="Photon metrology public follow-up.",
+        )
+        sealed = seal_proposal(self.vault, linked["run_id"], linked_md, linked_summary)
+        publish_proposal(self.vault, sealed["proposal_id"], 1, sealed["seal_sha256"])
+        _, public_topics = call("wiki_topics")
+        self.assertNotIn(private_topic, public_topics)
+        self.assertNotIn("observatory-referral", public_topics)
+        remote = ModelClient("https://model.example.invalid/v1", "fake")
+        with patch.object(remote, "_post_chat") as wire, self.assertRaises(WikiError) as blocked:
+            run_grounded_qa(self.vault, "Observatory metadata referral", include_sources=False, backend="api", client=remote)
+        self.assertEqual(blocked.exception.error_code, ErrorCode.PRIVACY_BLOCKED)
+        wire.assert_not_called()
+
+        config = read_vault_config(self.vault)
+        config["privacy"] = {"mcp_expose_local_only": True}
+        save_vault_config(self.vault, config)
+        self.assertIn(historical, call("wiki_read_evidence", source_id="photometry", version=old["version"])[1])
+        self.assertIn(clipping, call("wiki_read_evidence", source_id=clipped["source_id"])[1])
+        payload, _ = call("wiki_prepare", topic=private_topic, dream=True)
+        self.assertEqual(payload["data"]["privacy_scope"], "local_only")
+
+
+        remote = ModelClient("https://model.example.invalid/v1", "fake")
+        question = "Photon metrology"
+        with patch.object(remote, "_post_chat") as wire, self.assertRaises(WikiError) as blocked:
+            run_grounded_qa(self.vault, question, backend="api", client=remote)
+        self.assertEqual(blocked.exception.error_code, ErrorCode.PRIVACY_BLOCKED)
+        wire.assert_not_called()
+
+        loopback = ModelClient("http://127.0.0.1:8001/v1", "fake")
+        with patch.object(loopback, "_post_chat", return_value={
+            "choices": [{"message": {"content": '{"answer_markdown": "Verified locally.", "citations": []}'}}],
+        }) as wire:
+            result = run_grounded_qa(self.vault, question, client=loopback)
+        self.assertEqual(result["privacy_scope"], "local_only")
+        wire.assert_called_once()
+        payload = json.dumps(wire.call_args.args[0])
+        self.assertIn(historical, payload)
+        self.assertIn("Photon metrology clipped details.", payload)
+        self.assertNotIn(public_header, payload)
+
+    def test_imported_evidence_headers_stay_local_with_exact_wire_line_numbers(self) -> None:
+        marker = "SYNTHETIC_INDENTED_AND_WRAPPED_HEADER_18"
+        quote = "The radio telescope recorded a public spectral observation."
+        evidence = (
+            f"   ---\noperator: {marker}\n---\n{quote}\n",
+            f"\ufeff---\nimported_from: original.md\n---\n\n# Telescope\n\n\ufeff---\noperator: {marker}\n---\n{quote}\n",
+        )
+        mcp = KnowledgeWikiMcpServer(default_vault=self.root, profile="reader")
+        for idx, text in enumerate(evidence):
+            with self.subTest(import_shape=idx):
+                sid = f"telescope-{idx}"
+                source_path = Path(self.tmp.name) / f"{sid}.md"
+                source_path.write_text(text, encoding="utf-8")
+                source = import_local_file(
+                    self.vault, source_path, kind="paper", title="Telescope", source_id=sid, public_safe=True,
+                )
+                lines = (self.root / source["evidence_path"]).read_text(encoding="utf-8").splitlines()
+                physical_line = lines.index(quote) + 1
+                payload = mcp.call_tool("wiki_read_evidence", {"source_id": sid})
+                payload_text = payload["content"][0]["text"]
+                self.assertNotIn(marker, payload_text)
+                self.assertIn(f"{physical_line}: {quote}", json.loads(payload_text)["data"]["numbered_content"])
+
+                candidate, summary = self._write_candidate("scope", title="Telescope", quote_source_id=sid, quote=quote)
+                model = ModelClient("https://model.example.invalid/v1", "fake")
+                response = {
+                    "candidate_markdown": candidate.read_text(encoding="utf-8"),
+                    "summary_markdown": summary.read_text(encoding="utf-8"),
+                }
+                with patch.object(model, "_post_chat", return_value={
+                    "choices": [{"message": {"content": json.dumps(response)}}],
+                }) as wire:
+                    run_topic_synthesis(self.vault, sid, [sid], title="Telescope", client=model, auto_publish=False)
+                wire.assert_called_once()
+                sent = json.dumps(wire.call_args.args[0])
+                self.assertNotIn(marker, sent)
+                self.assertIn(f"L{physical_line}: {quote}", sent)
+
+    def test_private_focus_keeps_derived_proposal_private_and_requires_promotion_for_existing_topic(self) -> None:
+        marker = "SYNTHETIC_PRIVATE_FOCUS_96"
+        quote = "Public input for a privacy-sensitive focus."
+        document = Path(self.tmp.name) / "focus.md"
+        document.write_text(quote + "\n", encoding="utf-8")
+        import_local_file(self.vault, document, kind="paper", source_id="focus", public_safe=True)
+        initial = prepare_ingest(self.vault, "public-focus", ["focus"], title="Public focus")
+        candidate, summary = self._write_candidate("focus", title="Public focus", quote_source_id="focus", quote=quote)
+        proposal = seal_proposal(self.vault, initial["run_id"], candidate, summary)
+        publish_proposal(self.vault, proposal["proposal_id"], 1, proposal["seal_sha256"])
+        before = self.vault.git_head()
+        model = ModelClient("http://127.0.0.1:8001/v1", "fake")
+        with patch.object(model, "_post_chat") as wire, self.assertRaises(WikiError) as blocked:
+            run_topic_synthesis(
+                self.vault, "public-focus", ["focus"], title="Public focus", focus=marker,
+                client=model, auto_publish=True,
+            )
+        self.assertEqual(blocked.exception.repair_hints["reason"], "local_only_in_public_topic")
+        self.assertEqual(self.vault.git_head(), before)
+        wire.assert_not_called()
+
+        draft, _ = self._write_candidate("private-focus", title=marker, quote_source_id="focus", quote=quote)
+        response = {"candidate_markdown": draft.read_text(encoding="utf-8"), "summary_markdown": marker}
+        with patch.object(model, "_post_chat", return_value={
+            "choices": [{"message": {"content": json.dumps(response)}}],
+        }) as wire:
+            receipt = run_topic_synthesis(
+                self.vault, "private-focus", ["focus"], title="Private focus", focus=marker,
+                client=model, auto_publish=False,
+            )
+        wire.assert_called_once()
+        self.assertIn(marker, json.dumps(wire.call_args.args[0]))
+        stored = self.root / receipt["review_md_path"]
+        self.assertIn("privacy_scope: local_only", stored.with_name("candidate.md").read_text(encoding="utf-8"))
+        mcp = KnowledgeWikiMcpServer(default_vault=self.root, profile="full")
+        for name, args in (("wiki_proposals", {}), ("wiki_review", {"proposal_id": receipt["proposal_id"]})):
+            payload = mcp.call_tool(name, args)
+            self.assertNotIn(marker, json.dumps(payload))
+            self.assertNotIn(receipt["proposal_id"], json.dumps(payload))
 
     def test_cli_flags_and_subprocess_roundtrip(self) -> None:
         parser = build_parser()

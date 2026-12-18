@@ -27,7 +27,7 @@ FORMAL_PATHS = ("wiki/", ".knowledge-wiki/topics/")
 VAULT_FORMAT_VERSION = 2
 SUPPORTED_MAX_VAULT_FORMAT_VERSION = 2
 AUTONOMY_MODES = ("autonomous", "supervised")
-DEFAULT_AUTONOMY_MODE = "autonomous"
+DEFAULT_AUTONOMY_MODE = "supervised"
 METRIC_ALLOWED_FIELDS = frozenset({"ts", "task", "slot", "provider", "model", "prompt_tokens", "completion_tokens", "duration_ms", "audio_seconds", "chunks", "validation_passed", "retries", "is_local"})
 
 
@@ -570,7 +570,7 @@ def _validate_autonomy_mode(value: str) -> str:
 
 
 def read_autonomy_mode(vault: Vault) -> tuple[str, bool]:
-    """Return the Vault's autonomy mode ('autonomous' default or 'supervised') and whether configured."""
+    """Return the Vault's autonomy mode ('supervised' by default) and whether configured."""
     config = read_vault_config(vault)
     raw = config.get("autonomy_mode")
     if isinstance(raw, str) and raw.strip().lower() in AUTONOMY_MODES:

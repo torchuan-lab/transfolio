@@ -102,11 +102,11 @@ git clone https://github.com/torchuan-lab/transfolio.git && cd transfolio
 ./install.sh          # creates isolated .venv + runs folio setup
 ```
 
-The Web UI and `folio ask` listed below are available in the unreleased source checkout.
+The Web UI, `folio ask`, and the updated publishing, briefing, and model privacy behavior described below are available in the unreleased source checkout. See the [changelog](CHANGELOG.md) for released versions.
 
-- `folio ui` — launch the zero-terminal local Companion Web UI (`http://127.0.0.1:7842`) with Morning Paper / Midnight Study themes, clickable `[S1]` verbatim evidence drawer, drag-and-drop capture, autonomous Dreaming, and grounded Q&A.
-- `folio ask "<question>" --mode qa|x_thread|wechat|xiaohongshu|memo --human` — read-only Q&A and drafting, with no model request when relevant evidence is unavailable and quotes verified against the exact source-version excerpts sent to the model.
-- `folio dream scan --human` / `folio dream run --build-briefing --human` — preview candidates or execute Dreaming and update the briefing.
+- `folio ui` — launch the local Companion Web UI (`http://127.0.0.1:7842`) with Morning Paper / Midnight Study themes, drag-and-drop capture, Dreaming, and grounded Q&A with clickable verified citations.
+- `folio ask "<question>" --mode qa|x_thread|wechat|xiaohongshu|memo --human` — read-only Q&A and drafting. If no relevant evidence is available, the command returns without calling a model. To be marked as a verbatim match, a quote needs a unique ID referenced in the answer and a match within one continuous excerpt sent from that source version. The Web UI and terminal show verbatim matches apart from unverified quotes and provide the source version and line location for each match.
+- `folio dream scan --human` / `folio dream run --human` — preview candidates or run Dreaming and seal proposals for approval.
 - `folio --version` (or `folio -V`) — print installed TransFolio version.
 - `folio doctor --human` — offline, read-only health check (Python, Obsidian, active Vault ASR config, Skills, MCP clients).
 - `folio update --human` (or `folio update --check --human`) — check for or apply updates to a PyPI (`uv tool` / `pipx`) install or Git checkout while preserving Vaults and `.venv-asr`.
@@ -150,13 +150,11 @@ Talk naturally to **Claude Code, Codex, OpenCode, or Pi** (or launch directly vi
 2. **Find, Capture & Skim/Deep-Read Any Source (Even Without a URL)**
    > Find the latest episode of *Dwarkesh Podcast* (or capture `https://arxiv.org/abs/2505.17612`), confirm the URL with me first, then capture it and give me a `skim` digest in my preferred language so I can decide whether to upgrade it to `deep`.
 
-3. **Compile & Auto-Publish a Verified Topic or Company Entity Page (Zero-Interrupt Personal Agent)**
-   > Synthesize my latest earnings call and 10-Q sources into the `nvidia` entity page (set `stale_after` to the next earnings date in `YYYY-MM-DD`). Verify every quote with `folio seal --publish` and publish directly to `wiki/` — give me a 3-line summary and commit hash so I can inspect or revert anytime.
-   >
-   > *(Prefer manual `1/2/3` review cards per edit? Run `folio config --autonomy supervised`.)*
+3. **Compile and Review a Verified Topic or Company Entity Page**
+   > Synthesize my latest earnings call and 10-Q sources into the `nvidia` entity page (set `stale_after` to the next earnings date in `YYYY-MM-DD`). Seal the draft, then show me the review card and a three-line summary so I can approve the local write.
 
 4. **Evolve Notes When New Evidence Arrives (`Dreaming`) — or Undo**
-   > I just added a new replication study. Run a TransFolio Dreaming check on `local-inference`, apply *Close, Don't Delete* (marking `status: needs_review` if core claims conflict), auto-publish via `folio seal --publish`, and highlight the changes in today's briefing.
+   > I just added a new replication study. Run a TransFolio Dreaming check on `local-inference` and apply *Close, Don't Delete*. Show me any conflicting claims on the review card. Ask before writing to the local wiki and before refreshing today's briefing.
    >
    > *(To undo any published update)*: Prepare a revert proposal for the last update to `local-inference` so I can confirm and roll it back safely.
 
@@ -322,7 +320,7 @@ python3 scripts/run_demo_walkthrough.py --fast
 
 TransFolio's zero-dependency local MCP stdio server (`io.github.torchuan-lab/transfolio`) exposes profiled toolsets plus read-only Resources and Prompts:
 
-Local-only sources and topics are redacted from MCP by default; set `privacy.mcp_expose_local_only = true` in the Vault config only when the MCP client is trusted.
+MCP redacts local-only sources and topics by default. Set `privacy.mcp_expose_local_only = true` in the Vault config only for a trusted local MCP client. This setting grants that client access to local data. Remote inference and external sharing require separate authorization, and TransFolio keeps local-only model requests on loopback.
 
 In the `bridge` profile, `wiki_feed_sync` rejects `with_digest`, `digest_backend`, and `max_digests`. MCP also blocks configuring or invoking the custom `command` auto-digest backend; configure and run it with the local `folio` CLI instead.
 
@@ -373,7 +371,7 @@ Lifecycle commands: `folio asr status --human`, `folio asr watch`, `folio asr lo
 <details>
 <summary><strong>Briefings &amp; Optional Local Cognitive Operators</strong></summary>
 
-Use `folio briefing [show]` to read an issue without changing the Vault (pass `--auto-build --include-captured` to build deterministically on the spot when missing — the default in autonomous Personal Agent mode). Add `--period daily|weekly`, `--date YYYY-MM-DD`, or `--week YYYY-Www` to select an issue, `--show-skipped` to see skipped items, and `--human` for terminal output. Daily/weekly briefings also list recent AI auto-published wiki updates (flagging `needs_review` tensions) for a quick post-hoc Editor-in-Chief sweep.
+Use `folio briefing [show]` or Web `GET /api/briefing` to read an issue without changing the Vault in either autonomy mode. Web GET stays read-only even with the legacy `auto_build=1` parameter. To build a missing issue, explicitly use `folio briefing show --auto-build`, `folio briefing build`, or the Web build button. Pass `--period daily|weekly`, `--date YYYY-MM-DD`, or `--week YYYY-Www` to select the issue, `--show-skipped` to see skipped items when reading, and `--human` for terminal output. Briefings can list recent wiki commits and flag `needs_review` for follow-up.
 
 Run `folio briefing build` to generate `briefings/daily/YYYY-MM-DD.md` or `briefings/weekly/YYYY-Www.md` (with archive at `briefings/_index.md`). **No local LLM is required**: builds automatically include sources with Host-Agent triage verdicts (`folio triage <id> --record <json>`), curated `digest.md` / `polished.md` artifacts, or local `skim` cards. Pass `--include-captured` to also include newly captured raw sources, `--force` to recompute, or `--rerender-only` to re-render the pinned local snapshot deterministically.
 
@@ -456,11 +454,19 @@ In the unreleased source checkout, automated deep digests sent to external runne
 
 In the unreleased source checkout, `folio digest <source-id> --backend auto` uses a local model for `local_only` sources. Skim, translation, and deep reading of private sources require a loopback endpoint, as does explicit `--local` or `--backend local` processing. If the local model is unavailable, use `folio evidence <source-id>` to read the original or `folio model detect --apply` to configure a local model. These operations have no cloud fallback.
 
+In the unreleased source checkout, synthesis, Dreaming, and Q&A limit model requests to the relevant topic context and necessary source versions, fields, or excerpts. TransFolio checks the full request before sending it. Any included local-only material limits the entire request to a loopback model, including when it comes from an older bound version or topic history. If a local model is unavailable, you can still inspect the evidence locally.
+
+#### Approve Local Wiki Writes (Unreleased Source Checkout)
+
+New Vaults and Vaults without an autonomy setting use `supervised`. Existing mode settings are preserved. `folio seal`, `folio amend`, `folio synthesize`, and `folio dream run` leave verified proposals pending by default. In `autonomous` mode, pass `--publish` or use the Web publish option to authorize that run to write to the local `wiki/` and Git. `synthesize` and `dream run` still accept `--no-publish` to keep proposals pending.
+
+Capture and import save source material. Model execution uses the selected backend and external inference may incur charges. A local Wiki commit and sharing on the internet each require separate authorization. A pending proposal waits for approval in the review queue. A result marked `needs_review` with a commit has already been written and needs follow-up. Review the version to restore and approve the proposal from `folio revert` to record a reversing commit.
+
 #### Preview and Run Dreaming (Unreleased Source Checkout)
 
 `folio dream scan` and `folio dream run --dry-run` preview rule candidates without model calls or Vault writes. Add `--ai-router` for a read-only semantic preview. The router compares metadata for up to 40 published topics and 30 recent sources, including titles, tags, summaries, and source bindings. Set `--backend` to `auto`, `pi`, `api`, or `local`. External inference may incur charges.
 
-A live `folio dream run` follows the saved semantic routing setting, enabled by default. Set it with `folio dream config --ai-router` or `folio dream config --no-ai-router`, or override it for one run. With `--no-ai-router`, Dreaming uses rule candidates and may still call a model to synthesize them. A live run can publish changes. Add `--no-publish` to leave proposals pending.
+A live `folio dream run` follows the saved semantic routing setting, enabled by default. Set it with `folio dream config --ai-router` or `folio dream config --no-ai-router`, or override it for one run. With `--no-ai-router`, Dreaming uses rule candidates and may still call a model to synthesize them. To refresh today's briefing after a successful Wiki write, separately pass `--build-briefing` or select the dedicated Web checkbox for that run.
 
 `folio dream run --force` skips the daily topic cap and topic cooldowns. It still respects the per-run cap, the enabled setting, privacy rules, and Vault write and concurrency checks. In the Web UI, both the ordinary run and a single-topic run respect the configured budgets and cooldowns.
 
@@ -533,7 +539,7 @@ Existing Vaults without a saved preference use the system language. Run `folio -
 | Command | Arguments / Role |
 | --- | --- |
 | `--version` / `-V` | Print installed `folio` CLI version |
-| `init` | `[vault] [--attachments <dir>] [--preferred-language <lang>] [--autonomy autonomous\|supervised]` (defaults to `./vault`, system language, and `autonomous`) |
+| `init` | `[vault] [--attachments <dir>] [--preferred-language <lang>] [--autonomy autonomous\|supervised]` (defaults to `./vault`, system language, and `supervised` in the unreleased checkout) |
 | `setup` | `[--yes] [--uninstall] [--preferred-language <lang>]` — 6-step interactive wizard (backtracking, Agent skills + MCP, Vault init & default persistence, language, optional ASR) |
 | `config` | `[--preferred-language <lang>] [--autonomy autonomous\|supervised]` reads or updates Vault preferences |
 | `doctor` | `[--bin-dir <dir>] [--human]` — offline, read-only environment & active Vault ASR check |
@@ -551,10 +557,10 @@ Existing Vaults without a saved preference use the system language. Run `folio -
 | `validate-translation` | `<source-id> <translation.md> [--version <version>] [--mode full\|bilingual]` |
 | `skim` / `translate` / `digest` / `polish` | Optional local-first processing operators (`--mode`, `--depth`, `--force`, `--human`, and `--local` for skim, translation, and digest) |
 | `model` | `detect` / `setup` / `configure [--provider openai_compatible\|anthropic\|gemini]` / `status` — local oMLX/Ollama + cloud LLM slot configuration |
-| `dream` | `scan [--ai-router]` / `run [--dry-run] [--ai-router\|--no-ai-router]` / `config` — rules preview and budgeted execution with optional semantic routing |
-| `synthesize` | `<topic> --source <id>... --title <title> [--backend auto\|pi\|api\|local]` — compile, verify, and publish a topic page directly via TransFolio's internal Runtime |
+| `dream` | `scan [--ai-router]` / `run [--dry-run] [--ai-router\|--no-ai-router] [--publish\|--no-publish] [--build-briefing]` / `config` |
+| `synthesize` | `<topic> --source <id>... --title <title> [--backend auto\|pi\|api\|local] [--publish\|--no-publish]` — draft and verify a topic page |
 | `prepare` | `<topic> [--title <title>] [--source <id>]... [--dream [--remove-source <id>]...]` |
-| `seal` / `amend` | Seal a candidate (`<run-id> <candidate.md> --summary <summary.md> [--publish]`) or revise a pending proposal; `--publish` auto-publishes after deterministic quote verification in `autonomous` mode |
+| `seal` / `amend` | Seal a candidate (`<run-id> <candidate.md> --summary <summary.md> [--publish]`) or revise a pending proposal. In `autonomous` mode, `--publish` authorizes a local commit for that invocation after quote verification. |
 | `review` / `proposals` | Inspect sealed `review_card` (`--human`) / list proposals (`--status pending\|published\|rejected\|superseded\|all`) |
 | `publish` / `reject` / `revert` | Approve (`--revision <n> --seal <sha256>`), reject, or prepare a revert proposal |
 | `recover` | Reconcile an interrupted publish transaction |
