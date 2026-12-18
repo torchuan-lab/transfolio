@@ -3,15 +3,28 @@
 from __future__ import annotations
 
 import json
+import re
+from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 from .errors import ErrorCode, WikiError
 from .vault import Vault, read_vault_config
 
 
-def is_loopback_url(url: str) -> bool:
-    return (urlsplit(url).hostname or "").lower() in {"127.0.0.1", "localhost", "::1"}
+def is_loopback_url(url: str | None) -> bool:
+    if not isinstance(url, str):
+        return False
+    try:
+        parsed = urlsplit(url)
+        return (
+            parsed.scheme in {"http", "https"}
+            and parsed.hostname in {"127.0.0.1", "localhost", "::1"}
+            and parsed.username is None
+            and parsed.port != 0
+        )
+    except ValueError:
+        return False
 
 DEFAULT_PRIVACY_CONFIG = {"vault_local_only": False, "block_local_only_in_public_topic": True, "mcp_expose_local_only": False}
 PRIVACY_SCOPES = ("public", "local_only")
@@ -84,6 +97,61 @@ def effective_source_privacy_by_id(vault: Vault, source_id: str, *, version: str
     return effective_source_privacy(vault, merged, config)
 
 
+def read_reading_metadata(vault: Vault, evidence: Path) -> dict[str, Any]:
+    path = vault.checked_path(evidence.with_name("metadata.json"))
+    try:
+        record = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError):
+        record = None
+    return record if isinstance(record, dict) else {"privacy_scope": "local_only"}
+
+
+def effective_reading_privacy(
+    vault: Vault, registry: dict[str, Any], metadata: dict[str, Any], version: str,
+) -> str:
+    if "versions" in registry:
+        permission = metadata or (registry if version == registry.get("current_version") else {})
+        scope = permission.get("privacy_scope")
+        if scope not in (*PRIVACY_SCOPES, None) or (
+            "public_safe" in permission and not isinstance(permission["public_safe"], bool)
+        ):
+            return "local_only"
+        if (not metadata or (scope is None and permission.get("public_safe") is not True)) and not any(
+            public_digest_url(permission.get(key)) for key in ("canonical_url", "original_url")
+        ):
+            return "local_only"
+    config = read_privacy_config(vault)
+    # Registry permissions cannot broaden the pinned version's own permissions.
+    local = any(effective_source_privacy(vault, record, config) == "local_only" for record in (registry, metadata))
+    return "local_only" if local else "public"
+
+
+_LOCAL_REFERENCE = re.compile(
+    r"""(?i)(?<![\w-])file:(?!line(?::column)?(?=[.`,;'")\]]?(?:\s|$)))(?:\S|[ \t]+[/\\])"""
+    r"|(?<![\w/])(?:/Users/|/home/|/private/|~/|[a-z]:[/\\])"
+)
+
+
+def outbound_digest_text(value: Any) -> str | None:
+    return value if isinstance(value, str) and not _LOCAL_REFERENCE.search(unquote(value)) else None
+
+
+def public_digest_url(value: Any) -> str | None:
+    from .feeds import _public_rss_option
+
+    if url := outbound_digest_text(value):
+        try:
+            safe = _public_rss_option(url)
+        except WikiError:
+            return None
+        host = urlsplit(safe).hostname.rstrip(".")
+        if "." in host and not host.endswith((".local", ".internal")):
+            return safe
+    return None
+
+
 def effective_topic_privacy(vault: Vault, topic_relation: dict[str, Any] | None, config: dict[str, Any] | None = None, *, frontmatter: dict[str, Any] | None = None) -> str:
     privacy = _privacy(vault, config)
     if privacy.get("vault_local_only") is True:
@@ -107,14 +175,14 @@ def privacy_blocked_error(*, reason: str, target: str, message: str, privacy_sco
     return WikiError(ErrorCode.PRIVACY_BLOCKED, message, {"reason": reason, "privacy_scope": privacy_scope, "target": target, "suggested_actions": suggested_actions or []}, stage=stage)
 
 
-def assert_endpoint_allowed(endpoint: str, *, privacy_scope: str, target: str, stage: str | None = None) -> None:
+def assert_endpoint_allowed(endpoint: str | None, *, privacy_scope: str, target: str, stage: str | None = None) -> None:
     if privacy_scope == "local_only" and not is_loopback_url(endpoint):
-        raise privacy_blocked_error(reason="non_loopback_endpoint", target=target, message=f"Refusing to send local_only data to non-loopback endpoint '{endpoint}'.", suggested_actions=["Configure a local loopback model endpoint (e.g. http://127.0.0.1:8001/v1) via `folio model detect --apply`.", "Or explicitly re-import the source as public if it is non-sensitive."], stage=stage)
+        raise privacy_blocked_error(reason="non_loopback_endpoint", target=target, message="This operation requires an HTTP(S) loopback model endpoint.", suggested_actions=["Configure a local loopback model endpoint (e.g. http://127.0.0.1:8001/v1) via `folio model detect --apply`.", "Read the original evidence locally with `folio evidence`."], stage=stage)
 
 
-def assert_cli_backend_allowed(backend: str, *, privacy_scope: str, target: str, stage: str | None = None) -> None:
-    if privacy_scope == "local_only" and backend in {"pi", "codex", "claude", "command", "auto"}:
-        raise privacy_blocked_error(reason="external_cli_backend_disallowed", target=target, message=f"External CLI backend '{backend}' cannot process local_only source '{target}'.", suggested_actions=["Use a local loopback model runtime instead of an external CLI runner for local_only sources."], stage=stage)
+def assert_cli_backend_allowed(backend: str | None, *, privacy_scope: str, target: str, stage: str | None = None) -> None:
+    if privacy_scope == "local_only" and backend != "local":
+        raise privacy_blocked_error(reason="external_cli_backend_disallowed", target=target, message=f"Source '{target}' requires the built-in local model runner.", suggested_actions=["Use a local loopback model runtime instead of an external CLI runner for local_only sources."], stage=stage)
 
 
 def assert_topic_ingest_allowed(vault: Vault, topic_id: str, existing_relation: dict[str, Any] | None, source_ids: list[str], *, is_existing_published: bool, existing_frontmatter: dict[str, Any] | None = None, promote_topic_local_only: bool = False) -> tuple[str, bool]:

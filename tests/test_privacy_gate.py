@@ -8,7 +8,8 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 from knowledge_wiki.auto_digest import (
     ClaudeDigestRunner,
@@ -20,6 +21,12 @@ from knowledge_wiki.capture import capture_url, import_local_file
 from knowledge_wiki.cli import build_parser
 from knowledge_wiki.dream import prepare_dream
 from knowledge_wiki.errors import ErrorCode, WikiError
+from knowledge_wiki.local_ops import (
+    run_digest,
+    run_local_digest,
+    run_skim,
+    run_translate,
+)
 from knowledge_wiki.mcp_server import KnowledgeWikiMcpServer
 from knowledge_wiki.model_client import ModelClient
 from knowledge_wiki.privacy import (
@@ -267,7 +274,7 @@ class TestPrivacyGate(unittest.TestCase):
         with patch("knowledge_wiki.auto_digest.shutil.which", return_value=None), patch(
             "knowledge_wiki.auto_digest._run_in_digest_workspace"
         ) as run_ws:
-            for backend in ("auto", "codex", "claude", "command"):
+            for backend in ("auto", "pi", "codex", "claude", "command"):
                 with self.assertRaises(WikiError) as caught:
                     run_auto_digest(self.vault, "priv-doc", backend=backend)
                 self.assertEqual(caught.exception.error_code, ErrorCode.PRIVACY_BLOCKED)
@@ -276,6 +283,155 @@ class TestPrivacyGate(unittest.TestCase):
                     run_auto_digest(self.vault, "priv-doc", runner=runner)
                 self.assertEqual(caught.exception.error_code, ErrorCode.PRIVACY_BLOCKED)
             run_ws.assert_not_called()
+
+    def test_private_reading_rejects_external_and_unverifiable_transports(self) -> None:
+        note = Path(self.tmp.name) / "private.md"
+        note.write_text("Private document with a unique evidence marker.\n")
+        source = import_local_file(self.vault, note, kind="article")
+        source_id, version = source["source_id"], source["version"]
+        config = read_vault_config(self.vault)
+        config["models"] = {"llm_local": {"model": "local", "endpoint": "http://127.0.0.1:8001/v1"}}
+        save_vault_config(self.vault, config)
+        evidence = self.root / source["evidence_path"]
+        out = self.vault.library_dir / source_id / version
+        out.mkdir(parents=True)
+        existing = {out / name: name.encode() for name in ("digest.md", "skim.md", "translation.md")}
+        for path, content in existing.items():
+            path.write_bytes(content)
+        original = {evidence: evidence.read_bytes(), **existing}
+        chat = Mock(side_effect=AssertionError("private data reached unsafe client"))
+        with patch("knowledge_wiki.auto_digest.resolve_digest_runner") as external:
+            for operation in (run_digest, run_skim, run_translate):
+                for backend in ("pi", "codex", "claude", "command", "unknown"):
+                    with self.subTest(operation=operation.__name__, backend=backend):
+                        with self.assertRaises(WikiError) as caught:
+                            operation(self.vault, source_id, backend=backend, force=True)
+                        self.assertEqual(caught.exception.error_code, ErrorCode.PRIVACY_BLOCKED)
+            for operation in (run_skim, run_translate, run_local_digest):
+                for endpoint in (None, "https://model.example/v1", "pi://localhost", "http://[invalid"):
+                    with self.subTest(operation=operation.__name__, endpoint=endpoint):
+                        client = SimpleNamespace(endpoint=endpoint, model="untrusted", chat=chat)
+                        with self.assertRaises(WikiError) as caught:
+                            operation(self.vault, source_id, client=client, force=True)
+                        self.assertEqual(caught.exception.error_code, ErrorCode.PRIVACY_BLOCKED)
+            external.assert_not_called()
+        chat.assert_not_called()
+        self.assertEqual({path: path.read_bytes() for path in original}, original)
+
+    def test_explicit_local_reading_rejects_remote_route_for_public_sources(self) -> None:
+        note = Path(self.tmp.name) / "public.md"
+        note.write_text("Public evidence approved for external processing.\n")
+        source = import_local_file(self.vault, note, kind="article", public_safe=True)
+        source_id = source["source_id"]
+        endpoint = "https://model.example/v1"
+        config = read_vault_config(self.vault)
+        config["models"] = {"llm_local": {"model": "remote", "endpoint": endpoint}}
+        save_vault_config(self.vault, config)
+        chat = Mock(side_effect=AssertionError("explicit local operation reached remote client"))
+        remote = SimpleNamespace(endpoint=endpoint, model="remote", chat=chat)
+        operations = (
+            (run_skim, {"local": True}),
+            (run_translate, {"backend": "local"}),
+            (run_digest, {"backend": "local"}),
+            (run_digest, {"local": True}),
+            (run_local_digest, {}),
+        )
+        with patch.object(ModelClient, "_post_chat") as post:
+            for operation, options in operations:
+                for client in (remote, None):
+                    with self.subTest(operation=operation.__name__, options=options, override=bool(client)):
+                        with self.assertRaises(WikiError) as caught:
+                            operation(self.vault, source_id, client=client, force=True, **options)
+                        self.assertEqual(caught.exception.error_code, ErrorCode.PRIVACY_BLOCKED)
+            post.assert_not_called()
+        chat.assert_not_called()
+        self.assertEqual(effective_source_privacy_by_id(self.vault, source_id), "public")
+
+    def test_digest_auto_uses_local_for_an_unclassified_pinned_version(self) -> None:
+        note = Path(self.tmp.name) / "versioned.md"
+        note.write_text("Old version imported before this authorization was known.\n")
+        old = import_local_file(self.vault, note, kind="article", source_id="versioned", public_safe=True)
+        note.write_text("New version with its own explicit publication authorization.\n")
+        import_local_file(self.vault, note, kind="article", source_id="versioned", public_safe=True)
+        path = self.root / old["metadata_path"]
+        path.unlink()
+        with patch("knowledge_wiki.local_ops.run_local_digest", return_value={"ok": True}) as local, patch(
+            "knowledge_wiki.auto_digest.resolve_digest_runner", side_effect=AssertionError("picked external runner")
+        ) as external:
+            for metadata in (None, "{", "null"):
+                with self.subTest(metadata=metadata):
+                    if metadata is not None:
+                        path.write_text(metadata)
+                    self.assertTrue(run_digest(self.vault, "versioned", version=old["version"])["ok"])
+                    self.assertEqual(local.call_args.kwargs["version"], old["version"])
+            external.assert_not_called()
+
+    def test_private_digest_auto_and_explicit_local_use_loopback_model(self) -> None:
+        note = Path(self.tmp.name) / "private.md"
+        marker = "Quantized KV caching lowered peak memory by 42 percent in the device benchmark."
+        note.write_text(marker + "\n")
+        source = import_local_file(self.vault, note, kind="paper", source_id="private")
+        public = import_local_file(self.vault, note, kind="paper", source_id="public", public_safe=True)
+        config = read_vault_config(self.vault)
+        config["preferred_language"] = "en"
+        config["models"] = {
+            "llm_local": {"model": "loopback-fixture", "endpoint": "http://127.0.0.1:8001/v1"},
+            "llm_strong": {"model": "cloud-fixture", "endpoint": "https://model.example/v1"},
+        }
+        save_vault_config(self.vault, config)
+        response = {"choices": [{"message": {"content": json.dumps({
+            "description": "Quantized KV caching offsets peak memory pressure on a test device.",
+            "five_cs": "The study examines the memory requirements of local model inference.",
+            "method": "The authors measured peak unified memory in a device benchmark.",
+            "results": "Quantizing the KV cache lowered peak memory by 42 percent in the benchmark.",
+            "limitations": "The experiment covers one device and one performance workload.",
+        })}}]}
+        head = self.vault.git_head()
+        evidence = self.root / source["evidence_path"]
+        original = evidence.read_bytes()
+        with patch("knowledge_wiki.local_ops.acquire_compute_lock"), patch(
+            "knowledge_wiki.auto_digest.resolve_digest_runner"
+        ) as external, patch.object(ModelClient, "_post_chat", return_value=response) as post:
+            for backend in ("auto", "local"):
+                with self.subTest(backend=backend):
+                    result = run_digest(self.vault, source["source_id"], backend=backend, force=True)
+                    self.assertTrue(result["validation"]["valid"], result)
+                    self.assertEqual(result["privacy_scope"], "local_only")
+            public_digest = run_digest(self.vault, public["source_id"], backend="local")
+            self.assertTrue(public_digest["validation"]["valid"], public_digest)
+            self.assertEqual(public_digest["privacy_scope"], "public")
+            self.assertEqual(post.call_count, 3)
+            for call in post.call_args_list:
+                payload = call.args[0]
+                self.assertEqual(payload["model"], "loopback-fixture")
+                self.assertIn(marker, payload["messages"][1]["content"])
+            external.assert_not_called()
+        self.assertEqual(evidence.read_bytes(), original)
+        self.assertEqual(self.vault.git_head(), head)
+
+    def test_unavailable_local_digest_preserves_original_and_does_not_fall_back(self) -> None:
+        note = Path(self.tmp.name) / "private.md"
+        note.write_text("Private research note.\n")
+        source = import_local_file(self.vault, note, kind="article")
+        source_id, version = source["source_id"], source["version"]
+        config = read_vault_config(self.vault)
+        config["models"] = {"llm_strong": {"model": "cloud", "endpoint": "https://model.example/v1"}}
+        save_vault_config(self.vault, config)
+        evidence = self.root / source["evidence_path"]
+        digest = self.vault.library_dir / source_id / version / "digest.md"
+        digest.parent.mkdir(parents=True)
+        digest.write_bytes(b"previous reading")
+        before = evidence.read_bytes(), digest.read_bytes()
+        with patch("knowledge_wiki.auto_digest.resolve_digest_runner") as external, patch(
+            "knowledge_wiki.model_client.ModelClient._post_chat"
+        ) as model, self.assertRaises(WikiError) as caught:
+            run_digest(self.vault, source_id, force=True)
+        self.assertEqual(caught.exception.error_code, ErrorCode.MODEL_UNAVAILABLE)
+        self.assertEqual(caught.exception.repair_hints["setup_command"], "folio model detect --apply")
+        self.assertIn("evidence", caught.exception.repair_hints["suggested_actions"][1])
+        self.assertEqual((evidence.read_bytes(), digest.read_bytes()), before)
+        external.assert_not_called()
+        model.assert_not_called()
 
     def test_topic_taint_guard_promotion_amend_and_dream(self) -> None:
         pub_file = Path(self.tmp.name) / "pub.md"

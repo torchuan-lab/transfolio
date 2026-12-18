@@ -56,7 +56,9 @@ from .model_client import ModelClient, is_loopback_url
 from .privacy import (
     assert_cli_backend_allowed,
     assert_endpoint_allowed,
+    effective_reading_privacy,
     effective_source_privacy_by_id,
+    read_reading_metadata,
 )
 from .router import TaskRoute, resolve_task_route
 from .sandbox import StagingSandbox
@@ -1271,13 +1273,7 @@ def _context(vault: Vault, source_id: str, version: str | None) -> dict[str, Any
     registry, ver, evidence_path = _ready_evidence(vault, source_id, version)
     evidence = evidence_path.read_text(encoding="utf-8")
     source_dir = evidence_path.parent
-    metadata_path = source_dir / "metadata.json"
-    try:
-        metadata = json.loads(metadata_path.read_text(encoding="utf-8")) if metadata_path.is_file() else {}
-        if not isinstance(metadata, dict):
-            metadata = {}
-    except (OSError, ValueError):
-        metadata = {}
+    metadata = read_reading_metadata(vault, evidence_path)
     transcript_path = source_dir / "transcript.json"
     transcript_data = None
     if transcript_path.is_file():
@@ -1323,7 +1319,12 @@ def _route_client(
     hardware_override: Any,
 ) -> tuple[TaskRoute, Any, Any]:
     route = resolve_task_route(vault, task, hardware_override=hardware_override)
-    endpoint = getattr(client, "endpoint", None) or route.endpoint or ""
+    override_endpoint = getattr(client, "endpoint", None)
+    if client is not None:
+        assert_endpoint_allowed(override_endpoint, privacy_scope=privacy, target=target, stage=task)
+    endpoint = override_endpoint or route.endpoint or ""
+    if endpoint:
+        assert_endpoint_allowed(endpoint, privacy_scope=privacy, target=target, stage=task)
     model_name = getattr(client, "model", None) or route.model
     if not endpoint or not model_name:
         raise WikiError(
@@ -1336,9 +1337,12 @@ def _route_client(
                 "expected_model": model_name,
                 "engine_hint": "omlx",
                 "setup_command": "folio model detect --apply",
+                "suggested_actions": [
+                    "Configure a local loopback model endpoint with `folio model detect --apply`.",
+                    "Read the original evidence locally with `folio evidence`.",
+                ],
             },
         )
-    assert_endpoint_allowed(endpoint, privacy_scope=privacy, target=target, stage=task)
     is_local = is_loopback_url(endpoint)
     effective_route = replace(
         route,
@@ -1374,6 +1378,7 @@ def _chat_json(
     stage: str,
     temperature: float = 0.0,
 ) -> dict[str, Any]:
+    assert_endpoint_allowed(getattr(client, "endpoint", None), privacy_scope=privacy, target=stage, stage=stage)
     response = client.chat(
         [
             {"role": "system", "content": system_prompt},
@@ -2287,8 +2292,8 @@ def run_skim(
         ctx = _context(vault, source_id, version)
         ver = ctx["version"]
         out = ctx["out_dir"]
-        privacy = effective_source_privacy_by_id(vault, source_id, version=ver)
-        if privacy == "local_only" and backend in {"codex", "claude", "command"}:
+        privacy = effective_reading_privacy(vault, ctx["registry"], ctx["metadata"], ver)
+        if backend != "auto":
             assert_cli_backend_allowed(backend, privacy_scope=privacy, target=source_id, stage="skim")
 
         skim_path = out / "skim.md"
@@ -2321,7 +2326,8 @@ def run_skim(
                     "validation": old_report,
                 }
 
-        route, model, lease = _route_client(vault, "skim", privacy, source_id, client, hardware_override)
+        request_privacy = "local_only" if local or backend == "local" else privacy
+        route, model, lease = _route_client(vault, "skim", request_privacy, source_id, client, hardware_override)
         invoked = True
         budget = compute_operator_budgets(route.max_context_tokens)["skim"]
         windows = _skim_windows(ctx, budget["input"])
@@ -2361,7 +2367,7 @@ def run_skim(
                     system_prompt=sys_prompt,
                     user_prompt=user_prompt,
                     json_schema=skim_schema,
-                    privacy=privacy,
+                    privacy=request_privacy,
                     max_tokens=budget["output"],
                     stage="skim_map" if len(windows) > 1 else "skim",
                 )
@@ -2372,7 +2378,7 @@ def run_skim(
                 system_prompt=f"Merge window skims into one concise {ctx['target_language']} JSON card without adding unsupported facts. The title, summary, and every key_points item MUST be written in {ctx['target_language']}; retain English technical terms and proper nouns where appropriate.",
                 user_prompt=wrap_untrusted_content(json.dumps(batch, ensure_ascii=False), label="MAP_SKIM_PARTIALS"),
                 json_schema=skim_schema,
-                privacy=privacy,
+                privacy=request_privacy,
                 max_tokens=budget["output"],
                 stage="skim_reduce",
             )
@@ -2390,7 +2396,7 @@ def run_skim(
                 system_prompt=f"Rewrite title, summary, and key_points strictly in {ctx['target_language']}. Preserve all facts and numbers. Keep featured_quote verbatim text unchanged. Return the complete JSON object.",
                 user_prompt=wrap_untrusted_content(json.dumps(merged, ensure_ascii=False), label="SKIM_CARD_TO_REWRITE"),
                 json_schema=skim_schema,
-                privacy=privacy,
+                privacy=request_privacy,
                 max_tokens=budget["output"],
                 stage="skim_lang_repair",
             )
@@ -2585,8 +2591,8 @@ def run_translate(
         ctx = _context(vault, source_id, version)
         ver = ctx["version"]
         out = ctx["out_dir"]
-        privacy = effective_source_privacy_by_id(vault, source_id, version=ver)
-        if privacy == "local_only" and backend in {"codex", "claude", "command"}:
+        privacy = effective_reading_privacy(vault, ctx["registry"], ctx["metadata"], ver)
+        if backend != "auto":
             assert_cli_backend_allowed(backend, privacy_scope=privacy, target=source_id, stage="translate")
 
         dest = out / "translation.md"
@@ -2617,7 +2623,8 @@ def run_translate(
                     "validation": old,
                 }
 
-        route, model, lease = _route_client(vault, "translate", privacy, source_id, client, hardware_override)
+        request_privacy = "local_only" if local or backend == "local" else privacy
+        route, model, lease = _route_client(vault, "translate", request_privacy, source_id, client, hardware_override)
         invoked = True
         budget = compute_operator_budgets(route.max_context_tokens)["translate"]
         glossary = read_glossary(vault)
@@ -2678,7 +2685,7 @@ def run_translate(
                         ),
                         user_prompt=user_prompt,
                         json_schema=block_schema,
-                        privacy=privacy,
+                        privacy=request_privacy,
                         max_tokens=budget["output"],
                         stage="translate",
                         temperature=0.1 if attempt < 2 else 0.0,
@@ -3073,7 +3080,7 @@ def run_local_digest(
         ctx = _context(vault, source_id, version)
         ver = ctx["version"]
         out = ctx["out_dir"]
-        privacy = effective_source_privacy_by_id(vault, source_id, version=ver)
+        privacy = effective_reading_privacy(vault, ctx["registry"], ctx["metadata"], ver)
         dest = out / "digest.md"
         report_path = out / "validation.json"
         transcript = ctx["kind"] == "transcript"
@@ -3120,7 +3127,7 @@ def run_local_digest(
                     "validation": old,
                 }
 
-        route, model, lease = _route_client(vault, "digest_local", privacy, source_id, client, hardware_override)
+        route, model, lease = _route_client(vault, "digest_local", "local_only", source_id, client, hardware_override)
         invoked = True
         budget = compute_operator_budgets(route.max_context_tokens)["digest"]
         glossary = read_glossary(vault)
@@ -3186,7 +3193,7 @@ def run_local_digest(
                         system_prompt=f"Extract evidence-grounded technical notes in {ctx['target_language']} as JSON.",
                         user_prompt=f"Window {w.index + 1}/{len(windows)} (L{w.start_line}-L{w.end_line}):\n{wrap_untrusted_content(w.text)}",
                         json_schema=seg_schema,
-                        privacy=privacy,
+                        privacy="local_only",
                         max_tokens=budget["output"],
                         stage="digest_map",
                     )
@@ -3197,7 +3204,7 @@ def run_local_digest(
                     system_prompt=f"Consolidate these evidence-grounded technical notes in {ctx['target_language']} as JSON, preserving only supported facts.",
                     user_prompt=wrap_untrusted_content(json.dumps(batch, ensure_ascii=False), label="DIGEST_MAP_NOTES"),
                     json_schema=seg_schema,
-                    privacy=privacy,
+                    privacy="local_only",
                     max_tokens=budget["output"],
                     stage="digest_reduce",
                 )
@@ -3240,7 +3247,7 @@ def run_local_digest(
                                 progress_fn(f"[Digest] {operation} {w.index + 1}/{chunks_count}")
                             cached_transcript_blocks[w.index] = _generate_digest_window(
                                 model, w, segment_by_id, target_language=ctx["target_language"],
-                                glossary=glossary, privacy=privacy, density_percent=density_percent,
+                                glossary=glossary, privacy="local_only", density_percent=density_percent,
                                 max_tokens=max(128, budget["output"] - 16), schema=seg_schema, repair=repair,
                                 window_count=chunks_count, retry_fn=note_window_retry,
                             )
@@ -3265,7 +3272,7 @@ def run_local_digest(
                                     model,
                                     batch,
                                     target_language=ctx["target_language"],
-                                    privacy=privacy,
+                                    privacy="local_only",
                                     max_input_tokens=budget["input"],
                                     max_output_tokens=min(budget["output"], budget["input"] // 4),
                                     intermediate=True,
@@ -3277,7 +3284,7 @@ def run_local_digest(
                             model,
                             reduced,
                             target_language=ctx["target_language"],
-                            privacy=privacy,
+                            privacy="local_only",
                             max_input_tokens=budget["input"],
                             max_output_tokens=budget["output"],
                             final_repair=attempt > 0,
@@ -3316,7 +3323,7 @@ def run_local_digest(
                         ),
                         user_prompt=source_payload,
                         json_schema=doc_schema,
-                        privacy=privacy,
+                        privacy="local_only",
                         max_tokens=budget["output"],
                         stage="digest",
                         temperature=0.1 if attempt < 2 else 0.0,
@@ -3434,9 +3441,6 @@ def run_digest(
 ) -> dict[str, Any]:
     if depth not in {"skim", "deep"}:
         raise WikiError(ErrorCode.INVALID_INPUT, "Digest depth must be 'skim' or 'deep'.")
-    privacy = effective_source_privacy_by_id(vault, source_id, version=version)
-    if privacy == "local_only" and backend in {"codex", "claude", "command"}:
-        assert_cli_backend_allowed(backend, privacy_scope=privacy, target=source_id, stage="digest")
     if depth == "skim":
         return run_skim(
             vault,
@@ -3448,7 +3452,15 @@ def run_digest(
             client=client,
             hardware_override=hardware_override,
         )
-    if local or backend == "local" or (backend == "auto" and privacy == "local_only"):
+    use_local = local or backend == "local"
+    if not use_local or backend not in {"auto", "local"}:
+        registry, version, evidence = _ready_evidence(vault, source_id, version)
+        privacy = effective_reading_privacy(vault, registry, read_reading_metadata(vault, evidence), version)
+        if backend == "auto":
+            use_local = privacy == "local_only"
+        else:
+            assert_cli_backend_allowed(backend, privacy_scope=privacy, target=source_id, stage="digest")
+    if use_local:
         return run_local_digest(
             vault,
             source_id,

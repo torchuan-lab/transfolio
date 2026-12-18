@@ -16,6 +16,7 @@ from knowledge_wiki.auto_digest import (
     ClaudeDigestRunner,
     CodexDigestRunner,
     CustomCommandDigestRunner,
+    _build_digest_prompt,
     configure_auto_digest,
     find_pending_digest_sources,
     read_auto_digest_config,
@@ -282,11 +283,20 @@ status: ready
             glossary.write_text(invalid)
             self.assertEqual(read_glossary(self.vault), {})
         glossary.write_text(json.dumps({"terms": {"Model Spelling": "ModelSpelling"}}))
-        recorded = self.run_generated(source, TRANSCRIPT, context="Focus on the hosts")
-        prompt = recorded[0]
-        for snippet in ("Only in the notes", "Opening", "ModelSpelling", "Focus on the hosts",
-                        "zh-CN", "source_language", "〔来自 Shownotes 补充〕", "Quote only from evidence.md"):
-            self.assertIn(snippet, prompt)
+        focus = "Focus on the hosts"
+        local_prompt = _build_digest_prompt(
+            self.vault, source["source_id"], source["version"], source["evidence_path"],
+            f"library/{source['source_id']}/{source['version']}/digest.md",
+            kind="transcript", metadata=data, context=focus,
+        )
+        external_prompt, = self.run_generated(source, TRANSCRIPT, context=focus)
+        for prompt in (local_prompt, external_prompt):
+            for snippet in ("Only in the notes", "Opening", "zh-CN", "source_language",
+                            "〔来自 Shownotes 补充〕", "Quote only from evidence.md"):
+                self.assertIn(snippet, prompt)
+        for private in ("ModelSpelling", focus):
+            self.assertIn(private, local_prompt)
+            self.assertNotIn(private, external_prompt)
 
     def run_generated(self, source, body, *, repair=False, context=None):
         calls = []
